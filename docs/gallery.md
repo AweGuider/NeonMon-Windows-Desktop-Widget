@@ -66,6 +66,10 @@ The General page holds the options that apply to both pulses, including the hold
 
 ![Settings window, General page](images/settings-general.png)
 
+The Audio page turns interaction sounds on or off, sets their volume, and picks which interactions play one.
+
+![Settings window, Audio page](images/settings-audio.png)
+
 The Setup page walks through installing, signing in to, and updating the Claude Code and Codex CLIs, and connecting Claude's status line. Each step opens a terminal you can watch or asks before it changes anything.
 
 ![Settings window, Quota pulse Setup page](images/settings-setup.png)

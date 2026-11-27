@@ -2,6 +2,20 @@
 
 Release notes for each version. When a version tag is pushed, the Release workflow copies the matching section into the GitHub release. The [devlog](docs/devlog.md) has the longer story with screenshots.
 
+## v0.10.0
+
+### What's new
+
+- **Installer.** Each release now also has two setup files, small and standalone. They install for your user only, without an admin prompt, can turn on Start with Windows, close NeonMon before updating, and ask on uninstall whether to keep your settings and quota history. **Settings → Support → Uninstall** opens the uninstaller for installed copies. The zips are still there.
+- **Interaction sounds.** A faint tick when the pointer reaches a new button and a soft wood-block click, played on one continuous audio stream so nothing gets cut off. Peek, open and hide, and success and failure sounds are there too, off by default. **Settings → Audio** has the master switch, volume, and each category. Sounds follow the Windows volume and never replace what a pulse shows.
+- **Easier Settings.** Each pulse page is split into sub-pages (Strip, Hidden tab, Peek; Strip, Display, Min-max, Claude, Codex), rows are grouped into sections, duplicate labels are renamed, and the window scrolls with the keyboard. Ctrl+Tab moves between pages.
+
+### Improvements
+
+- Release notes now come from `CHANGELOG.md`.
+- The downloads are still not code-signed, so Windows SmartScreen may ask for confirmation the first time.
+
+**Full Changelog**: https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/compare/v0.9.0...v0.10.0
 ## v0.9.0
 
 ### What's new

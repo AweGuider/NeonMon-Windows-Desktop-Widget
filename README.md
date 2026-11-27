@@ -107,7 +107,7 @@ Values show remaining quota by default; switch to used quota with **Show quota a
 
 ## Download
 
-Each [release](https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/releases) has these downloads for 64-bit Windows 10/11 (installers start with the first release after v0.9.0):
+Each [release](https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/releases) has these downloads for 64-bit Windows 10/11 (installers from v0.10.0 on):
 
 | Download | Size | .NET |
 | --- | --- | --- |

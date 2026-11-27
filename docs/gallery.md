@@ -65,3 +65,7 @@ The hidden state is a small tab hanging off the screen edge: a dark body with br
 The General page holds the options that apply to both pulses, including the hold-to-peek hotkey and the daily update check.
 
 ![Settings window, General page](images/settings-general.png)
+
+The Audio page turns interaction sounds on or off, sets their volume, and picks which interactions play one.
+
+![Settings window, Audio page](images/settings-audio.png)

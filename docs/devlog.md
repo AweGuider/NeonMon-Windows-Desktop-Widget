@@ -4,6 +4,17 @@ How NeonMon grew from a single system-monitor strip into a two-strip desktop wid
 
 [Back to the README](../README.md)
 
+## November 28, 2026: installer, sounds, and easier Settings (v0.10.0)
+
+Until now NeonMon came as a zip to unpack somewhere. Each release now also has a small and a standalone installer, built with Inno Setup in the same Release workflow as the zips. They install for your user only, so there is no admin prompt, into `%LOCALAPPDATA%\Programs\NeonMon`. Running a newer installer closes NeonMon and updates it in place, and uninstalling asks whether to keep your settings and quota history. The downloads are still unsigned; code signing is parked for now.
+
+Settings had grown long enough that the Min-max rows started below the first screen. Each pulse page is now split into sub-pages, rows sit in titled sections with dividers, labels that appeared twice got distinct names, and the window scrolls with the keyboard as well as the mouse wheel. Ctrl+Tab moves between pages.
+
+![Settings window with the Quota pulse sub-pages and the Min-max page](images/history-settings-subpages.png)
+
+NeonMon also makes a sound now, quietly. The default set is a faint tick when the pointer reaches a new button and a soft wood-block click; peek hums, open and hide, and success and failure sounds can be switched on in **Settings → Audio**. All of them play on one audio stream that stays open while sounds are on, because audio layers such as Sonar or Nahimic swallow the first moments of every new stream, and short UI sounds would vanish into that. With sounds off, NeonMon does no audio work at all.
+
+![Settings window, Audio page](images/history-audio-settings.png)
 ## October 16, 2026: min-max (v0.9.0)
 
 The Quota pulse showed how much was left, but not whether you would use it before the reset. Min-max mode, on by default, turns the rest of the weekly limit into a daily quest. At midnight NeonMon divides what's left by the days to the reset. The Large layout shows today's progress with a plain verdict: on track to max out, how much will go unused at the current rate, or how much is left for today. Small and Medium mark today's slice on the weekly bar instead. Finishing the quest lights the provider's dot on the hidden tab for the rest of the day. The ahead and behind pace line is gone, because it was hard to read; with min-max off, the Large layout shows the daily budget on its own.

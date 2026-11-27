@@ -57,7 +57,7 @@ More screenshots are in the [gallery](docs/gallery.md), and the [devlog](docs/de
 
 - **Out of the way:** hidden by default and never steals focus. Strips stay above fullscreen apps by default, or can hide while a fullscreen app runs on the primary monitor (**Settings → General → Over fullscreen apps**).
 - **Light:** sampling pauses while a strip is hidden. Measured with both strips hidden, NeonMon uses about 0.1% of one CPU core and about 35 MB of memory.
-- **Multi-monitor:** put each strip on any monitor, dock it to any edge, and drag it along that edge. **Follow mouse** moves a hidden strip to whichever monitor the pointer is on. Text and layout scale correctly across monitors with different scaling.
+- **Multi-monitor:** put each strip on any monitor, dock it to any edge, and drag it along that edge. **Follow mouse** moves a hidden strip to whichever monitor the pointer is on, or pick one on a map of your monitors in **Settings**. A strip remembers its monitor by the monitor itself, so it stays put when Windows reorders displays or you switch to Remote Desktop. Text and layout scale correctly across monitors with different scaling.
 - **Readable anywhere:** the hidden tab pairs a dark body with a light ring, so it stays visible on white pages, bright video, and dark fullscreen video alike.
 - **Three layouts:** small, medium, and large for each strip.
 - **Your peek:** choose what System pulse shows on hover: load, temperatures, memory, any drive, and uptime.

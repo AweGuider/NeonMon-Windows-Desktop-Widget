@@ -48,6 +48,12 @@ Hovering over a tab shows the headline numbers without opening the panel. Quota 
 
 ![Quota pulse peek](images/quota-peek.png) &nbsp; ![System pulse peek](images/system-peek.png)
 
+**Set up**
+
+Without the Claude Code or Codex CLI, Quota pulse shows a Set up prompt instead of empty rows. It opens **Settings → Quota pulse → Setup**.
+
+![Quota pulse Set up prompt when no CLI is installed](images/quota-setup.png)
+
 ## Hidden tabs
 
 The hidden state is a small tab hanging off the screen edge: a dark body with bright bars, inside a light outer ring. The system tab shows CPU load on the inner line and GPU load on the line nearest the screen edge, averaged over 15 seconds; **Settings → System pulse → Hidden tab** picks up to two metrics, or none for a plain bar. The quota tab shows two lines, split into a Claude half and a Codex half with brand-colored circles at the ends: the weekly limit on the line nearest the screen edge, outlined in amber, and the 5-hour limit inside it. **Hidden tab → One line** in the Quota pulse menu switches back to a single line showing whichever limit is tighter.
@@ -73,3 +79,7 @@ The Audio page turns interaction sounds on or off, sets their volume, and picks 
 The Setup page walks through installing, signing in to, and updating the Claude Code and Codex CLIs, and connecting Claude's status line. Each step opens a terminal you can watch or asks before it changes anything.
 
 ![Settings window, Quota pulse Setup page](images/settings-setup.png)
+
+Each pulse's Strip page picks its monitor on a map of your displays. Hovering a monitor shows its number on that screen.
+
+![Settings window, System pulse Strip page with the monitor map](images/settings-monitor.png)

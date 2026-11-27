@@ -4,6 +4,19 @@ How NeonMon grew from a single system-monitor strip into a two-strip desktop wid
 
 [Back to the README](../README.md)
 
+## November 28, 2026: setup help, monitors, and fixes (v0.11.0)
+
+Quota pulse only works with the Claude Code CLI, the Codex CLI, or both, and someone without either saw empty rows and no hint why. Now it shows **Set up** instead, which opens a Setup page in Settings. Each step opens a terminal you can watch: installing a CLI with winget, signing in with the browser, updating later with whichever tool installed it, and for Claude, installing Node.js and connecting NeonMon's status line. That last step asks first, shows any status line it would replace, and keeps a backup of `settings.json`. NeonMon never downloads or installs anything in the background.
+
+![Quota pulse Set up prompt](images/history-quota-setup.png)
+
+![Settings window, Quota pulse Setup page](images/history-setup-page.png)
+
+Two fixes came from issues. A hidden tab used to open its peek as soon as the pointer came within a few pixels of it, which covered browser and terminal tabs right underneath ([#4](https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/issues/4)). It now opens only when the pointer rests on the tab itself for 180 ms; the wider zone still keeps an open peek from flickering. And strips used to jump to the primary monitor when Windows renumbered displays, for example between a physical login and Remote Desktop ([#5](https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/issues/5)). A contributor's pull request, [#6](https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/pull/6), makes each strip remember its monitor by the monitor's own identity, with one saved choice for local sessions and one for Remote Desktop.
+
+The monitor setting itself became a small map of your displays instead of numbered buttons. Hovering a monitor on the map shows its number on that screen.
+
+![Settings window with the monitor map](images/history-monitor-map.png)
 ## November 28, 2026: installer, sounds, and easier Settings (v0.10.0)
 
 Until now NeonMon came as a zip to unpack somewhere. Each release now also has a small and a standalone installer, built with Inno Setup in the same Release workflow as the zips. They install for your user only, so there is no admin prompt, into `%LOCALAPPDATA%\Programs\NeonMon`. Running a newer installer closes NeonMon and updates it in place, and uninstalling asks whether to keep your settings and quota history. The downloads are still unsigned; code signing is parked for now.

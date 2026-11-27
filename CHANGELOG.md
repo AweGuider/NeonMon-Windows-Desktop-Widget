@@ -2,6 +2,19 @@
 
 Release notes for each version. When a version tag is pushed, the Release workflow copies the matching section into the GitHub release. The [devlog](docs/devlog.md) has the longer story with screenshots.
 
+## v0.11.0
+
+### What's new
+
+- **Set up Claude Code or Codex from NeonMon.** Without either CLI, Quota pulse shows **Set up** instead of empty rows. **Settings → Quota pulse → Setup** installs, signs in to, and updates each CLI in a terminal you can watch, shows the installed and latest versions, and connects Claude's status line after you confirm, keeping a backup of `settings.json`. NeonMon never installs anything in the background.
+- **Monitor map.** Each pulse's Strip page shows your monitors as a map to pick from; hovering one shows its number on that screen.
+
+### Fixes
+
+- A hidden tab now opens its peek only when the pointer rests on the tab itself for a moment, not when it passes near it, so browser and terminal tabs underneath stay clickable ([#4](https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/issues/4)).
+- Strips stay on their monitor when Windows reorders displays, including between a physical login and Remote Desktop, with a separate saved monitor for each. Thanks to @BugBuster for the fix ([#5](https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/issues/5), [#6](https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/pull/6)).
+
+**Full Changelog**: https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/compare/v0.10.0...v0.11.0
 ## v0.10.0
 
 ### What's new

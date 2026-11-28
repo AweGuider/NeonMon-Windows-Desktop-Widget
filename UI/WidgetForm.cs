@@ -55,6 +55,7 @@ internal abstract class WidgetForm : Form
     private long _animationStarted;
     private bool _mouseDown;
     private bool _dragging;
+    private bool _bodyDragging;
     private Point _mouseDownScreen;
     private double _dragStartOffset;
     private Screen _dockScreen;
@@ -90,7 +91,7 @@ internal abstract class WidgetForm : Form
         _collapseTimer.Tick += (_, _) =>
         {
             _collapseTimer.Stop();
-            if (!Settings.KeepOpen && !GetHoverBounds().Contains(Cursor.Position) && !IsMenuVisible)
+            if (!Settings.KeepOpen && !GetHoverBounds().Contains(Cursor.Position) && !IsMenuVisible && !HoldsOpen)
             {
                 SetRevealState(RevealState.Hidden);
             }
@@ -211,6 +212,31 @@ internal abstract class WidgetForm : Form
     protected abstract void DrawBody(Graphics graphics);
 
     protected virtual bool HandleBodyClick(Point point) => false;
+
+    // A click in Peek normally opens the pulse; returning true means the click was used instead.
+    protected virtual bool HandlePeekClick(Point point) => false;
+
+    protected virtual string? GetPeekTooltip(Point point) => null;
+
+    // Called when a press in Open turns into a drag. Returning true takes the drag over, so the strip does not move.
+    protected virtual bool BeginBodyDrag(Point start) => false;
+
+    protected virtual void MoveBodyDrag(Point point)
+    {
+    }
+
+    protected virtual void EndBodyDrag(Point point)
+    {
+    }
+
+    protected virtual void SetBodyPressed(Point? point)
+    {
+    }
+
+    // Keeps the pulse revealed while the subclass needs it, such as during a rename or a file drag.
+    protected virtual bool HoldsOpen => false;
+
+    protected void SaveStripSettings() => SaveSettings();
 
     protected virtual string? GetBodyTooltip(Point point) => null;
 
@@ -479,7 +505,7 @@ internal abstract class WidgetForm : Form
 
     internal void ScheduleCollapse()
     {
-        if (!Settings.KeepOpen && !IsMenuVisible)
+        if (!Settings.KeepOpen && !IsMenuVisible && !HoldsOpen)
         {
             if (!_collapseTimer.Enabled)
             {
@@ -536,8 +562,13 @@ internal abstract class WidgetForm : Form
 
         _mouseDown = true;
         _dragging = false;
+        _bodyDragging = false;
         _mouseDownScreen = Cursor.Position;
         _dragStartOffset = Settings.DockOffset;
+        if (_state == RevealState.Open)
+        {
+            SetBodyPressed(args.Location);
+        }
     }
 
     private void HandleMouseMove(object? sender, MouseEventArgs args)
@@ -558,9 +589,23 @@ internal abstract class WidgetForm : Form
         }
 
         var cursor = Cursor.Position;
-        if (!_dragging && Math.Abs(cursor.X - _mouseDownScreen.X) + Math.Abs(cursor.Y - _mouseDownScreen.Y) > 5)
+        if (!_dragging && !_bodyDragging && Math.Abs(cursor.X - _mouseDownScreen.X) + Math.Abs(cursor.Y - _mouseDownScreen.Y) > 5)
         {
-            _dragging = true;
+            SetBodyPressed(null);
+            if (_state == RevealState.Open && BeginBodyDrag(PointToClient(_mouseDownScreen)))
+            {
+                _bodyDragging = true;
+            }
+            else
+            {
+                _dragging = true;
+            }
+        }
+
+        if (_bodyDragging)
+        {
+            MoveBodyDrag(args.Location);
+            return;
         }
 
         if (!_dragging)
@@ -589,6 +634,14 @@ internal abstract class WidgetForm : Form
         }
 
         _mouseDown = false;
+        SetBodyPressed(null);
+        if (_bodyDragging)
+        {
+            _bodyDragging = false;
+            EndBodyDrag(args.Location);
+            return;
+        }
+
         if (_dragging)
         {
             _dragging = false;
@@ -650,6 +703,11 @@ internal abstract class WidgetForm : Form
         }
 
         PlaySound(SoundCue.Click);
+        if (_state == RevealState.Peek && HandlePeekClick(args.Location))
+        {
+            return;
+        }
+
         ToggleOpen();
     }
 
@@ -802,7 +860,7 @@ internal abstract class WidgetForm : Form
                 _dwellTimer.Start();
             }
         }
-        else if (_state == RevealState.Peek && !inside && !IsMenuVisible && !PeekHeld)
+        else if (_state == RevealState.Peek && !inside && !IsMenuVisible && !PeekHeld && !HoldsOpen)
         {
             HideTooltip();
             SetRevealState(RevealState.Hidden);
@@ -819,16 +877,20 @@ internal abstract class WidgetForm : Form
             }
         }
 
-        if (_state == RevealState.Open || _hoveredTooltip is not null)
+        if (_state != RevealState.Hidden || _hoveredTooltip is not null)
         {
-            UpdateTooltip(inside && _state == RevealState.Open && !IsMenuVisible ? PointToClient(Cursor.Position) : null);
+            UpdateTooltip(inside && _state != RevealState.Hidden && !IsMenuVisible ? PointToClient(Cursor.Position) : null);
         }
     }
 
     private void UpdateTooltip(Point? point)
     {
         string? text = null;
-        if (point is not null)
+        if (point is not null && _state == RevealState.Peek)
+        {
+            text = GetPeekTooltip(point.Value);
+        }
+        else if (point is not null)
         {
             text = GetBodyTooltip(point.Value);
 
@@ -865,7 +927,9 @@ internal abstract class WidgetForm : Form
         {
             if (text is not null && !_tooltipVisible && Environment.TickCount64 - _tooltipHoverStarted >= 420)
             {
-                _toolTip.Show(text, this, point!.Value.X + 10, (int)Math.Round(HeaderHeight * DeviceDpi / 96f) + 5, 4000);
+                var tooltipY = _state != RevealState.Peek ? (int)Math.Round(HeaderHeight * DeviceDpi / 96f) + 5
+                    : Settings.DockEdge == DockEdge.Bottom ? -(int)Math.Round(26 * DeviceDpi / 96f) : Height + 4;
+                _toolTip.Show(text, this, point!.Value.X + 10, tooltipY, 4000);
                 _tooltipVisible = true;
             }
             return;

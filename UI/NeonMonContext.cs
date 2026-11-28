@@ -119,7 +119,7 @@ internal sealed class NeonMonContext : ApplicationContext
     public SystemPulseForm SystemForm { get; }
     public QuotaPulseForm QuotaForm { get; }
 
-    private WidgetForm[] Forms => [SystemForm, QuotaForm];
+    private WidgetForm[] Forms => [.. Pulses.Select(pulse => pulse.Form)];
 
     private AudioSettings Audio => _settings.Audio ??= new AudioSettings();
 
@@ -228,8 +228,7 @@ internal sealed class NeonMonContext : ApplicationContext
             form.Show();
         }
 
-        ResolveSpacing(QuotaForm);
-        QuotaForm.AnimateToLayout();
+        ArrangePulses();
 
         if (!reopenPinned)
         {
@@ -345,8 +344,7 @@ internal sealed class NeonMonContext : ApplicationContext
             _settingsForm.Invalidate();
         }
 
-        ResolveSpacing(QuotaForm);
-        QuotaForm.AnimateToLayout();
+        ArrangePulses();
     }
 
     private static QuotaSettings CreateDefaultQuotaSettings(AppSettings settings) => new()
@@ -387,7 +385,7 @@ internal sealed class NeonMonContext : ApplicationContext
     {
         ClearMenu(menu);
         ApplyMenuStyle(menu);
-        menu.Items.Add(new ToolStripMenuItem(ReferenceEquals(target, SystemForm) ? "SYSTEM PULSE" : "QUOTA PULSE") { Enabled = false });
+        menu.Items.Add(new ToolStripMenuItem(Pulses.First(pulse => ReferenceEquals(pulse.Form, target)).Name.ToUpperInvariant()) { Enabled = false });
 
         var stripItems = new List<ToolStripItem>
         {
@@ -520,6 +518,7 @@ internal sealed class NeonMonContext : ApplicationContext
         menu.Items.Add("Exit", null, (_, _) => Exit());
     }
 
+    // The order is also placement priority: a later pulse moves aside for an earlier one.
     private (WidgetForm Form, string Name)[] Pulses => [(SystemForm, "System pulse"), (QuotaForm, "Quota pulse")];
 
     private void ApplyMenuStyle(ContextMenuStrip menu)
@@ -1216,8 +1215,7 @@ internal sealed class NeonMonContext : ApplicationContext
         else if (!HideForFullscreen)
         {
             form.Show();
-            ResolveSpacing(QuotaForm);
-            QuotaForm.AnimateToLayout();
+            ArrangePulses();
         }
     }
 
@@ -1249,8 +1247,7 @@ internal sealed class NeonMonContext : ApplicationContext
             SaveSettings();
         }
 
-        ResolveSpacing(QuotaForm);
-        QuotaForm.AnimateToLayout();
+        ArrangePulses();
         QuotaForm.Invalidate();
     }
 
@@ -1578,12 +1575,12 @@ internal sealed class NeonMonContext : ApplicationContext
         QuotaForm.RefreshDisplay();
     }
 
-    private WidgetForm Other(WidgetForm form) => ReferenceEquals(form, SystemForm) ? QuotaForm : SystemForm;
+    private IEnumerable<WidgetForm> Others(WidgetForm form) => Forms.Where(other => !ReferenceEquals(other, form));
 
     private bool CanReveal(WidgetForm form)
     {
-        var other = Other(form);
-        return !(other.Visible && other.HoldsPointer(Cursor.Position));
+        var pointer = Cursor.Position;
+        return !Others(form).Any(other => other.Visible && other.HoldsPointer(pointer));
     }
 
     private void OnRevealStateChanged(WidgetForm form, RevealState state)
@@ -1604,70 +1601,42 @@ internal sealed class NeonMonContext : ApplicationContext
             return;
         }
 
-        var other = Other(form);
-        if (other.Visible && other.State != RevealState.Hidden && !other.Settings.KeepOpen)
+        foreach (var other in Others(form).Where(other => other.Visible && other.State != RevealState.Hidden && !other.Settings.KeepOpen))
         {
             other.SetRevealState(RevealState.Hidden);
         }
     }
 
-    private void ResolveSpacing(WidgetForm moved)
+    private void ArrangePulses()
     {
-        var other = Other(moved);
-        if (!moved.Visible || !other.Visible
-            || moved.Settings.DockEdge != other.Settings.DockEdge
-            || moved.DockScreen.DeviceName != other.DockScreen.DeviceName)
+        var forms = Forms;
+        for (var i = 1; i < forms.Length; i++)
+        {
+            ResolveSpacing(forms[i], forms[..i]);
+            forms[i].AnimateToLayout();
+        }
+    }
+
+    private void ResolveSpacing(WidgetForm moved) => ResolveSpacing(moved, Others(moved));
+
+    private void ResolveSpacing(WidgetForm moved, IEnumerable<WidgetForm> others)
+    {
+        if (!moved.Visible)
         {
             return;
         }
 
-        var theirs = other.GetReservedHoverBounds(other.Settings.DockOffset);
-        var mine = moved.GetReservedHoverBounds(moved.Settings.DockOffset);
-        if (!mine.IntersectsWith(theirs))
+        var obstacles = others
+            .Where(other => other.Visible && other.Settings.DockEdge == moved.Settings.DockEdge
+                && other.DockScreen.DeviceName == moved.DockScreen.DeviceName)
+            .Select(other => other.GetReservedHoverBounds(other.Settings.DockOffset))
+            .ToList();
+        var current = moved.Settings.DockOffset;
+        var offset = PulseSpacing.FreeOffset(moved.GetReservedHoverBounds, current, moved.Settings.DockEdge is DockEdge.Top or DockEdge.Bottom,
+            obstacles);
+        if (offset is { } free && free != current)
         {
-            return;
-        }
-
-        var horizontal = moved.Settings.DockEdge is DockEdge.Top or DockEdge.Bottom;
-        int Start(Rectangle bounds) => horizontal ? bounds.Left : bounds.Top;
-        int End(Rectangle bounds) => horizontal ? bounds.Right : bounds.Bottom;
-        var preferBefore = Start(mine) + End(mine) < Start(theirs) + End(theirs);
-
-        double? Solve(bool before)
-        {
-            double low = 0;
-            double high = 1;
-            bool Fits(double offset)
-            {
-                var candidate = moved.GetReservedHoverBounds(offset);
-                return before ? End(candidate) <= Start(theirs) : Start(candidate) >= End(theirs);
-            }
-
-            if (before ? !Fits(0) : !Fits(1))
-            {
-                return null;
-            }
-
-            for (var i = 0; i < 30; i++)
-            {
-                var middle = (low + high) / 2;
-                if (Fits(middle) == before)
-                {
-                    low = middle;
-                }
-                else
-                {
-                    high = middle;
-                }
-            }
-
-            return before ? low : high;
-        }
-
-        var offset = Solve(preferBefore) ?? Solve(!preferBefore);
-        if (offset is not null)
-        {
-            moved.Settings.DockOffset = offset.Value;
+            moved.Settings.DockOffset = free;
             SaveSettings();
         }
     }

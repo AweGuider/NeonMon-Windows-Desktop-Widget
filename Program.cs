@@ -91,9 +91,12 @@ internal static class Program
             return 0;
         }
 
-        WidgetForm previewTarget = string.Equals(ArgumentValue(args, "--strip"), "quota", StringComparison.OrdinalIgnoreCase)
+        var previewStrip = ArgumentValue(args, "--strip");
+        WidgetForm previewTarget = string.Equals(previewStrip, "quota", StringComparison.OrdinalIgnoreCase)
             ? context.QuotaForm
-            : context.SystemForm;
+            : string.Equals(previewStrip, "launcher", StringComparison.OrdinalIgnoreCase)
+                ? new LauncherPulseForm(new StripSettings(), () => { }) { Tiles = LauncherTile.Sample() }
+                : context.SystemForm;
         if (Enum.TryParse<DockEdge>(ArgumentValue(args, "--dock"), true, out var previewDock))
         {
             previewTarget.Settings.DockEdge = previewDock;
@@ -207,6 +210,11 @@ internal static class Program
                 if (!SelfTestStatusLineConnect())
                 {
                     return 12;
+                }
+
+                if (!SelfTestPulseSpacing())
+                {
+                    return 14;
                 }
 
                 if (!(CliVersions.IsNewer("2.1.323", "2.1.310") && CliVersions.IsNewer("0.169.0", "0.130.0-alpha.5")
@@ -508,6 +516,22 @@ internal static class Program
             && Weekly(30, reset, morning).ProjectedWeeklyUsed(reset.AddDays(-3.5)) is > 59.9 and < 60.1
             && Weekly(40, reset, morning).WeeklyEndsSoon(reset.AddHours(-20))
             && !Weekly(80, reset, morning).WeeklyEndsSoon(reset.AddHours(-20));
+    }
+
+    // A 100 px pulse on a 1000 px edge; offset 0..1 maps to x 0..900.
+    private static bool SelfTestPulseSpacing()
+    {
+        static Rectangle At(double offset) => new((int)Math.Round(offset * 900), 0, 100, 10);
+        static Rectangle Span(int start, int end) => new(start, 0, end - start, 10);
+        static int? X(double current, params Rectangle[] obstacles) =>
+            PulseSpacing.FreeOffset(At, current, true, obstacles) is { } offset ? At(offset).X : null;
+
+        return X(0.1, Span(400, 500)) == 90
+            && X(0.4, Span(400, 500)) is >= 299 and <= 300
+            && X(0.55, Span(400, 500)) is >= 500 and <= 501
+            && X(0.5, Span(400, 500), Span(520, 620)) is >= 299 and <= 300
+            && X(250 / 900.0, Span(200, 300), Span(420, 520)) is >= 300 and <= 301
+            && X(0.5, Span(0, 450), Span(450, 1000)) is null;
     }
 
     // Every cue has an embedded 48 kHz mono clip that stays short, and only hover and click play by default.

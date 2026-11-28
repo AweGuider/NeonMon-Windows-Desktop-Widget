@@ -130,7 +130,7 @@ internal abstract class WidgetForm : Form
                 && GetHoverBounds().Contains(Cursor.Position) && CanRevealNow())
             {
                 _collapseTimer.Stop();
-                SetRevealState(RevealState.Peek);
+                SetRevealState(HiddenRevealTarget);
             }
         };
 
@@ -232,6 +232,12 @@ internal abstract class WidgetForm : Form
     protected virtual void SetBodyPressed(Point? point)
     {
     }
+
+    // The zone that reveals a hidden pulse; a subclass may widen it, for example while something is being dragged.
+    protected virtual Rectangle GetHiddenHoverBounds(Rectangle tabZone) => tabZone;
+
+    // Hovering a hidden pulse normally peeks; a subclass may go straight to Open instead.
+    protected virtual RevealState HiddenRevealTarget => RevealState.Peek;
 
     // Keeps the pulse revealed while the subclass needs it, such as during a rename or a file drag.
     protected virtual bool HoldsOpen => false;
@@ -824,13 +830,13 @@ internal abstract class WidgetForm : Form
         {
             var tab = CalculateBounds(RevealState.Hidden);
             var area = _dockScreen.WorkingArea;
-            return Settings.DockEdge switch
+            return GetHiddenHoverBounds(Settings.DockEdge switch
             {
                 DockEdge.Top => Rectangle.FromLTRB(tab.Left, area.Top, tab.Right, tab.Bottom),
                 DockEdge.Bottom => Rectangle.FromLTRB(tab.Left, tab.Top, tab.Right, area.Bottom),
                 DockEdge.Left => Rectangle.FromLTRB(area.Left, tab.Top, tab.Right, tab.Bottom),
                 _ => Rectangle.FromLTRB(tab.Left, tab.Top, area.Right, tab.Bottom)
-            };
+            });
         }
 
         var margin = HoverMargin();

@@ -38,6 +38,18 @@ internal enum StepState
 internal sealed record StepRow(string Label, StepState State, string? Hint = null, string? Button = null, Action? Click = null)
     : SettingsRow(Label, Hint);
 
+// The Launcher list header: the size and how many of its slots are used.
+// Extra counts entries the current size does not show, drawn in orange like the hidden tab's plus.
+internal sealed record LauncherHeaderRow(string SizeName, string Count, string? Extra = null) : SettingsRow(SizeName);
+
+// An add row (Browse…, Add link…); together with the entries it is also where files and links can be dropped.
+internal sealed record LauncherAddRow(string Label, string Button, Action Click, bool TopGap = false) : SettingsRow(Label);
+
+// One launcher entry. Rows drag to reorder; Rename and Remove show on hover. Note marks an entry the current size hides.
+// SizeLine marks the first entry the current size does not show: an orange line above it carries that text.
+internal sealed record LauncherEntryRow(string Name, string Target, Image? Icon, bool InPeek, bool Missing, string? Note, Action Rename,
+    Action Remove, Action<int> MoveTo, string? SizeLine = null) : SettingsRow(Name);
+
 internal sealed class SettingsForm : Form
 {
     private const int LogicalWidth = 640;
@@ -55,6 +67,8 @@ internal sealed class SettingsForm : Form
     private const int NavSubItemStep = 28;
     private const int NavSubIndent = 14;
     private const int StepIndent = 20;
+    private const int AddRowsGap = 12;
+    private const int SizeLineHeight = 18;
 
     private static readonly Color Background = Color.FromArgb(7, 16, 21);
     private static readonly Color Foreground = Color.FromArgb(224, 246, 249);
@@ -66,6 +80,15 @@ internal sealed class SettingsForm : Form
 
     private readonly Func<IReadOnlyList<SettingsPage>> _pages;
     private readonly List<(Rectangle Area, Action Click)> _hitAreas = [];
+    private readonly List<(Rectangle Area, LauncherEntryRow Row)> _entryAreas = [];
+    private int _hoveredEntry = -1;
+    private int _pressedEntry = -1;
+    private int _draggedEntry = -1;
+    private int _entryDropIndex = -1;
+    private Point _entryPressPoint;
+    private bool _suppressClick;
+    private bool _externalDrop;
+    private readonly List<Rectangle> _dropBlock = [];
     private readonly List<(Rectangle Area, Rectangle Monitor, int Number)> _identifyAreas = [];
     private IdentifyOverlay? _identify;
     private Rectangle _identifiedArea;
@@ -94,6 +117,7 @@ internal sealed class SettingsForm : Form
         BackColor = Background;
         DoubleBuffered = true;
         AutoScaleMode = AutoScaleMode.None;
+        AllowDrop = true;
         CreateFonts();
         ClientSize = new Size(Px(LogicalWidth), Px(LogicalHeight));
     }
@@ -215,6 +239,8 @@ internal sealed class SettingsForm : Form
     {
         SectionRow => (first ? 0 : SectionGap) + SectionHeight + (row.Hint is null ? 0 : HintHeight),
         MonitorMapRow => RowHeight + MapHeight + HintHeight + 6,
+        LauncherAddRow { TopGap: true } => RowHeight + AddRowsGap,
+        LauncherEntryRow { SizeLine: not null } => RowHeight + SizeLineHeight,
         _ => RowHeight + (row.Hint is null ? 0 : HintHeight)
     };
 
@@ -240,6 +266,8 @@ internal sealed class SettingsForm : Form
         graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
         _hitAreas.Clear();
         _identifyAreas.Clear();
+        _entryAreas.Clear();
+        _dropBlock.Clear();
 
         var pages = _pages();
         var selectedIndex = SelectedIndex(pages);
@@ -262,6 +290,8 @@ internal sealed class SettingsForm : Form
             y += height;
         }
 
+        DrawDropBlock(graphics);
+        DrawEntryDropLine(graphics);
         graphics.ResetClip();
         DrawScrollBar(graphics, contentHeight);
     }
@@ -306,6 +336,16 @@ internal sealed class SettingsForm : Form
     protected override void OnMouseDown(MouseEventArgs args)
     {
         base.OnMouseDown(args);
+        _suppressClick = false;
+        if (args.Button == MouseButtons.Left && !_track.Contains(args.Location.X, args.Location.Y)
+            && !_hitAreas.Any(hit => hit.Area.Contains(args.Location)) && EntryAt(args.Location) is var entry and >= 0)
+        {
+            _pressedEntry = entry;
+            _entryPressPoint = args.Location;
+            Capture = true;
+            return;
+        }
+
         if (args.Button != MouseButtons.Left || !_track.Contains(args.Location.X, args.Location.Y))
         {
             return;
@@ -328,6 +368,28 @@ internal sealed class SettingsForm : Form
     protected override void OnMouseUp(MouseEventArgs args)
     {
         base.OnMouseUp(args);
+        if (_pressedEntry >= 0)
+        {
+            var from = _draggedEntry;
+            var to = _entryDropIndex;
+            _pressedEntry = -1;
+            _draggedEntry = -1;
+            _entryDropIndex = -1;
+            Capture = false;
+            if (from >= 0)
+            {
+                _suppressClick = true;
+                if (to >= 0 && to != from && to != from + 1)
+                {
+                    _entryAreas[from].Row.MoveTo(to > from ? to - 1 : to);
+                    SoundRequested?.Invoke(SoundCue.Click);
+                }
+            }
+
+            Invalidate();
+            return;
+        }
+
         if (_draggingThumb)
         {
             _draggingThumb = false;
@@ -404,6 +466,49 @@ internal sealed class SettingsForm : Form
             return;
         }
 
+        if (row is LauncherHeaderRow header)
+        {
+            var headerLine = new RectangleF(left, y, right - left, Px(RowHeight));
+            using var bold = new Font(_labelFont, FontStyle.Bold);
+            DrawText(graphics, header.SizeName, bold, Foreground, headerLine, StringAlignment.Center);
+            var countLeft = left + MeasureText(graphics, header.SizeName, bold) + Px(8);
+            DrawText(graphics, header.Count, _labelFont, Cyan, headerLine with { X = countLeft, Width = right - countLeft }, StringAlignment.Center);
+            if (header.Extra is { } extra)
+            {
+                var extraLeft = countLeft + MeasureText(graphics, header.Count, _labelFont) + Px(6);
+                DrawText(graphics, extra, _labelFont, Color.FromArgb(255, 173, 84), headerLine with { X = extraLeft, Width = right - extraLeft },
+                    StringAlignment.Center);
+            }
+
+            return;
+        }
+
+        if (row is LauncherEntryRow entry)
+        {
+            if (entry.SizeLine is { } sizeLine)
+            {
+                DrawSizeLine(graphics, sizeLine, left, right, y);
+                y += Px(SizeLineHeight);
+            }
+
+            DrawEntryRow(graphics, entry, left, right, y);
+            _dropBlock.Add(Rectangle.Round(new RectangleF(left - Px(8), y, right - left + Px(8), Px(RowHeight))));
+            return;
+        }
+
+        if (row is LauncherAddRow add)
+        {
+            if (add.TopGap)
+            {
+                y += Px(AddRowsGap);
+            }
+
+            DrawText(graphics, add.Label, _labelFont, Foreground, new RectangleF(left, y, right - left, Px(RowHeight)), StringAlignment.Center);
+            DrawButton(graphics, add.Button, null, add.Click, right, y + Px(RowHeight) / 2f);
+            _dropBlock.Add(Rectangle.Round(new RectangleF(left - Px(8), y, right - left + Px(8), Px(RowHeight))));
+            return;
+        }
+
         if (row is StepRow step)
         {
             DrawStepDot(graphics, step.State, left, y + Px(RowHeight) / 2f);
@@ -443,6 +548,163 @@ internal sealed class SettingsForm : Form
                 DrawButton(graphics, text, null, click, right, centerY);
                 break;
         }
+    }
+
+    private void DrawEntryRow(Graphics graphics, LauncherEntryRow row, float left, float right, float y)
+    {
+        var index = _entryAreas.Count;
+        var area = new RectangleF(left - Px(8), y + Px(2), right - left + Px(8), Px(RowHeight) - Px(4));
+        _entryAreas.Add((Rectangle.Round(area), row));
+        var hovered = index == _hoveredEntry && _draggedEntry < 0;
+        if (hovered || index == _draggedEntry)
+        {
+            using var fill = new SolidBrush(Color.FromArgb(index == _draggedEntry ? 26 : 15, Cyan));
+            using var path = RoundedRectangle(area, Px(6));
+            graphics.FillPath(fill, path);
+            if (index == _draggedEntry)
+            {
+                using var border = new Pen(Color.FromArgb(150, Cyan));
+                graphics.DrawPath(border, path);
+            }
+        }
+
+        var line = new RectangleF(left, y, right - left, Px(RowHeight));
+        var iconSize = Px(20);
+        if (row.Icon is not null)
+        {
+            DrawIcon(graphics, row.Icon, new RectangleF(left, y + (Px(RowHeight) - iconSize) / 2f, iconSize, iconSize));
+        }
+
+        var dim = row.Missing || row.Note is not null;
+        var nameLeft = left + Px(28);
+        DrawText(graphics, row.Name, _labelFont, dim ? Muted : Foreground, line with { X = nameLeft, Width = Px(130) }, StringAlignment.Center);
+        var actions = hovered ? Px(118) : Px(16);
+        var target = row.Missing ? $"Missing · {row.Target}" : row.Note is not null ? $"{row.Note} · {row.Target}" : row.Target;
+        var targetLeft = nameLeft + Px(140);
+        DrawText(graphics, target, _valueFont, row.Missing ? Color.FromArgb(255, 92, 122) : Muted,
+            line with { X = targetLeft, Width = Math.Max(0, right - actions - targetLeft) }, StringAlignment.Center);
+        if (hovered)
+        {
+            var removeWidth = MeasureText(graphics, "Remove", _hintFont) + Px(8);
+            var renameWidth = MeasureText(graphics, "Rename", _hintFont) + Px(8);
+            var remove = new RectangleF(right - Px(16) - removeWidth, y, removeWidth, Px(RowHeight));
+            var rename = new RectangleF(remove.X - Px(6) - renameWidth, y, renameWidth, Px(RowHeight));
+            DrawText(graphics, "Rename", _hintFont, Ice, rename, StringAlignment.Center, centered: true);
+            DrawText(graphics, "Remove", _hintFont, Color.FromArgb(255, 92, 122), remove, StringAlignment.Center, centered: true);
+            _hitAreas.Add((Rectangle.Round(rename), row.Rename));
+            _hitAreas.Add((Rectangle.Round(remove), row.Remove));
+        }
+
+        if (row.InPeek)
+        {
+            LitCorner.Draw(graphics, area, Px(6), DpiScale, Cyan, topRight: true, downArm: 20);
+        }
+    }
+
+    // While a file or link is dragged over the window, the list and add rows are outlined as one drop zone.
+    // At rest the outline is faint, so it hints that files can be dropped here; a drag over it lights it up.
+    private void DrawDropBlock(Graphics graphics)
+    {
+        if (_dropBlock.Count == 0)
+        {
+            return;
+        }
+
+        var block = _dropBlock.Aggregate(Rectangle.Union);
+        block.Inflate(Px(4), Px(4));
+        using var path = RoundedRectangle(block, Px(8));
+        using var pen = new Pen(Color.FromArgb(_externalDrop ? 170 : 40, Cyan), Px(1.5f)) { DashStyle = DashStyle.Dash };
+        if (_externalDrop)
+        {
+            using var fill = new SolidBrush(Color.FromArgb(14, Cyan));
+            graphics.FillPath(fill, path);
+        }
+
+        graphics.DrawPath(pen, path);
+    }
+
+    // A thin orange line with its text sitting on it, above the first entry the current size does not show.
+    private void DrawSizeLine(Graphics graphics, string text, float left, float right, float y)
+    {
+        var orange = Color.FromArgb(255, 173, 84);
+        var middle = y + Px(SizeLineHeight) / 2f;
+        var width = MeasureText(graphics, text, _hintFont);
+        var textLeft = right - width - Px(6);
+        using var pen = new Pen(Color.FromArgb(170, orange), Math.Max(1f, Px(1.5f)));
+        graphics.DrawLine(pen, left - Px(8), middle, textLeft - Px(8), middle);
+        DrawText(graphics, text, _hintFont, orange, new RectangleF(textLeft, y, width + Px(6), Px(SizeLineHeight)), StringAlignment.Center);
+    }
+
+    private void DrawEntryDropLine(Graphics graphics)
+    {
+        if ((_draggedEntry < 0 && !_externalDrop) || _entryDropIndex < 0 || _entryAreas.Count == 0)
+        {
+            return;
+        }
+
+        var y = _entryDropIndex < _entryAreas.Count ? _entryAreas[_entryDropIndex].Area.Top - Px(1) : _entryAreas[^1].Area.Bottom + Px(1);
+        var first = _entryAreas[0].Area;
+        using var pen = new Pen(Cyan, Px(3)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        graphics.DrawLine(pen, first.Left + Px(6), y, first.Right - Px(6), y);
+    }
+
+    private int EntryAt(Point point) => _entryAreas.FindIndex(entry => entry.Area.Contains(point));
+
+    // Set while the Launcher page is shown: it adds dropped files and links at a list position and says whether any were usable.
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal Action<List<string>, int>? LauncherDrop { get; set; }
+
+    private bool AcceptsDrop(DragEventArgs args) => LauncherDrop is not null && _dropBlock.Count > 0
+        && NeonMon.Services.LauncherTargets.FromData(args.Data).Count > 0;
+
+    private int DropIndexAt(int y)
+    {
+        var drop = _entryAreas.FindIndex(entry => y < entry.Area.Top + entry.Area.Height / 2);
+        return drop < 0 ? _entryAreas.Count : drop;
+    }
+
+    protected override void OnDragEnter(DragEventArgs args)
+    {
+        base.OnDragEnter(args);
+        OnDragOver(args);
+    }
+
+    protected override void OnDragOver(DragEventArgs args)
+    {
+        base.OnDragOver(args);
+        var accepted = AcceptsDrop(args);
+        args.Effect = accepted ? DragDropEffects.Link : DragDropEffects.None;
+        var index = accepted ? DropIndexAt(PointToClient(new Point(args.X, args.Y)).Y) : -1;
+        if (accepted != _externalDrop || index != _entryDropIndex)
+        {
+            _externalDrop = accepted;
+            _entryDropIndex = index;
+            Invalidate();
+        }
+    }
+
+    protected override void OnDragLeave(EventArgs args)
+    {
+        base.OnDragLeave(args);
+        _externalDrop = false;
+        _entryDropIndex = -1;
+        Invalidate();
+    }
+
+    protected override void OnDragDrop(DragEventArgs args)
+    {
+        base.OnDragDrop(args);
+        var index = _entryDropIndex;
+        _externalDrop = false;
+        _entryDropIndex = -1;
+        var targets = NeonMon.Services.LauncherTargets.FromData(args.Data);
+        if (LauncherDrop is not null && targets.Count > 0)
+        {
+            LauncherDrop(targets, index < 0 ? int.MaxValue : index);
+            SoundRequested?.Invoke(SoundCue.Click);
+        }
+
+        Invalidate();
     }
 
     private void DrawMonitorMap(Graphics graphics, MonitorMapRow map, float left, float right, float y, float centerY)
@@ -695,6 +957,30 @@ internal sealed class SettingsForm : Form
             return;
         }
 
+        if (_pressedEntry >= 0)
+        {
+            if (_draggedEntry < 0 && Math.Abs(args.Y - _entryPressPoint.Y) + Math.Abs(args.X - _entryPressPoint.X) > 4)
+            {
+                _draggedEntry = _pressedEntry;
+            }
+
+            if (_draggedEntry >= 0)
+            {
+                var drop = _entryAreas.FindIndex(entry => args.Y < entry.Area.Top + entry.Area.Height / 2);
+                _entryDropIndex = drop < 0 ? _entryAreas.Count : drop;
+                Cursor = Cursors.SizeNS;
+                Invalidate();
+                return;
+            }
+        }
+
+        var hoveredEntry = EntryAt(args.Location);
+        if (hoveredEntry != _hoveredEntry)
+        {
+            _hoveredEntry = hoveredEntry;
+            Invalidate();
+        }
+
         UpdateIdentify(args.Location);
         var hovered = _hitAreas.FirstOrDefault(hit => hit.Area.Contains(args.Location)).Area;
         Cursor = hovered.IsEmpty ? Cursors.Default : Cursors.Hand;
@@ -712,6 +998,12 @@ internal sealed class SettingsForm : Form
     {
         base.OnMouseLeave(args);
         _hoveredArea = Rectangle.Empty;
+        if (_hoveredEntry >= 0 && _draggedEntry < 0)
+        {
+            _hoveredEntry = -1;
+            Invalidate();
+        }
+
         UpdateIdentify(new Point(-1, -1));
     }
 
@@ -724,8 +1016,9 @@ internal sealed class SettingsForm : Form
     protected override void OnMouseClick(MouseEventArgs args)
     {
         base.OnMouseClick(args);
-        if (args.Button != MouseButtons.Left)
+        if (args.Button != MouseButtons.Left || _suppressClick)
         {
+            _suppressClick = false;
             return;
         }
 

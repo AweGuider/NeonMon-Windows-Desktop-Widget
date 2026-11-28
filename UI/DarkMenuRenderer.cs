@@ -6,9 +6,13 @@ internal sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
     private static readonly Color Foreground = Color.FromArgb(224, 246, 249);
     private static readonly Color Muted = Color.FromArgb(104, 147, 157);
     private static readonly Color Cyan = Color.FromArgb(49, 247, 210);
+    private static readonly Color Critical = Color.FromArgb(255, 92, 122);
     private static readonly Color Hover = Color.FromArgb(22, 52, 56);
     private static readonly Color Border = Color.FromArgb(32, 78, 88);
     private static readonly Color Separator = Color.FromArgb(22, 44, 50);
+
+    // Items tagged with this draw in red, for actions that remove something.
+    public const string DangerTag = "danger";
 
     public DarkMenuRenderer()
         : base(new DarkColors())
@@ -18,8 +22,48 @@ internal sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
 
     protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs args)
     {
-        args.TextColor = args.Item.Enabled ? Foreground : Muted;
+        var shortcut = args.Item is ToolStripMenuItem { ShortcutKeyDisplayString: { } keys } && args.Text == keys;
+        args.TextColor = !args.Item.Enabled || shortcut ? Muted : DangerTag.Equals(args.Item.Tag) ? Critical : Foreground;
+        if (shortcut)
+        {
+            // WinForms leaves room for a submenu arrow after shortcut text; end it where the item's padding ends instead.
+            var right = args.Item.Width - (int)Math.Round(14 * (args.ToolStrip?.DeviceDpi ?? 96) / 96f);
+            var text = args.TextRectangle;
+            args.TextRectangle = new Rectangle(right - text.Width, text.Y, text.Width, text.Height);
+        }
         base.OnRenderItemText(args);
+    }
+
+    // Matches the Peek outline: a soft cyan glow under a crisp cyan line, rounded like the Windows 11 menu corners.
+    protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs args)
+    {
+        if (args.ToolStrip is not ToolStripDropDown)
+        {
+            base.OnRenderToolStripBorder(args);
+            return;
+        }
+
+        var graphics = args.Graphics;
+        var scale = args.ToolStrip.DeviceDpi / 96f;
+        graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        var bounds = new RectangleF(0.5f, 0.5f, args.AffectedBounds.Width - 1.5f, args.AffectedBounds.Height - 1.5f);
+        using var path = Rounded(bounds, 8 * scale);
+        using var glow = new Pen(Color.FromArgb(60, Cyan), 3.5f * scale);
+        using var line = new Pen(Color.FromArgb(200, Cyan), Math.Max(1f, scale));
+        graphics.DrawPath(glow, path);
+        graphics.DrawPath(line, path);
+    }
+
+    private static System.Drawing.Drawing2D.GraphicsPath Rounded(RectangleF rectangle, float radius)
+    {
+        var diameter = Math.Min(radius * 2, Math.Min(rectangle.Width, rectangle.Height));
+        var path = new System.Drawing.Drawing2D.GraphicsPath();
+        path.AddArc(rectangle.X, rectangle.Y, diameter, diameter, 180, 90);
+        path.AddArc(rectangle.Right - diameter, rectangle.Y, diameter, diameter, 270, 90);
+        path.AddArc(rectangle.Right - diameter, rectangle.Bottom - diameter, diameter, diameter, 0, 90);
+        path.AddArc(rectangle.X, rectangle.Bottom - diameter, diameter, diameter, 90, 90);
+        path.CloseFigure();
+        return path;
     }
 
     protected override void OnRenderArrow(ToolStripArrowRenderEventArgs args)

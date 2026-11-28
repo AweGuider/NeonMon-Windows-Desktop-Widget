@@ -15,14 +15,17 @@ internal enum OverlayTextEnd
     Deactivated
 }
 
-// MaxHeight lets a multi-line box grow with its text up to that many logical px, then scroll.
+// MaxHeight lets a multi-line box grow with its text up to that many logical px, then scroll. PadX and PadY are the
+// logical px between the border and the text.
 internal sealed record OverlayTextOptions(
     bool Multiline = false,
     bool SaveOnDeactivate = false,
     HorizontalAlignment Alignment = HorizontalAlignment.Left,
     int MaxLength = 80,
     int MaxHeight = 0,
-    string? Placeholder = null);
+    string? Placeholder = null,
+    int PadX = 6,
+    int PadY = 3);
 
 // The pulses are layered windows and cannot host a text box, so typing happens in this small borderless window laid
 // over the pulse. It takes focus only while open and gives it back to the window that had it when it closes.
@@ -103,9 +106,9 @@ internal sealed class OverlayTextBox : Form
 
     private float DpiScale => DeviceDpi / 96f;
 
-    private int PadX => (int)Math.Round(6 * DpiScale);
+    private int PadX => (int)Math.Round(_options.PadX * DpiScale);
 
-    private int PadY => (int)Math.Round(3 * DpiScale);
+    private int PadY => (int)Math.Round(_options.PadY * DpiScale);
 
     protected override void OnLoad(EventArgs args)
     {

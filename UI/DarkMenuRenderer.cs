@@ -23,7 +23,10 @@ internal sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
     protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs args)
     {
         var shortcut = args.Item is ToolStripMenuItem { ShortcutKeyDisplayString: { } keys } && args.Text == keys;
-        args.TextColor = !args.Item.Enabled || shortcut ? Muted : DangerTag.Equals(args.Item.Tag) ? Critical : Foreground;
+        args.TextColor = !args.Item.Enabled || shortcut ? Muted
+            : DangerTag.Equals(args.Item.Tag) ? Critical
+            : args.Item.Tag is Color color ? color
+            : Foreground;
         if (shortcut)
         {
             // WinForms leaves room for a submenu arrow after shortcut text; end it where the item's padding ends instead.

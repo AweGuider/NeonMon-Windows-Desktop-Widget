@@ -108,11 +108,19 @@ internal static class Program
             ? context.QuotaForm
             : string.Equals(previewStrip, "launcher", StringComparison.OrdinalIgnoreCase)
                 ? context.LauncherForm
-                : context.SystemForm;
+                : string.Equals(previewStrip, "notes", StringComparison.OrdinalIgnoreCase)
+                    ? context.NotesForm
+                    : context.SystemForm;
         if (ReferenceEquals(previewTarget, context.LauncherForm))
         {
             context.UseLauncherSample(int.TryParse(ArgumentValue(args, "--entries"), out var previewEntries) ? Math.Clamp(previewEntries, 0, 24) : 10);
         }
+
+        if (rendering && ReferenceEquals(previewTarget, context.NotesForm))
+        {
+            PrepareNotesPreview(context.NotesForm, ArgumentValue(args, "--view"), useSample);
+        }
+
         if (Enum.TryParse<DockEdge>(ArgumentValue(args, "--dock"), true, out var previewDock))
         {
             previewTarget.Settings.DockEdge = previewDock;
@@ -238,6 +246,11 @@ internal static class Program
                     return 15;
                 }
 
+                if (!SelfTestNotesStore())
+                {
+                    return 16;
+                }
+
                 if (!(CliVersions.IsNewer("2.1.323", "2.1.310") && CliVersions.IsNewer("0.169.0", "0.130.0-alpha.5")
                       && CliVersions.IsNewer("1.0.0", "1.0.0-beta") && !CliVersions.IsNewer("1.0.0", "1.0.0")
                       && !CliVersions.IsNewer("0.167.2", "0.169.0") && !CliVersions.IsNewer("unknown", "1.0.0")
@@ -302,8 +315,29 @@ internal static class Program
             BackgroundOpacity = 100,
             ClaudeCliDirectory = @"C:\Users\you\Projects",
             CodexCliDirectory = @"C:\Users\you"
-        }
+        },
+        Notes = new NotesSettings { Enabled = true, FollowMouse = true, BackgroundOpacity = 100 }
     };
+
+    // Renders never write notes. Sample notes use a fixed clock, so the ages in screenshots stay the same.
+    private static void PrepareNotesPreview(NotesPulseForm form, string? view, bool useSample)
+    {
+        form.Store = _ => true;
+        if (useSample)
+        {
+            var now = TelemetrySnapshot.Sample.CapturedAt.UtcDateTime;
+            form.Clock = () => now;
+            form.Data = NotesData.Sample(now);
+            form.HotkeyText = HotkeyWindow.Describe(NotesSettings.DefaultHotkeyModifiers, NotesSettings.DefaultHotkeyKey);
+        }
+
+        form.PreviewArchive = string.Equals(view, "archive", StringComparison.OrdinalIgnoreCase);
+        form.PreviewResize = string.Equals(view, "resize", StringComparison.OrdinalIgnoreCase);
+        if (string.Equals(view, "edit", StringComparison.OrdinalIgnoreCase))
+        {
+            form.PreviewEditText = "dotnet build -c Release -o C:\\tmp\\nm\nthen run --self-test and check exit 0";
+        }
+    }
 
     private static void PreparePreview(NeonMonContext context, TelemetryService telemetry, QuotaService quota, bool useSample)
     {
@@ -323,6 +357,37 @@ internal static class Program
         else
         {
             context.QuotaForm.SetSnapshot(quota.RefreshAllAsync().GetAwaiter().GetResult());
+        }
+    }
+
+    // Notes survive a save and reload in a temporary folder, text with line breaks, colors and flags included.
+    private static bool SelfTestNotesStore()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"neonmon-selftest-{Guid.NewGuid():N}");
+        try
+        {
+            var path = Path.Combine(folder, "notes.json");
+            var now = new DateTime(2026, 10, 5, 12, 0, 0, DateTimeKind.Utc);
+            var data = NotesData.Sample(now);
+            if (!NotesStore.Save(data, path) || NotesStore.Read(path) is not { } read || read.Notes.Count != data.Notes.Count)
+            {
+                return false;
+            }
+
+            return read.Notes.Zip(data.Notes).All(pair => pair.First.Id == pair.Second.Id && pair.First.Text == pair.Second.Text
+                && pair.First.Color == pair.Second.Color && pair.First.Pinned == pair.Second.Pinned && pair.First.Archived == pair.Second.Archived
+                && pair.First.Edited == pair.Second.Edited)
+                && read.Notes[1].FirstLine == @"dotnet build -c Release -o C:\tmp\nm";
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(folder, true);
+            }
+            catch
+            {
+            }
         }
     }
 

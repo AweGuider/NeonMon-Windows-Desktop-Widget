@@ -1,0 +1,1844 @@
+using System.ComponentModel;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using NeonMon.Models;
+
+namespace NeonMon.UI;
+
+// Quick notes on the screen edge. The strip never takes focus on its own: a click in the open panel lends it the
+// keyboard (N, Ctrl+F, Esc), typing happens in an OverlayTextBox laid over the note, and focus goes back to the
+// previous window when the strip closes.
+internal sealed class NotesPulseForm : WidgetForm
+{
+    private static readonly Size SmallOpen = new(320, 400);
+    private static readonly Size LargeOpen = new(380, 540);
+    private static readonly Size MinimumOpen = new(320, 300);
+    private const int LargeLayoutWidth = 350;
+    private const int Inset = 12;
+    private const int SearchHeight = 26;
+    private const int ChipRowHeight = 18;
+    private const int Dot = 10;
+    private const int DotGap = 8;
+    private const int CardHeight = 30;
+    private const int CardGap = 6;
+    private const int FooterHeight = 40;
+    private const int EditorMinText = 96;
+    private const int EditorMeta = 22;
+    private const int ToastHeight = 30;
+    private const int Grip = 16;
+    private const int PeekWidth = 230;
+    private const int PeekHeader = 30;
+    private const int PeekRow = 22;
+    private const int PeekRowGap = 4;
+    private const int PeekRows = 3;
+    private static readonly Size PeekLine = new(400, 32);
+    private const int SaveDelay = 500;
+    private const int ToastSeconds = 6;
+    private const int WmContextMenu = 0x007B;
+
+    private static readonly Color Violet = Color.FromArgb(180, 140, 255);
+    private static readonly Color Field = Color.FromArgb(6, 17, 26);
+    private static readonly Color Line = Color.FromArgb(38, 75, 226, 246);
+
+    private readonly NotesSettings _notes;
+    private readonly System.Windows.Forms.Timer _saveTimer;
+    private readonly System.Windows.Forms.Timer _toastTimer;
+    private readonly System.Windows.Forms.Timer _hotkeyTimer;
+    private NotesData _data = new();
+    private Func<NotesData, bool> _store = _ => true;
+    private bool _archiveView;
+    private string _search = string.Empty;
+    private NoteColor? _colorFilter;
+    private int _scroll;
+    private Point? _pointer;
+    private string? _hotAction;
+
+    private Rectangle _notesTab;
+    private Rectangle _archiveTab;
+    private Rectangle _searchBounds;
+    private Rectangle _sortBounds;
+    private Rectangle _newBounds;
+    private Rectangle _listBounds;
+    private Rectangle _gripBounds;
+    private Rectangle _toastUndo;
+    private readonly Rectangle[] _chipBounds = new Rectangle[6];
+    private readonly List<(Note Note, Rectangle Bounds)> _cards = [];
+    private (Note Note, Rectangle Copy, Rectangle Pin, Rectangle More, Rectangle Restore, Rectangle Grip)? _hoverActions;
+
+    private OverlayTextBox? _editor;
+    private Note? _editing;
+    private string? _pendingText;
+    private bool _saved = true;
+    private int _editorHeight;
+    private OverlayTextBox? _searchBox;
+    private ContextMenuStrip? _menu;
+
+    private Note? _dragNote;
+    private int _dragPointerY;
+    private int _dragGrab;
+    private bool _resizing;
+    private Size _resizeStart;
+    private Point _resizeCursor;
+
+    private (string Text, Action? Undo, long Until)? _toast;
+    private nint _previousForeground;
+
+    private Font _cardFont = null!;
+    private Font _editorFont = null!;
+    private Font _monoFont = null!;
+    private Font _symbolFont = null!;
+    private Font _actionFont = null!;
+    private Font _hintFont = null!;
+
+    public NotesPulseForm(NotesSettings settings, Action saveSettings) : base(settings, saveSettings)
+    {
+        _notes = settings;
+        _saveTimer = new System.Windows.Forms.Timer { Interval = SaveDelay };
+        _saveTimer.Tick += (_, _) =>
+        {
+            _saveTimer.Stop();
+            ApplyPendingText();
+        };
+        _toastTimer = new System.Windows.Forms.Timer { Interval = 250 };
+        _toastTimer.Tick += (_, _) =>
+        {
+            if (_toast is { } toast && Environment.TickCount64 >= toast.Until)
+            {
+                _toast = null;
+                _toastTimer.Stop();
+            }
+
+            Invalidate();
+        };
+        _hotkeyTimer = new System.Windows.Forms.Timer { Interval = 200 };
+        _hotkeyTimer.Tick += (_, _) =>
+        {
+            _hotkeyTimer.Stop();
+            if (State == RevealState.Open)
+            {
+                NewNote();
+            }
+        };
+    }
+
+    // Saves the notes; returns false when the file could not be written.
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal Func<NotesData, bool> Store
+    {
+        get => _store;
+        set => _store = value;
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal NotesData Data
+    {
+        get => _data;
+        set
+        {
+            _data = value;
+            Invalidate();
+        }
+    }
+
+    // Styles a menu the way the pulse menus are styled (Windows or NeonMon dark).
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal Action<ContextMenuStrip>? StyleMenu { get; set; }
+
+    // Renders only: draws this note text as if it were being typed, since the real editor is a separate window.
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal string? PreviewEditText { get; set; }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool PreviewResize { get; set; }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool PreviewArchive
+    {
+        get => _archiveView;
+        set => _archiveView = value;
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
+
+    // Shown in the empty state, so it names the hotkey the user actually has.
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal string? HotkeyText { get; set; }
+
+    protected override string Title => "NOTES";
+
+    protected override int HeaderHeight => 36;
+
+    // Tooltips sit next to the pointer, since the panel is tall; near the bottom they go above it.
+    protected override int GetBodyTooltipTop(Point point) =>
+        point.Y > Height - Px(70) ? point.Y - Px(34) : point.Y + Px(20);
+
+    // How far to move text in another font so its baseline lines up with card text drawn at the same top.
+    private float BaselineShift(Graphics graphics, Font font)
+    {
+        static float Ascent(Font value) =>
+            value.Size * value.FontFamily.GetCellAscent(value.Style) / value.FontFamily.GetEmHeight(value.Style);
+        return Ascent(_cardFont) - Ascent(font);
+    }
+
+    internal override IReadOnlyList<WidgetSize> SizeChoices { get; } = [WidgetSize.Small, WidgetSize.Large, WidgetSize.Custom];
+
+    internal override string SizeLabel(WidgetSize size) => size switch
+    {
+        WidgetSize.Custom => "◰",
+        _ => size.ToString()[0].ToString()
+    };
+
+    protected override bool HoldsOpen => _editor is not null || _searchBox is not null || _resizing || _dragNote is not null
+        || _menu?.Visible == true;
+
+    private float DpiScale => DeviceDpi / 96f;
+
+    private int Px(float logical) => (int)Math.Round(logical * DpiScale);
+
+    private IEnumerable<Note> ActiveNotes => _data.Notes.Where(note => !note.Archived);
+
+    // ---- sizes ----
+
+    protected override Size GetLogicalOpenSize(WidgetSize size) => size switch
+    {
+        WidgetSize.Large => LargeOpen,
+        WidgetSize.Custom => CustomLogicalSize(),
+        _ => SmallOpen
+    };
+
+    private Size CustomLogicalSize()
+    {
+        var area = DockScreen.WorkingArea;
+        var width = (int)Math.Round(_notes.CustomWidth * area.Width / DpiScale);
+        var height = (int)Math.Round(_notes.CustomHeight * area.Height / DpiScale);
+        var maxWidth = (int)(area.Width / DpiScale) - 2;
+        var maxHeight = (int)(area.Height / DpiScale) - 2;
+        return new Size(Math.Clamp(width, MinimumOpen.Width, Math.Max(MinimumOpen.Width, maxWidth)),
+            Math.Clamp(height, MinimumOpen.Height, Math.Max(MinimumOpen.Height, maxHeight)));
+    }
+
+    // Custom switches between the S and L layouts by width; height only changes how many notes fit.
+    private bool LargeLayout => GetLogicalOpenSize(Settings.Size).Width >= LargeLayoutWidth;
+
+    protected override Size GetLogicalPeekSize(bool horizontal)
+    {
+        if (horizontal)
+        {
+            return PeekLine;
+        }
+
+        var rows = Math.Clamp(ActiveNotes.Count(), 1, PeekRows);
+        return new Size(PeekWidth, PeekHeader + rows * PeekRow + (rows - 1) * PeekRowGap + 10);
+    }
+
+    protected override void CreateFonts()
+    {
+        base.CreateFonts();
+        _cardFont?.Dispose();
+        _editorFont?.Dispose();
+        _monoFont?.Dispose();
+        _symbolFont?.Dispose();
+        _hintFont?.Dispose();
+        _cardFont = CreateFont("Segoe UI", 9f, FontStyle.Regular);
+        _editorFont = CreateFont("Segoe UI", 9.375f, FontStyle.Regular);
+        _monoFont = CreateFont("Consolas", 8f, FontStyle.Regular);
+        _symbolFont = CreateFont("Segoe UI Symbol", 8.5f, FontStyle.Regular);
+        _actionFont?.Dispose();
+        _actionFont = CreateFont("Segoe UI Symbol", 11f, FontStyle.Regular);
+        _hintFont = CreateFont("Segoe UI", 8f, FontStyle.Regular);
+    }
+
+    // ---- sorting and filtering ----
+
+    private List<Note> VisibleNotes()
+    {
+        var notes = _data.Notes.Where(note => note.Archived == _archiveView);
+        if (_search.Length > 0)
+        {
+            notes = notes.Where(note => note.Text.Contains(_search, StringComparison.CurrentCultureIgnoreCase));
+        }
+
+        if (_archiveView)
+        {
+            return [.. notes.OrderByDescending(note => note.ArchivedAt ?? note.Edited)];
+        }
+
+        if (_colorFilter is { } color)
+        {
+            notes = notes.Where(note => note.Color == color);
+        }
+
+        var manual = notes.Select((note, index) => (note, index)).ToList();
+        IEnumerable<(Note note, int index)> sorted = _notes.Sort switch
+        {
+            NoteSort.LastEdited => manual.OrderByDescending(item => item.note.Edited),
+            NoteSort.Created => manual.OrderByDescending(item => item.note.Created),
+            NoteSort.Alphabetical => manual.OrderBy(item => item.note.FirstLine, StringComparer.CurrentCultureIgnoreCase),
+            NoteSort.Color => manual.OrderBy(item => item.note.Color == NoteColor.None ? int.MaxValue : (int)item.note.Color),
+            _ => manual
+        };
+        return [.. sorted.OrderByDescending(item => item.note.Pinned).Select(item => item.note)];
+    }
+
+    private static string SortName(NoteSort sort) => sort switch
+    {
+        NoteSort.LastEdited => "Last edited",
+        NoteSort.Created => "Created",
+        NoteSort.Alphabetical => "A → Z",
+        NoteSort.Color => "Color",
+        _ => "Manual"
+    };
+
+    internal static Color TagColor(NoteColor color) => color switch
+    {
+        NoteColor.Cyan => Cyan,
+        NoteColor.Ice => Ice,
+        NoteColor.Amber => Warning,
+        NoteColor.Pink => Critical,
+        NoteColor.Violet => Violet,
+        _ => Color.Empty
+    };
+
+    private string Age(DateTime time)
+    {
+        var span = Clock() - time;
+        return span.TotalMinutes < 1 ? "now"
+            : span.TotalHours < 1 ? $"{(int)span.TotalMinutes}m"
+            : span.TotalDays < 1 ? $"{(int)span.TotalHours}h"
+            : span.TotalDays < 14 ? $"{(int)span.TotalDays}d"
+            : span.TotalDays < 60 ? $"{(int)(span.TotalDays / 7)}w"
+            : span.TotalDays < 365 ? $"{(int)(span.TotalDays / 30)}mo"
+            : $"{(int)(span.TotalDays / 365)}y";
+    }
+
+    // ---- layout ----
+
+    private void LayoutBody()
+    {
+        var top = Px(HeaderHeight);
+        var inset = Px(Inset);
+        _searchBounds = new Rectangle(inset, top + inset, Width - 2 * inset, Px(SearchHeight));
+        var listTop = _searchBounds.Bottom + Px(12);
+        if (!_archiveView)
+        {
+            var chipsTop = _searchBounds.Bottom + Px(8);
+            var dot = Px(Dot);
+            for (var i = 0; i < _chipBounds.Length; i++)
+            {
+                var x = inset + Px(2) + i * Px(Dot + DotGap);
+                _chipBounds[i] = new Rectangle(x - Px(3), chipsTop + (Px(ChipRowHeight) - dot) / 2 - Px(3), dot + Px(6), dot + Px(6));
+            }
+
+            var sortWidth = TextRenderer.MeasureText($"{SortName(_notes.Sort)} ▾", _monoFont).Width + Px(8);
+            _sortBounds = new Rectangle(Width - inset - sortWidth, chipsTop, sortWidth, Px(ChipRowHeight));
+            listTop = chipsTop + Px(ChipRowHeight) + Px(12);
+        }
+        else
+        {
+            Array.Clear(_chipBounds);
+            _sortBounds = Rectangle.Empty;
+        }
+
+        var footerTop = _archiveView ? Height : Height - Px(FooterHeight);
+        _newBounds = _archiveView ? Rectangle.Empty : new Rectangle(inset, footerTop + Px(8), Px(120), Px(24));
+        _listBounds = Rectangle.FromLTRB(inset, listTop, Width - inset, footerTop - Px(_archiveView ? Inset : 12));
+        _gripBounds = GripBounds();
+
+        _cards.Clear();
+        var y = _listBounds.Top - _scroll;
+        foreach (var note in VisibleNotes())
+        {
+            var height = Px(CardHeight);
+            if (ReferenceEquals(note, _editing) || (PreviewEditText is not null && ReferenceEquals(note, PreviewEditNote)))
+            {
+                height = Math.Max(Px(EditorMinText), _editorHeight) + Px(EditorMeta);
+            }
+
+            _cards.Add((note, new Rectangle(_listBounds.Left, y, _listBounds.Width, height)));
+            y += height + Px(CardGap);
+        }
+    }
+
+    private Note? PreviewEditNote => PreviewEditText is null ? null : VisibleNotes().Skip(1).FirstOrDefault();
+
+    private int ContentHeight => _cards.Count == 0 ? 0 : _cards[^1].Bounds.Bottom + _scroll - _listBounds.Top;
+
+    private void ClampScroll()
+    {
+        LayoutBody();
+        var max = Math.Max(0, ContentHeight - _listBounds.Height);
+        var clamped = Math.Clamp(_scroll, 0, max);
+        if (clamped != _scroll)
+        {
+            _scroll = clamped;
+            LayoutBody();
+        }
+    }
+
+    // The free corner is the one away from the dock edge, on the side the panel grows toward.
+    private Rectangle GripBounds()
+    {
+        var size = Px(Grip);
+        return Settings.DockEdge switch
+        {
+            DockEdge.Right => new Rectangle(0, Height - size, size, size),
+            DockEdge.Bottom => new Rectangle(Width - size, 0, size, size),
+            _ => new Rectangle(Width - size, Height - size, size, size)
+        };
+    }
+
+    private Note? CardAt(Point point)
+    {
+        if (!_listBounds.Contains(point))
+        {
+            return null;
+        }
+
+        foreach (var (note, bounds) in _cards)
+        {
+            if (bounds.Contains(point))
+            {
+                return note;
+            }
+        }
+
+        return null;
+    }
+
+    private Rectangle CardBounds(Note note) => _cards.FirstOrDefault(card => ReferenceEquals(card.Note, note)).Bounds;
+
+    // ---- drawing: header, peek ----
+
+    protected override void DrawTitle(Graphics graphics)
+    {
+        var height = Px(18);
+        var top = (Px(HeaderHeight) - height) / 2;
+        var notesWidth = TextRenderer.MeasureText("NOTES", HeaderFont).Width + Px(10);
+        var archiveWidth = TextRenderer.MeasureText("ARCHIVE", HeaderFont).Width + Px(10);
+        _notesTab = new Rectangle(Px(10), top, notesWidth, height);
+        _archiveTab = new Rectangle(_notesTab.Right + Px(4), top, archiveWidth, height);
+        DrawTab(graphics, "NOTES", _notesTab, !_archiveView);
+        DrawTab(graphics, "ARCHIVE", _archiveTab, _archiveView);
+    }
+
+    private void DrawTab(Graphics graphics, string text, Rectangle bounds, bool selected)
+    {
+        if (selected)
+        {
+            using var path = RoundedRectangle(bounds, 5 * DpiScale);
+            using var fill = new SolidBrush(Color.FromArgb(31, Cyan));
+            using var border = new Pen(Color.FromArgb(102, Cyan));
+            graphics.FillPath(fill, path);
+            graphics.DrawPath(border, path);
+        }
+
+        DrawCenteredText(graphics, text, HeaderFont, selected ? Cyan : Muted, bounds);
+    }
+
+    protected override void DrawPeek(Graphics graphics)
+    {
+        DrawPeekOutline(graphics);
+        var notes = VisibleNotesForPeek();
+        if (IsHorizontal)
+        {
+            DrawPeekLine(graphics, notes);
+            return;
+        }
+
+        var inset = Px(10);
+        var tab = new Rectangle(inset, Px(7), TextRenderer.MeasureText("NOTES", HeaderFont).Width + Px(10), Px(18));
+        DrawTab(graphics, "NOTES", tab, true);
+        var count = notes.Count.ToString();
+        var countWidth = TextRenderer.MeasureText(count, _monoFont).Width;
+        DrawText(graphics, count, _monoFont, Cyan, new RectangleF(Width - inset - countWidth - Px(2), Px(9), countWidth + Px(4), Px(16)));
+
+        if (notes.Count == 0)
+        {
+            DrawText(graphics, "No notes yet. Click to add one.", _hintFont, Muted,
+                new RectangleF(inset + Px(2), Px(PeekHeader) + Px(3), Width - 2 * inset, Px(PeekRow)));
+            return;
+        }
+
+        var y = Px(PeekHeader);
+        foreach (var note in notes.Take(PeekRows))
+        {
+            DrawCardBox(graphics, new Rectangle(inset, y, Width - 2 * inset, Px(PeekRow)), note, false);
+            DrawCardLine(graphics, note, new Rectangle(inset, y, Width - 2 * inset, Px(PeekRow)), null);
+            y += Px(PeekRow + PeekRowGap);
+        }
+    }
+
+    private List<Note> VisibleNotesForPeek()
+    {
+        var archive = _archiveView;
+        var search = _search;
+        var filter = _colorFilter;
+        _archiveView = false;
+        _search = string.Empty;
+        _colorFilter = null;
+        try
+        {
+            return VisibleNotes();
+        }
+        finally
+        {
+            _archiveView = archive;
+            _search = search;
+            _colorFilter = filter;
+        }
+    }
+
+    // One line: the title, then notes until the line is full (the last one cut short), then how many did not fit.
+    private void DrawPeekLine(Graphics graphics, List<Note> notes)
+    {
+        var inset = Px(10);
+        var tab = new Rectangle(inset, (Height - Px(18)) / 2, TextRenderer.MeasureText("NOTES", HeaderFont).Width + Px(10), Px(18));
+        DrawTab(graphics, "NOTES", tab, true);
+        var textTop = (Height - TextLineHeight(graphics, _cardFont, 0)) / 2f;
+        if (notes.Count == 0)
+        {
+            DrawText(graphics, "No notes yet. Click to add one.", _hintFont, Muted, new RectangleF(tab.Right + Px(10), textTop + Px(1), Width - tab.Right - 2 * inset, Px(18)));
+            return;
+        }
+
+        var right = Width - inset;
+        var x = (float)tab.Right + Px(10);
+        var shown = 0;
+        var gap = Px(10);
+        foreach (var note in notes)
+        {
+            var remaining = notes.Count - shown - 1;
+            var moreWidth = remaining > 0 ? TextRenderer.MeasureText($"+{remaining}", _monoFont).Width + gap : 0;
+            var prefix = (note.Color != NoteColor.None ? Px(9) : 0) + (note.Pinned ? Px(13) : 0);
+            var textWidth = TextRenderer.MeasureText(note.FirstLine, _cardFont).Width;
+            var available = right - moreWidth - x;
+            if (available < prefix + Px(40))
+            {
+                break;
+            }
+
+            if (shown > 0)
+            {
+                DrawText(graphics, "·", _cardFont, Color.FromArgb(60, 92, 100), new RectangleF(x - gap / 2f - Px(3), textTop, Px(8), Px(18)));
+            }
+
+            var itemX = x;
+            if (note.Color != NoteColor.None)
+            {
+                FillPill(graphics, TagColor(note.Color), new RectangleF(itemX, (Height - Px(11)) / 2f, Px(3), Px(11)));
+                itemX += Px(9);
+            }
+
+            if (note.Pinned)
+            {
+                DrawText(graphics, "⚑", _symbolFont, Cyan, new RectangleF(itemX, textTop, Px(13), Px(18)));
+                itemX += Px(13);
+            }
+
+            var width = Math.Min(textWidth + Px(2), right - moreWidth - itemX);
+            DrawText(graphics, note.FirstLine, _cardFont, Foreground, new RectangleF(itemX, textTop, width, Px(18)));
+            x = itemX + width + gap;
+            shown++;
+            if (textWidth + Px(2) > width)
+            {
+                break;
+            }
+        }
+
+        var more = notes.Count - shown;
+        if (more > 0)
+        {
+            var label = $"+{more}";
+            var width = TextRenderer.MeasureText(label, _monoFont).Width;
+            DrawText(graphics, label, _monoFont, Cyan, new RectangleF(right - width, textTop + Px(1), width + Px(2), Px(18)));
+        }
+    }
+
+    // ---- drawing: open body ----
+
+    protected override void DrawBody(Graphics graphics)
+    {
+        ClampScroll();
+        DrawSearch(graphics);
+        if (!_archiveView)
+        {
+            DrawChips(graphics);
+        }
+
+        var clip = graphics.Clip;
+        graphics.SetClip(Rectangle.FromLTRB(_listBounds.Left - Px(4), _listBounds.Top, _listBounds.Right + Px(4), _listBounds.Bottom), CombineMode.Intersect);
+        DrawCards(graphics);
+        graphics.Clip = clip;
+        DrawEmptyState(graphics);
+        DrawScrollHint(graphics);
+
+        if (!_archiveView)
+        {
+            DrawFooter(graphics);
+        }
+
+        DrawToast(graphics);
+        DrawGrip(graphics);
+    }
+
+    private void DrawSearch(Graphics graphics)
+    {
+        using var path = RoundedRectangle(_searchBounds, 6 * DpiScale);
+        using var border = new Pen(Color.FromArgb(_search.Length > 0 ? 140 : 56, 75, 226, 246));
+        graphics.DrawPath(border, path);
+        var textTop = _searchBounds.Top + (_searchBounds.Height - TextLineHeight(graphics, _cardFont, 0)) / 2f;
+        DrawText(graphics, "⌕", _symbolFont, Muted, new RectangleF(_searchBounds.Left + Px(9), textTop, Px(14), Px(18)));
+        var label = _search.Length > 0 ? _search : _archiveView ? "Search archive" : "Search notes";
+        DrawText(graphics, label, _cardFont, _search.Length > 0 ? Foreground : Muted,
+            new RectangleF(_searchBounds.Left + Px(26), textTop, _searchBounds.Width - Px(80), Px(18)));
+        var hint = _search.Length > 0 ? "✕" : "Ctrl+F";
+        var hintWidth = TextRenderer.MeasureText(hint, _monoFont).Width;
+        DrawText(graphics, hint, _search.Length > 0 ? _symbolFont : _monoFont, Muted,
+            new RectangleF(_searchBounds.Right - Px(9) - hintWidth, textTop + Px(1), hintWidth + Px(2), Px(18)));
+    }
+
+    private Rectangle SearchClearBounds => Rectangle.FromLTRB(_searchBounds.Right - Px(26), _searchBounds.Top, _searchBounds.Right, _searchBounds.Bottom);
+
+    private void DrawChips(Graphics graphics)
+    {
+        var dot = Px(Dot);
+        for (var i = 0; i < _chipBounds.Length; i++)
+        {
+            var color = (NoteColor)i;
+            var bounds = new RectangleF(_chipBounds[i].Left + Px(3), _chipBounds[i].Top + Px(3), dot, dot);
+            var selected = _colorFilter == color;
+            if (color == NoteColor.None)
+            {
+                using var dashed = new Pen(Muted, Math.Max(1f, DpiScale)) { DashStyle = DashStyle.Dot };
+                graphics.DrawEllipse(dashed, bounds.X + 0.5f, bounds.Y + 0.5f, bounds.Width - 1, bounds.Height - 1);
+            }
+            else
+            {
+                using var fill = new SolidBrush(Color.FromArgb(_colorFilter is null || selected ? 217 : 110, TagColor(color)));
+                graphics.FillEllipse(fill, bounds);
+            }
+
+            if (selected)
+            {
+                using var ring = new Pen(Foreground, 1.5f * DpiScale);
+                var ringBounds = RectangleF.Inflate(bounds, 2.5f * DpiScale, 2.5f * DpiScale);
+                graphics.DrawEllipse(ring, ringBounds);
+            }
+        }
+
+        using var path = RoundedRectangle(_sortBounds, 5 * DpiScale);
+        using var border = new Pen(Color.FromArgb(46, 75, 226, 246));
+        graphics.DrawPath(border, path);
+        DrawCenteredText(graphics, $"{SortName(_notes.Sort)} ▾", _monoFont, Muted, _sortBounds);
+    }
+
+    private void DrawCards(Graphics graphics)
+    {
+        var editingSomething = _editing is not null || PreviewEditText is not null;
+        foreach (var (note, bounds) in _cards)
+        {
+            if (bounds.Bottom < _listBounds.Top || bounds.Top > _listBounds.Bottom || ReferenceEquals(note, _dragNote))
+            {
+                continue;
+            }
+
+            var bump = DragShift(note);
+            var card = bounds with { Y = bounds.Y + bump };
+            if (ReferenceEquals(note, _editing) || (PreviewEditText is not null && ReferenceEquals(note, PreviewEditNote)))
+            {
+                DrawEditorCard(graphics, note, card);
+                continue;
+            }
+
+            // The other notes dim while one is being typed.
+            var hovered = _hoverActions?.Note == note && _dragNote is null && !editingSomething;
+            DrawCardBox(graphics, card, note, hovered, editingSomething ? 0.45f : 1f);
+            DrawCardLine(graphics, note, card, hovered ? _hoverActions : null, editingSomething ? 0.45f : 1f);
+        }
+
+        if (_dragNote is not null)
+        {
+            var bounds = CardBounds(_dragNote);
+            var card = bounds with { Y = Math.Clamp(_dragPointerY - _dragGrab, _listBounds.Top - Px(4), _listBounds.Bottom - bounds.Height + Px(4)) };
+            using var glow = new Pen(Color.FromArgb(70, Cyan), 4 * DpiScale);
+            using var path = RoundedRectangle(card, 6 * DpiScale);
+            graphics.DrawPath(glow, path);
+            DrawCardBox(graphics, card, _dragNote, true);
+            DrawCardLine(graphics, _dragNote, card, null);
+        }
+    }
+
+    private void DrawCardBox(Graphics graphics, Rectangle card, Note note, bool hovered, float fade = 1f)
+    {
+        using var path = RoundedRectangle(card, 6 * DpiScale);
+        using var fill = new SolidBrush(hovered ? Color.FromArgb(18, Cyan) : Color.FromArgb((int)(71 * fade), 30, 60, 70));
+        using var border = new Pen(hovered ? Color.FromArgb(102, Cyan) : Color.FromArgb((int)(31 * fade), 75, 226, 246));
+        graphics.FillPath(fill, path);
+        graphics.DrawPath(border, path);
+        if (note.Color != NoteColor.None)
+        {
+            var stripe = new RectangleF(card.Left, card.Top + Px(6), Px(3), Math.Max(Px(3), card.Height - Px(12)));
+            FillPill(graphics, Faded(TagColor(note.Color), fade), stripe);
+        }
+    }
+
+    private static Color Faded(Color color, float fade) => fade >= 1 ? color : Color.FromArgb((int)(color.A * fade), color);
+
+    private void DrawCardLine(Graphics graphics, Note note, Rectangle card,
+        (Note Note, Rectangle Copy, Rectangle Pin, Rectangle More, Rectangle Restore, Rectangle Grip)? actions, float fade = 1f)
+    {
+        var textTop = card.Top + (card.Height - TextLineHeight(graphics, _cardFont, 0)) / 2f;
+        var x = card.Left + Px(13);
+        if (actions is { } grip && !_archiveView && grip.Grip != Rectangle.Empty)
+        {
+            DrawText(graphics, "⋮⋮", _symbolFont, Color.FromArgb(60, 92, 100), new RectangleF(x - Px(2), textTop, Px(12), Px(18)));
+            x += Px(12);
+        }
+
+        if (note.Pinned && !_archiveView)
+        {
+            DrawText(graphics, "⚑", _symbolFont, Faded(Cyan, fade), new RectangleF(x, textTop, Px(13), Px(18)));
+            x += Px(14);
+        }
+
+        var right = card.Right - Px(10);
+        if (actions is { } hover)
+        {
+            if (_archiveView)
+            {
+                using var path = RoundedRectangle(hover.Restore, 5 * DpiScale);
+                using var fill = new SolidBrush(Color.FromArgb(20, Warning));
+                using var border = new Pen(Color.FromArgb(140, Warning));
+                graphics.FillPath(fill, path);
+                graphics.DrawPath(border, path);
+                DrawCenteredText(graphics, "↺ Restore", _hintFont, Warning, hover.Restore);
+                right = hover.Restore.Left - Px(8);
+            }
+            else
+            {
+                DrawAction(graphics, "⧉", Foreground, hover.Copy);
+                DrawAction(graphics, "⚑", note.Pinned ? Cyan : Foreground, hover.Pin);
+                DrawAction(graphics, "⋯", Foreground, hover.More);
+                right = hover.Copy.Left - Px(6);
+            }
+        }
+        else if (LargeLayout || _archiveView)
+        {
+            var age = Age(_archiveView ? note.ArchivedAt ?? note.Edited : note.Edited);
+            var ageWidth = TextRenderer.MeasureText(age, _monoFont).Width;
+            DrawText(graphics, age, _monoFont, Faded(Muted, fade), new RectangleF(right - ageWidth, textTop + Px(1), ageWidth + Px(2), Px(18)));
+            right -= ageWidth + Px(8);
+        }
+
+        var text = note.FirstLine.Length > 0 ? note.FirstLine : "(empty)";
+        DrawText(graphics, text, _cardFont, Faded(note.FirstLine.Length > 0 ? Foreground : Muted, fade), new RectangleF(x, textTop, Math.Max(0, right - x), Px(18)));
+    }
+
+    // A small target with a faint fill, so the icon reads as a button and is easy to hit.
+    private void DrawAction(Graphics graphics, string glyph, Color color, Rectangle bounds)
+    {
+        var hot = _pointer is { } point && bounds.Contains(point);
+        using var path = RoundedRectangle(bounds, 5 * DpiScale);
+        using var fill = new SolidBrush(Color.FromArgb(hot ? 46 : 20, Cyan));
+        graphics.FillPath(fill, path);
+        DrawCenteredText(graphics, glyph, _actionFont, hot ? Cyan : Color.FromArgb(210, color), bounds);
+    }
+
+    private void DrawEditorCard(Graphics graphics, Note note, Rectangle card)
+    {
+        using var path = RoundedRectangle(card, 7 * DpiScale);
+        using var glow = new Pen(Color.FromArgb(46, Cyan), 5 * DpiScale);
+        using var fill = new SolidBrush(Field);
+        using var border = new Pen(Cyan, Math.Max(1f, DpiScale));
+        graphics.DrawPath(glow, path);
+        graphics.FillPath(fill, path);
+        graphics.DrawPath(border, path);
+        if (note.Color != NoteColor.None)
+        {
+            FillPill(graphics, TagColor(note.Color), new RectangleF(card.Left, card.Top + Px(8), Px(3), card.Height - Px(16)));
+        }
+
+        if (PreviewEditText is { } preview)
+        {
+            using var brush = new SolidBrush(Foreground);
+            var textBounds = new RectangleF(card.Left + Px(16), card.Top + Px(12), card.Width - Px(30), card.Height - Px(EditorMeta) - Px(12));
+            graphics.DrawString(preview, _editorFont, brush, textBounds);
+        }
+
+        var metaTop = card.Bottom - Px(EditorMeta) + Px(2);
+        DrawText(graphics, ReferenceEquals(note, _editing) && !_saved ? "editing" : $"edited {Age(note.Edited)}", _monoFont, Muted,
+            new RectangleF(card.Left + Px(16), metaTop, Px(140), Px(16)));
+        var status = _saved ? "● saved" : "○ saving";
+        var statusWidth = TextRenderer.MeasureText(status, _monoFont).Width;
+        DrawText(graphics, status, _monoFont, _saved ? Cyan : Muted, new RectangleF(card.Right - Px(14) - statusWidth, metaTop, statusWidth + Px(2), Px(16)));
+    }
+
+    private int DragShift(Note note)
+    {
+        if (_dragNote is null)
+        {
+            return 0;
+        }
+
+        var from = _cards.FindIndex(card => ReferenceEquals(card.Note, _dragNote));
+        var to = DropIndex();
+        var index = _cards.FindIndex(card => ReferenceEquals(card.Note, note));
+        var step = Px(CardHeight + CardGap);
+        return from < to && index > from && index <= to ? -step
+            : from > to && index >= to && index < from ? step
+            : 0;
+    }
+
+    private void DrawEmptyState(Graphics graphics)
+    {
+        if (_cards.Count > 0)
+        {
+            return;
+        }
+
+        var text = _search.Length > 0 || _colorFilter is not null ? "No notes match."
+            : _archiveView ? "Archived notes show up here."
+            : $"No notes yet.\nClick ＋ New note{(HotkeyText is { } hotkey ? $" or press {hotkey}" : "")}.";
+        using var brush = new SolidBrush(Muted);
+        using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Near };
+        graphics.DrawString(text, _hintFont, brush, new RectangleF(_listBounds.Left, _listBounds.Top + Px(18), _listBounds.Width, Px(60)), format);
+    }
+
+    // A faint fade at the list's bottom edge says more notes are below.
+    private void DrawScrollHint(Graphics graphics)
+    {
+        if (ContentHeight - _scroll <= _listBounds.Height + 1)
+        {
+            return;
+        }
+
+        var height = Px(14);
+        var band = new Rectangle(_listBounds.Left - Px(4), _listBounds.Bottom - height, _listBounds.Width + Px(8), height);
+        using var brush = new LinearGradientBrush(band, Color.FromArgb(0, 5, 11, 15), Color.FromArgb(230, 5, 11, 15), LinearGradientMode.Vertical);
+        graphics.FillRectangle(brush, band);
+    }
+
+    private void DrawFooter(Graphics graphics)
+    {
+        var top = Height - Px(FooterHeight);
+        using var line = new Pen(Line);
+        graphics.DrawLine(line, Px(Inset), top, Width - Px(Inset), top);
+        var textTop = top + (Px(FooterHeight) - TextLineHeight(graphics, _cardFont, 0)) / 2f;
+        if (_editing is not null || PreviewEditText is not null)
+        {
+            DrawKeyHints(graphics, textTop);
+            return;
+        }
+
+        var label = "＋ New note";
+        var labelWidth = TextRenderer.MeasureText(label, _cardFont).Width;
+        DrawText(graphics, label, _cardFont, Cyan, new RectangleF(Px(Inset), textTop, labelWidth + Px(2), Px(18)));
+        DrawText(graphics, "(N)", _cardFont, Muted, new RectangleF(Px(Inset) + labelWidth + Px(2), textTop, Px(30), Px(18)));
+        _newBounds = new Rectangle(Px(Inset) - Px(4), top + Px(6), labelWidth + Px(40), Px(FooterHeight) - Px(12));
+
+        if (LargeLayout)
+        {
+            var count = ActiveNotes.Count();
+            var text = count == 1 ? "1 note" : $"{count} notes";
+            var width = TextRenderer.MeasureText(text, _monoFont).Width;
+            DrawText(graphics, text, _monoFont, Muted, new RectangleF(Width - Px(Inset) - width, textTop + BaselineShift(graphics, _monoFont), width + Px(2), Px(18)));
+        }
+    }
+
+    private void DrawKeyHints(Graphics graphics, float textTop)
+    {
+        var x = (float)Px(Inset);
+        void Key(string key)
+        {
+            var width = TextRenderer.MeasureText(key, _monoFont).Width + Px(6);
+            var box = new RectangleF(x, textTop - Px(1), width, Px(17));
+            using var path = RoundedRectangle(box, 3 * DpiScale);
+            using var fill = new SolidBrush(Color.FromArgb(9, 20, 26));
+            using var border = new Pen(Color.FromArgb(42, 65, 72));
+            graphics.FillPath(fill, path);
+            graphics.DrawPath(border, path);
+            DrawCenteredText(graphics, key, _monoFont, Ice, Rectangle.Round(box));
+            x += width + Px(4);
+        }
+
+        void Label(string text, float after)
+        {
+            var width = TextRenderer.MeasureText(text, _hintFont).Width;
+            DrawText(graphics, text, _hintFont, Muted, new RectangleF(x, textTop + Px(1), width + Px(2), Px(18)));
+            x += width + after;
+        }
+
+        Key("Enter");
+        Label("done", Px(12));
+        Key("Shift");
+        Label("+", Px(4));
+        Key("Enter");
+        Label("new line", Px(12));
+        Key("Esc");
+        Label("close", 0);
+    }
+
+    private void DrawToast(Graphics graphics)
+    {
+        _toastUndo = Rectangle.Empty;
+        if (_toast is not { } toast)
+        {
+            return;
+        }
+
+        var bottom = _archiveView ? Height - Px(Inset) : Height - Px(FooterHeight) - Px(8);
+        var bounds = new Rectangle(Px(Inset), bottom - Px(ToastHeight), Width - 2 * Px(Inset), Px(ToastHeight));
+        using var path = RoundedRectangle(bounds, 6 * DpiScale);
+        using var fill = new SolidBrush(Color.FromArgb(250, 26, 22, 18));
+        using var tint = new SolidBrush(Color.FromArgb(26, Warning));
+        using var border = new Pen(Color.FromArgb(128, Warning));
+        graphics.FillPath(fill, path);
+        graphics.FillPath(tint, path);
+        graphics.DrawPath(border, path);
+        var textTop = bounds.Top + (bounds.Height - TextLineHeight(graphics, _hintFont, 0)) / 2f;
+        var right = bounds.Right - Px(10);
+        if (toast.Undo is not null)
+        {
+            var seconds = $"{Math.Max(1, (int)Math.Ceiling((toast.Until - Environment.TickCount64) / 1000d))}s";
+            var secondsWidth = TextRenderer.MeasureText(seconds, _monoFont).Width;
+            DrawText(graphics, seconds, _monoFont, Muted, new RectangleF(right - secondsWidth, textTop + Px(1), secondsWidth + Px(2), Px(18)));
+            right -= secondsWidth + Px(8);
+            var undoWidth = TextRenderer.MeasureText("Undo", HeaderFont).Width;
+            _toastUndo = new Rectangle(right - undoWidth - Px(6), bounds.Top + Px(3), undoWidth + Px(12), bounds.Height - Px(6));
+            DrawText(graphics, "Undo", HeaderFont, Warning, new RectangleF(right - undoWidth, textTop, undoWidth + Px(2), Px(18)));
+            right -= undoWidth + Px(12);
+        }
+
+        DrawText(graphics, toast.Text, _hintFont, Foreground, new RectangleF(bounds.Left + Px(10), textTop, Math.Max(0, right - bounds.Left - Px(10)), Px(18)));
+    }
+
+    private void DrawGrip(Graphics graphics)
+    {
+        var bounds = _gripBounds;
+        using var pen = new Pen(Color.FromArgb(_resizing || PreviewResize ? 230 : 140, Cyan), Math.Max(1f, 1.2f * DpiScale));
+        var inset = Px(4);
+        // Two short diagonals pointing into the free corner.
+        var (cornerX, cornerY, dirX, dirY) = Settings.DockEdge switch
+        {
+            DockEdge.Right => (bounds.Left + inset, bounds.Bottom - inset, 1, -1),
+            DockEdge.Bottom => (bounds.Right - inset, bounds.Top + inset, -1, 1),
+            _ => (bounds.Right - inset, bounds.Bottom - inset, -1, -1)
+        };
+        for (var i = 1; i <= 2; i++)
+        {
+            var length = Px(4) * i;
+            graphics.DrawLine(pen, cornerX + dirX * length, cornerY, cornerX, cornerY + dirY * length);
+        }
+
+        if (_resizing || PreviewResize)
+        {
+            DrawResizeLabel(graphics);
+        }
+    }
+
+    private void DrawResizeLabel(Graphics graphics)
+    {
+        var area = DockScreen.WorkingArea;
+        var text = $"{Math.Round(100d * Width / area.Width)}% × {Math.Round(100d * Height / area.Height)}% · {(LargeLayout ? "L" : "S")} layout";
+        var size = TextRenderer.MeasureText(text, _monoFont);
+        var width = size.Width + Px(14);
+        var height = Px(20);
+        // Next to the grip but clear of the header and footer, since the label cannot be drawn outside the panel.
+        var x = Settings.DockEdge == DockEdge.Right ? Px(Inset) : Width - Px(Inset) - width;
+        var y = Settings.DockEdge == DockEdge.Bottom ? Px(HeaderHeight) + Px(4)
+            : (_archiveView ? Height - Px(Inset) : Height - Px(FooterHeight)) - Px(6) - height;
+        var bounds = new Rectangle(x, y, width, height);
+        using var path = RoundedRectangle(bounds, 4 * DpiScale);
+        using var fill = new SolidBrush(Cyan);
+        graphics.FillPath(fill, path);
+        DrawCenteredText(graphics, text, _monoFont, Color.FromArgb(7, 16, 21), bounds);
+    }
+
+    // ---- pointer ----
+
+    protected override void OnMouseMove(MouseEventArgs args)
+    {
+        base.OnMouseMove(args);
+        _pointer = args.Location;
+        UpdateHover();
+    }
+
+    protected override void OnMouseLeave(EventArgs args)
+    {
+        base.OnMouseLeave(args);
+        _pointer = null;
+        UpdateHover();
+    }
+
+    private void UpdateHover()
+    {
+        var previous = _hoverActions;
+        _hoverActions = null;
+        if (State == RevealState.Open && _pointer is { } point && _dragNote is null && CardAt(point) is { } note && !ReferenceEquals(note, _editing))
+        {
+            var card = CardBounds(note);
+            var size = Px(24);
+            var top = card.Top + (card.Height - size) / 2;
+            var more = new Rectangle(card.Right - Px(12) - size, top, size, size);
+            var pin = more with { X = more.X - size - Px(6) };
+            var copy = pin with { X = pin.X - size - Px(6) };
+            var restoreWidth = TextRenderer.MeasureText("↺ Restore", _hintFont).Width + Px(14);
+            var restore = new Rectangle(card.Right - Px(8) - restoreWidth, top, restoreWidth, size);
+            var grip = new Rectangle(card.Left + Px(6), card.Top, Px(16), card.Height);
+            _hoverActions = (note, copy, pin, more, restore, grip);
+        }
+
+        var hot = _hoverActions is not null && _pointer is { } at ? HitName(at) : null;
+        if (previous?.Note != _hoverActions?.Note || hot != _hotAction)
+        {
+            _hotAction = hot;
+            Invalidate();
+        }
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs args)
+    {
+        base.OnMouseWheel(args);
+        if (State != RevealState.Open || _editor is not null)
+        {
+            return;
+        }
+
+        _scroll -= Math.Sign(args.Delta) * Px(CardHeight + CardGap) * 2;
+        ClampScroll();
+        UpdateHover();
+        Invalidate();
+    }
+
+    protected override string? GetBodyAction(Point point) => HitName(point);
+
+    protected override string? GetBodyTooltip(Point point) => HitName(point) switch
+    {
+        "notes" => "Your notes",
+        "archive" => "Archived notes",
+        "search" => "Search (Ctrl+F)",
+        "clear" => "Clear the search",
+        "sort" => "Sort notes",
+        "new" => "New note (N)",
+        "grip" => "Drag to resize",
+        "copy" => "Copy",
+        "pin" => _hoverActions?.Note.Pinned == true ? "Unpin" : "Pin to the top",
+        "more" => "More",
+        "restore" => "Restore to notes",
+        "undo" => "Undo",
+        { } name when name.StartsWith("color", StringComparison.Ordinal) => ColorTooltip(name),
+        _ => null
+    };
+
+    private string ColorTooltip(string name)
+    {
+        var color = (NoteColor)int.Parse(name[5..]);
+        return _colorFilter == color ? "Show all notes" : color == NoteColor.None ? "Show notes without a color" : $"Show only {color.ToString().ToLowerInvariant()} notes";
+    }
+
+    private string? HitName(Point point)
+    {
+        if (_notesTab.Contains(point)) return "notes";
+        if (_archiveTab.Contains(point)) return "archive";
+        if (_toastUndo.Contains(point)) return "undo";
+        if (_gripBounds.Contains(point)) return "grip";
+        if (_search.Length > 0 && SearchClearBounds.Contains(point)) return "clear";
+        if (_searchBounds.Contains(point)) return "search";
+        if (_sortBounds.Contains(point)) return "sort";
+        if (!_archiveView && _editing is null && _newBounds.Contains(point)) return "new";
+        if (!_archiveView)
+        {
+            for (var i = 0; i < _chipBounds.Length; i++)
+            {
+                if (_chipBounds[i].Contains(point)) return $"color{i}";
+            }
+        }
+
+        if (_hoverActions is { } hover)
+        {
+            if (_archiveView && hover.Restore.Contains(point)) return "restore";
+            if (!_archiveView && hover.Copy.Contains(point)) return "copy";
+            if (!_archiveView && hover.Pin.Contains(point)) return "pin";
+            if (!_archiveView && hover.More.Contains(point)) return "more";
+        }
+
+        return null;
+    }
+
+    protected override bool HandleBodyClick(Point point)
+    {
+        if (point.Y > Px(HeaderHeight) || _notesTab.Contains(point) || _archiveTab.Contains(point))
+        {
+            Engage();
+        }
+
+        switch (HitName(point))
+        {
+            case "notes":
+                ShowView(archive: false);
+                return true;
+            case "archive":
+                ShowView(archive: true);
+                return true;
+            case "undo":
+                Undo();
+                return true;
+            case "grip":
+                return true;
+            case "clear":
+                _search = string.Empty;
+                _scroll = 0;
+                Invalidate();
+                return true;
+            case "search":
+                StartSearch();
+                return true;
+            case "sort":
+                ShowSortMenu();
+                return true;
+            case "new":
+                NewNote();
+                return true;
+            case "copy":
+                Copy(_hoverActions!.Value.Note);
+                return true;
+            case "pin":
+                TogglePin(_hoverActions!.Value.Note);
+                return true;
+            case "more":
+                ShowNoteMenu(_hoverActions!.Value.Note, PointToScreen(new Point(_hoverActions.Value.More.Left, _hoverActions.Value.More.Bottom)));
+                return true;
+            case "restore":
+                Restore(_hoverActions!.Value.Note);
+                return true;
+            case { } name when name.StartsWith("color", StringComparison.Ordinal):
+                var color = (NoteColor)int.Parse(name[5..]);
+                _colorFilter = _colorFilter == color ? null : color;
+                _scroll = 0;
+                Invalidate();
+                return true;
+        }
+
+        if (!_archiveView && CardAt(point) is { } note)
+        {
+            StartEdit(note);
+            return true;
+        }
+
+        return point.Y > Px(HeaderHeight);
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        if (message.Msg == WmContextMenu && State == RevealState.Open)
+        {
+            var point = PointToClient(Cursor.Position);
+            if (CardAt(point) is { } note)
+            {
+                ShowNoteMenu(note, Cursor.Position);
+                return;
+            }
+        }
+
+        base.WndProc(ref message);
+    }
+
+    // ---- dragging: reorder and resize ----
+
+    protected override bool BeginBodyDrag(Point start)
+    {
+        if (_editor is not null || _searchBox is not null)
+        {
+            return false;
+        }
+
+        if (_gripBounds.Contains(start))
+        {
+            _resizing = true;
+            _resizeStart = Size;
+            _resizeCursor = Cursor.Position;
+            return true;
+        }
+
+        if (_archiveView || CardAt(start) is not { } note)
+        {
+            return false;
+        }
+
+        if (_notes.Sort != NoteSort.Manual)
+        {
+            AdoptVisibleOrder();
+            _notes.Sort = NoteSort.Manual;
+            SaveStripSettings();
+            LayoutBody();
+        }
+
+        _dragNote = note;
+        _dragGrab = start.Y - CardBounds(note).Top;
+        _dragPointerY = start.Y;
+        _hoverActions = null;
+        Invalidate();
+        return true;
+    }
+
+    // Dragging while another sort is shown makes what you see the manual order, so nothing jumps.
+    private void AdoptVisibleOrder()
+    {
+        var visible = VisibleNotes();
+        var slots = _data.Notes.Select((note, index) => (note, index)).Where(item => visible.Contains(item.note)).Select(item => item.index).ToList();
+        for (var i = 0; i < slots.Count; i++)
+        {
+            _data.Notes[slots[i]] = visible[i];
+        }
+    }
+
+    protected override void MoveBodyDrag(Point point)
+    {
+        if (_resizing)
+        {
+            ResizeTo(Cursor.Position);
+            return;
+        }
+
+        _dragPointerY = point.Y;
+        var step = Px(CardHeight);
+        if (point.Y < _listBounds.Top + step / 2)
+        {
+            _scroll = Math.Max(0, _scroll - step / 3);
+        }
+        else if (point.Y > _listBounds.Bottom - step / 2)
+        {
+            _scroll += step / 3;
+        }
+
+        ClampScroll();
+        Invalidate();
+    }
+
+    protected override void EndBodyDrag(Point point)
+    {
+        if (_resizing)
+        {
+            _resizing = false;
+            SaveStripSettings();
+            Invalidate();
+            return;
+        }
+
+        if (_dragNote is not { } note)
+        {
+            return;
+        }
+
+        var to = DropIndex();
+        _dragNote = null;
+        var visible = _cards.Select(card => card.Note).ToList();
+        var from = visible.IndexOf(note);
+        if (from >= 0 && to != from)
+        {
+            visible.RemoveAt(from);
+            visible.Insert(to, note);
+            var next = to + 1 < visible.Count ? visible[to + 1] : null;
+            _data.Notes.Remove(note);
+            var index = next is null ? LastIndexAfter(visible, to) : _data.Notes.IndexOf(next);
+            _data.Notes.Insert(index, note);
+            Save();
+        }
+
+        Invalidate();
+    }
+
+    private int LastIndexAfter(List<Note> visible, int to) =>
+        to > 0 ? _data.Notes.IndexOf(visible[to - 1]) + 1 : 0;
+
+    // Pinned notes stay above the others, so a note only moves within its own group.
+    private int DropIndex()
+    {
+        if (_dragNote is null || _cards.Count == 0)
+        {
+            return 0;
+        }
+
+        var step = Px(CardHeight + CardGap);
+        var center = _dragPointerY - _dragGrab + Px(CardHeight) / 2;
+        var index = Math.Clamp((center - (_listBounds.Top - _scroll)) / step, 0, _cards.Count - 1);
+        var pinned = _cards.Count(card => card.Note.Pinned);
+        return _dragNote.Pinned ? Math.Min(index, Math.Max(0, pinned - 1)) : Math.Max(index, pinned);
+    }
+
+    private void ResizeTo(Point cursor)
+    {
+        var area = DockScreen.WorkingArea;
+        var dx = cursor.X - _resizeCursor.X;
+        var dy = cursor.Y - _resizeCursor.Y;
+        // A docked side keeps its place; the other axis is centred by DockOffset, so the grip moves by (1 - offset).
+        var along = Math.Max(0.1, 1 - Settings.DockOffset);
+        (double width, double height) = Settings.DockEdge switch
+        {
+            DockEdge.Right => ((double)_resizeStart.Width - dx, _resizeStart.Height + dy / along),
+            DockEdge.Left => ((double)_resizeStart.Width + dx, _resizeStart.Height + dy / along),
+            DockEdge.Top => (_resizeStart.Width + dx / along, (double)_resizeStart.Height + dy),
+            _ => (_resizeStart.Width + dx / along, (double)_resizeStart.Height - dy)
+        };
+        var minWidth = Px(MinimumOpen.Width);
+        var minHeight = Px(MinimumOpen.Height);
+        width = Math.Clamp(width, minWidth, Math.Max(minWidth, area.Width - 2));
+        height = Math.Clamp(height, minHeight, Math.Max(minHeight, area.Height - 2));
+        _notes.CustomWidth = width / area.Width;
+        _notes.CustomHeight = height / area.Height;
+        Settings.Size = WidgetSize.Custom;
+        ContentSizeChanged();
+    }
+
+    // ---- keyboard ----
+
+    // The strip lends itself the keyboard after a click in the open panel, and gives it back when it closes.
+    private void Engage()
+    {
+        var foreground = GetForegroundWindow();
+        if (foreground == Handle)
+        {
+            return;
+        }
+
+        _previousForeground = foreground;
+        SetForegroundWindow(Handle);
+    }
+
+    private void ReturnFocus()
+    {
+        var previous = _previousForeground;
+        _previousForeground = nint.Zero;
+        if (previous != nint.Zero && GetForegroundWindow() == Handle)
+        {
+            SetForegroundWindow(previous);
+        }
+    }
+
+    protected override void OnKeyDown(KeyEventArgs args)
+    {
+        base.OnKeyDown(args);
+        if (State != RevealState.Open)
+        {
+            return;
+        }
+
+        if (args.KeyCode == Keys.N && args.Modifiers == Keys.None)
+        {
+            args.SuppressKeyPress = true;
+            NewNote();
+        }
+        else if (args.KeyCode == Keys.F && args.Modifiers == Keys.Control)
+        {
+            args.SuppressKeyPress = true;
+            StartSearch();
+        }
+        else if (args.KeyCode == Keys.Escape)
+        {
+            args.SuppressKeyPress = true;
+            SetRevealState(RevealState.Hidden);
+        }
+    }
+
+    protected override void OnRevealStateChanged(RevealState state)
+    {
+        base.OnRevealStateChanged(state);
+        if (state == RevealState.Open)
+        {
+            return;
+        }
+
+        _hotkeyTimer.Stop();
+        CloseEditor();
+        CloseSearch();
+        _dragNote = null;
+        _resizing = false;
+        if (state == RevealState.Hidden)
+        {
+            ReturnFocus();
+        }
+    }
+
+    // ---- notes ----
+
+    // Opens the strip from any app and starts a new note once the panel has slid out.
+    internal void NewNoteFromHotkey()
+    {
+        if (!Visible)
+        {
+            return;
+        }
+
+        if (State == RevealState.Open)
+        {
+            NewNote();
+            return;
+        }
+
+        SetRevealState(RevealState.Open);
+        _hotkeyTimer.Start();
+    }
+
+    private void NewNote()
+    {
+        _archiveView = false;
+        _search = string.Empty;
+        _colorFilter = null;
+        var now = Clock();
+        var note = new Note { Created = now, Edited = now };
+        var index = _data.Notes.FindIndex(existing => !existing.Archived && !existing.Pinned);
+        _data.Notes.Insert(index < 0 ? _data.Notes.Count : index, note);
+        StartEdit(note, isNew: true);
+    }
+
+    private void StartEdit(Note note, bool isNew = false)
+    {
+        CloseEditor();
+        CloseSearch();
+        _editing = note;
+        _editorHeight = 0;
+        _saved = !isNew;
+        _pendingText = null;
+        LayoutBody();
+        var card = CardBounds(note);
+        if (card.Bottom + Px(EditorMinText) > _listBounds.Bottom || card.Top < _listBounds.Top)
+        {
+            _scroll = Math.Max(0, card.Top + _scroll - _listBounds.Top);
+            ClampScroll();
+            card = CardBounds(note);
+        }
+
+        var textHeight = card.Height - Px(EditorMeta);
+        var anchor = RectangleToScreen(new Rectangle(card.Left + Px(5), card.Top + Px(1), card.Width - Px(6), textHeight - Px(1)));
+        var maxHeight = Math.Max(EditorMinText, (int)((_listBounds.Bottom - card.Top) / DpiScale) - EditorMeta - 2);
+        var editor = new OverlayTextBox(note.Text, anchor, _editorFont,
+            new OverlayTextOptions(Multiline: true, SaveOnDeactivate: true, MaxLength: 4000, MaxHeight: maxHeight, PadX: 11, PadY: 11));
+        editor.Changed += text =>
+        {
+            _pendingText = text;
+            _saved = false;
+            _saveTimer.Stop();
+            _saveTimer.Start();
+            Invalidate();
+        };
+        editor.HeightChanged += height =>
+        {
+            _editorHeight = height + Px(1);
+            Invalidate();
+        };
+        editor.Finished += (text, end) =>
+        {
+            if (ReferenceEquals(_editor, editor))
+            {
+                FinishEdit(note, text, end);
+            }
+        };
+        _editor = editor;
+        _hoverActions = null;
+        Invalidate();
+        editor.ShowOver();
+    }
+
+    private void ApplyPendingText()
+    {
+        if (_editing is not { } note || _pendingText is not { } text)
+        {
+            return;
+        }
+
+        _pendingText = null;
+        if (text != note.Text && text.Trim().Length > 0)
+        {
+            note.Text = text;
+            note.Edited = Clock();
+        }
+
+        _saved = Save();
+        Invalidate();
+    }
+
+    private void FinishEdit(Note note, string text, OverlayTextEnd end)
+    {
+        _saveTimer.Stop();
+        _pendingText = null;
+        _editor = null;
+        _editing = null;
+        _editorHeight = 0;
+        _saved = true;
+        if (text.Trim().Length == 0)
+        {
+            _data.Notes.Remove(note);
+        }
+        else if (text != note.Text)
+        {
+            note.Text = text;
+            note.Edited = Clock();
+        }
+
+        Save();
+        Invalidate();
+        if (end == OverlayTextEnd.Escape)
+        {
+            // After the text box has handed focus back, so the hidden strip does not keep it.
+            BeginInvoke(() => BeginInvoke(() => SetRevealState(RevealState.Hidden)));
+        }
+    }
+
+    // Saves and closes the text box without waiting for it, such as when the strip hides.
+    private void CloseEditor()
+    {
+        if (_editor is not { } editor || _editing is not { } note)
+        {
+            return;
+        }
+
+        var text = editor.Value;
+        _editor = null;
+        FinishEdit(note, text, OverlayTextEnd.Deactivated);
+        editor.Close();
+    }
+
+    private void StartSearch()
+    {
+        if (_searchBox is not null)
+        {
+            return;
+        }
+
+        CloseEditor();
+        LayoutBody();
+        var box = new OverlayTextBox(_search, RectangleToScreen(Rectangle.Inflate(_searchBounds, -Px(1), -Px(1))), _cardFont,
+            new OverlayTextOptions(SaveOnDeactivate: true, MaxLength: 100, Placeholder: _archiveView ? "Search archive" : "Search notes", PadX: 25));
+        box.Changed += text =>
+        {
+            _search = text.Trim();
+            _scroll = 0;
+            Invalidate();
+        };
+        box.Finished += (text, _) =>
+        {
+            if (!ReferenceEquals(_searchBox, box))
+            {
+                return;
+            }
+
+            _searchBox = null;
+            _search = text.Trim();
+            _scroll = 0;
+            Invalidate();
+        };
+        _searchBox = box;
+        box.ShowOver();
+    }
+
+    private void CloseSearch()
+    {
+        if (_searchBox is not { } box)
+        {
+            return;
+        }
+
+        _search = box.Value.Trim();
+        _searchBox = null;
+        box.Close();
+    }
+
+    private void ShowView(bool archive)
+    {
+        if (_archiveView == archive)
+        {
+            return;
+        }
+
+        CloseEditor();
+        CloseSearch();
+        _archiveView = archive;
+        _search = string.Empty;
+        _scroll = 0;
+        _hoverActions = null;
+        Invalidate();
+    }
+
+    private void TogglePin(Note note)
+    {
+        note.Pinned = !note.Pinned;
+        Save();
+        UpdateHover();
+        Invalidate();
+    }
+
+    private void SetColor(Note note, NoteColor color)
+    {
+        note.Color = color;
+        Save();
+        Invalidate();
+    }
+
+    private void MoveToTop(Note note)
+    {
+        _data.Notes.Remove(note);
+        var index = note.Pinned ? 0 : _data.Notes.FindIndex(existing => !existing.Archived && !existing.Pinned);
+        _data.Notes.Insert(index < 0 ? _data.Notes.Count : index, note);
+        if (_notes.Sort != NoteSort.Manual)
+        {
+            _notes.Sort = NoteSort.Manual;
+            SaveStripSettings();
+        }
+
+        Save();
+        Invalidate();
+    }
+
+    private void Copy(Note note)
+    {
+        try
+        {
+            Clipboard.SetText(note.Text);
+            ShowToast("Copied", null, 2);
+        }
+        catch
+        {
+            ShowToast("Could not copy. Another app is using the clipboard.", null, 3);
+        }
+    }
+
+    private void Archive(Note note)
+    {
+        var before = note.Copy();
+        note.Archived = true;
+        note.ArchivedAt = Clock();
+        Save();
+        ShowToast($"Archived \"{Shorten(note.FirstLine)}\"", () => note.RestoreFrom(before));
+    }
+
+    private void Restore(Note note)
+    {
+        var before = note.Copy();
+        note.Archived = false;
+        note.ArchivedAt = null;
+        Save();
+        ShowToast($"Restored \"{Shorten(note.FirstLine)}\"", () => note.RestoreFrom(before));
+    }
+
+    private void Delete(Note note)
+    {
+        var index = _data.Notes.IndexOf(note);
+        if (index < 0)
+        {
+            return;
+        }
+
+        _data.Notes.RemoveAt(index);
+        Save();
+        ShowToast($"Deleted \"{Shorten(note.FirstLine)}\"", () => _data.Notes.Insert(Math.Min(index, _data.Notes.Count), note));
+    }
+
+    private static string Shorten(string text) => text.Length <= 28 ? text : text[..27] + "…";
+
+    private void ShowToast(string text, Action? undo, int seconds = ToastSeconds)
+    {
+        _toast = (text, undo, Environment.TickCount64 + seconds * 1000L);
+        _toastTimer.Start();
+        _hoverActions = null;
+        Invalidate();
+    }
+
+    private void Undo()
+    {
+        if (_toast is { Undo: { } undo })
+        {
+            undo();
+            Save();
+        }
+
+        _toast = null;
+        _toastTimer.Stop();
+        Invalidate();
+    }
+
+    private bool Save()
+    {
+        var saved = _store(_data);
+        if (!saved)
+        {
+            ShowNotice("Notes could not be saved. Check that the NeonMon folder in AppData can be written.");
+        }
+
+        return saved;
+    }
+
+    // ---- menus ----
+
+    private ContextMenuStrip NewMenu()
+    {
+        _menu?.Dispose();
+        var menu = new ContextMenuStrip { ShowImageMargin = false, ShowCheckMargin = false };
+        StyleMenu?.Invoke(menu);
+        menu.Opened += (_, _) => MenuOpened(menu);
+        menu.Closed += (_, args) =>
+        {
+            MenuClosed(args.CloseReason);
+            Invalidate();
+        };
+        _menu = menu;
+        return menu;
+    }
+
+    private void ShowNoteMenu(Note note, Point screen)
+    {
+        var menu = NewMenu();
+        if (note.Archived)
+        {
+            menu.Items.Add("Restore", null, (_, _) => Restore(note));
+            menu.Items.Add("Copy text", null, (_, _) => Copy(note));
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(new ToolStripMenuItem("Delete permanently", null, (_, _) => Delete(note)) { Tag = Critical, ForeColor = Critical });
+        }
+        else
+        {
+            menu.Items.Add("Copy text", null, (_, _) => Copy(note));
+            menu.Items.Add(note.Pinned ? "Unpin" : "Pin to top", null, (_, _) => TogglePin(note));
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(new ColorRowItem(note.Color, DpiScale, color =>
+            {
+                menu.Close();
+                SetColor(note, color);
+            }));
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Move to top", null, (_, _) => MoveToTop(note));
+            menu.Items.Add("Archive", null, (_, _) => Archive(note));
+            menu.Items.Add(new ToolStripMenuItem("Delete", null, (_, _) => Delete(note)) { Tag = Critical, ForeColor = Critical });
+        }
+
+        menu.Show(screen);
+    }
+
+    private void ShowSortMenu()
+    {
+        var menu = NewMenu();
+        menu.ShowCheckMargin = true;
+        foreach (var sort in Enum.GetValues<NoteSort>())
+        {
+            var item = new ToolStripMenuItem(sort == NoteSort.Manual ? "Manual (drag)" : SortName(sort)) { Checked = _notes.Sort == sort };
+            item.Click += (_, _) =>
+            {
+                _notes.Sort = sort;
+                _scroll = 0;
+                SaveStripSettings();
+                Invalidate();
+            };
+            menu.Items.Add(item);
+        }
+
+        menu.Show(PointToScreen(new Point(_sortBounds.Left, _sortBounds.Bottom + Px(2))));
+    }
+
+    // The five tag colors and "no color" as one row of dots in the note menu.
+    private sealed class ColorRowItem : ToolStripItem
+    {
+        private readonly NoteColor _current;
+        private readonly float _scale;
+        private readonly Action<NoteColor> _pick;
+        private int _hover = -1;
+
+        public ColorRowItem(NoteColor current, float scale, Action<NoteColor> pick)
+        {
+            _current = current;
+            _scale = scale;
+            _pick = pick;
+            AutoSize = false;
+            Size = new Size((int)(150 * scale), (int)(24 * scale));
+        }
+
+        private int Step => (int)(20 * _scale);
+
+        private int IndexAt(Point point)
+        {
+            var index = (point.X - (int)(12 * _scale) + Step / 4) / Step;
+            return index is >= 0 and < 6 ? index : -1;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs args)
+        {
+            base.OnMouseMove(args);
+            var index = IndexAt(args.Location);
+            if (index != _hover)
+            {
+                _hover = index;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs args)
+        {
+            base.OnMouseLeave(args);
+            _hover = -1;
+            Invalidate();
+        }
+
+        protected override void OnMouseUp(MouseEventArgs args)
+        {
+            base.OnMouseUp(args);
+            if (IndexAt(args.Location) is var index and >= 0)
+            {
+                _pick((NoteColor)index);
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs args)
+        {
+            var graphics = args.Graphics;
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            var dot = 11 * _scale;
+            for (var i = 0; i < 6; i++)
+            {
+                var bounds = new RectangleF(12 * _scale + i * Step, (Height - dot) / 2f, dot, dot);
+                if (i == 0)
+                {
+                    using var dashed = new Pen(Muted, Math.Max(1f, _scale)) { DashStyle = DashStyle.Dot };
+                    graphics.DrawEllipse(dashed, bounds);
+                }
+                else
+                {
+                    using var fill = new SolidBrush(TagColor((NoteColor)i));
+                    graphics.FillEllipse(fill, bounds);
+                }
+
+                if ((NoteColor)i == _current || i == _hover)
+                {
+                    using var ring = new Pen((NoteColor)i == _current ? Foreground : Muted, 1.5f * _scale);
+                    graphics.DrawEllipse(ring, RectangleF.Inflate(bounds, 2.5f * _scale, 2.5f * _scale));
+                }
+            }
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            CloseEditor();
+            CloseSearch();
+            _saveTimer.Dispose();
+            _toastTimer.Dispose();
+            _hotkeyTimer.Dispose();
+            _menu?.Dispose();
+            _cardFont?.Dispose();
+            _editorFont?.Dispose();
+            _monoFont?.Dispose();
+            _symbolFont?.Dispose();
+            _actionFont?.Dispose();
+            _hintFont?.Dispose();
+        }
+
+        base.Dispose(disposing);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(nint window);
+}

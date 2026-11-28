@@ -8,6 +8,7 @@ internal sealed class NeonMonContext : ApplicationContext
 {
     private readonly AppSettings _settings;
     private readonly QuotaSettings _quotaSettings;
+    private readonly NotesSettings _notesSettings;
     private readonly SettingsStore _settingsStore;
     private readonly TelemetryService _telemetry;
     private readonly QuotaService _quota;
@@ -26,12 +27,16 @@ internal sealed class NeonMonContext : ApplicationContext
     private readonly ContextMenuStrip _launcherTileMenu;
     private readonly LauncherSettings _launcherSettings;
     private readonly bool _launcherSettingsCreated;
+    private readonly ContextMenuStrip _notesMenu;
     private readonly ContextMenuStrip _trayMenu;
     private readonly DarkMenuRenderer _darkMenuRenderer = new();
     private readonly GroupReveal _groupReveal;
     private HotkeyWindow? _hotkeyWindow;
+    private HotkeyWindow? _notesHotkeyWindow;
     private bool _recordingHotkey;
+    private bool _recordingNotesHotkey;
     private bool _hotkeyTaken;
+    private bool _notesHotkeyTaken;
     private string? _hotkeyRecordingHint;
     private SettingsForm? _settingsForm;
     private string? _sampleStatusLine;
@@ -69,6 +74,7 @@ internal sealed class NeonMonContext : ApplicationContext
         _quotaSettings = settings.Quota ??= CreateDefaultQuotaSettings(settings);
         _launcherSettingsCreated = settings.Launcher is null;
         _launcherSettings = settings.Launcher ??= new LauncherSettings { DockEdge = settings.DockEdge, DockOffset = 0.2 };
+        _notesSettings = settings.Notes ??= new NotesSettings();
         _sounds = new InteractionSounds(() => Audio);
 
         SystemForm = new SystemPulseForm(settings, SaveSettings, telemetry);
@@ -80,6 +86,8 @@ internal sealed class NeonMonContext : ApplicationContext
             ArrangePulses();
             _settingsForm?.Invalidate();
         };
+        NotesForm = new NotesPulseForm(_notesSettings, SaveSettings) { Data = NotesStore.Load(), Store = NotesStore.Save, StyleMenu = ApplyMenuStyle };
+        UpdateNotesHotkeyText();
         _groupReveal = new GroupReveal(() => Forms);
         foreach (var form in Forms)
         {
@@ -98,6 +106,7 @@ internal sealed class NeonMonContext : ApplicationContext
 
         _systemMenu = CreateMenu(SystemForm);
         _quotaMenu = CreateMenu(QuotaForm);
+        _notesMenu = CreateMenu(NotesForm);
         SystemForm.ContextMenuStrip = _systemMenu;
         QuotaForm.ContextMenuStrip = _quotaMenu;
         _launcherMenu = CreateMenu(LauncherForm);
@@ -105,6 +114,7 @@ internal sealed class NeonMonContext : ApplicationContext
         LauncherForm.ContextMenuStrip = _launcherMenu;
         LauncherForm.PulseMenu = _launcherMenu;
         LauncherForm.TileMenu = _launcherTileMenu;
+        NotesForm.ContextMenuStrip = _notesMenu;
         _trayMenu = CreateTrayMenu();
 
         _trayIcon = TrayIcon.Create();
@@ -136,6 +146,7 @@ internal sealed class NeonMonContext : ApplicationContext
     public SystemPulseForm SystemForm { get; }
     public QuotaPulseForm QuotaForm { get; }
     public LauncherPulseForm LauncherForm { get; }
+    public NotesPulseForm NotesForm { get; }
 
     private WidgetForm[] Forms => [.. Pulses.Select(pulse => pulse.Form)];
 
@@ -171,6 +182,7 @@ internal sealed class NeonMonContext : ApplicationContext
         _ = SystemForm.Handle;
         _ = QuotaForm.Handle;
         _ = LauncherForm.Handle;
+        _ = NotesForm.Handle;
         QuotaForm.SetSnapshot(_quota.RefreshLocal());
         if (!QuotaForm.History.Codex.Backfilled)
         {
@@ -210,6 +222,9 @@ internal sealed class NeonMonContext : ApplicationContext
         _hotkeyWindow = new HotkeyWindow();
         _hotkeyWindow.Pressed += OnPeekHotkey;
         ApplyPeekHotkey();
+        _notesHotkeyWindow = new HotkeyWindow();
+        _notesHotkeyWindow.Pressed += OnNotesHotkey;
+        ApplyNotesHotkey();
         _updates.Checked += OnUpdateChecked;
         _updates.Start();
         ShowUpdateMarker();
@@ -489,9 +504,9 @@ internal sealed class NeonMonContext : ApplicationContext
         };
 
         var sizeMenu = new ToolStripMenuItem("Size");
-        foreach (var size in Enum.GetValues<WidgetSize>())
+        foreach (var size in target.SizeChoices)
         {
-            var item = new ToolStripMenuItem(size.ToString()) { Checked = target.Settings.Size == size };
+            var item = new ToolStripMenuItem(target.SizeName(size)) { Checked = target.Settings.Size == size };
             item.Click += (_, _) => target.SetWidgetSize(size);
             sizeMenu.DropDownItems.Add(item);
         }
@@ -613,7 +628,7 @@ internal sealed class NeonMonContext : ApplicationContext
     }
 
     // The order is also placement priority: a later pulse moves aside for an earlier one.
-    private (WidgetForm Form, string Name)[] Pulses => [(SystemForm, "System pulse"), (QuotaForm, "Quota pulse"), (LauncherForm, "Launcher pulse")];
+    private (WidgetForm Form, string Name)[] Pulses => [(SystemForm, "System pulse"), (QuotaForm, "Quota pulse"), (LauncherForm, "Launcher pulse"), (NotesForm, "Notes pulse")];
 
     private void ApplyMenuStyle(ContextMenuStrip menu)
     {
@@ -698,8 +713,8 @@ internal sealed class NeonMonContext : ApplicationContext
             new ChoiceRow("Menu style", ["Windows", "NeonMon dark"], () => (int)_settings.MenuStyle, SetMenuStyle, "Right-click and tray menus."),
             new SectionRow("Hold to peek", "Hold the keys to show every pulse in Peek. Let go to hide them again."),
             new ToggleRow("Use the hotkey", () => _settings.PeekHotkeyEnabled, SetPeekHotkeyEnabled),
-            new ActionRow("Hotkey", () => _recordingHotkey ? "Press the keys…" : PeekHotkeyText, _recordingHotkey ? "Cancel" : "Change",
-                ToggleHotkeyRecording, PeekHotkeyHint()),
+            new ActionRow("Hotkey", () => RecordingPeekHotkey ? "Press the keys…" : PeekHotkeyText, RecordingPeekHotkey ? "Cancel" : "Change",
+                () => ToggleHotkeyRecording(notes: false), PeekHotkeyHint()),
             .. IsDefaultPeekHotkey
                 ? Array.Empty<SettingsRow>()
                 : [new ActionRow("Default", () => HotkeyWindow.Describe(AppSettings.DefaultPeekHotkeyModifiers, AppSettings.DefaultPeekHotkeyKey),
@@ -723,6 +738,8 @@ internal sealed class NeonMonContext : ApplicationContext
                 new SettingsPage("Claude", ClaudeRows()),
                 new SettingsPage("Codex", CodexRows())),
             .. PulsePages(LauncherForm, [], new SettingsPage("Entries", LauncherRows())),
+            .. PulsePages(NotesForm, [],
+                new SettingsPage("Notes", NotesRows())),
             new SettingsPage("Audio", AudioRows()),
             new SettingsPage("Support", SupportRows())
         ];
@@ -1141,7 +1158,8 @@ internal sealed class NeonMonContext : ApplicationContext
         rows.AddRange(
         [
             new SectionRow("Placement"),
-            new ChoiceRow("Size", ["S", "M", "L"], () => (int)form.Settings.Size, index => form.SetWidgetSize((WidgetSize)index)),
+            new ChoiceRow("Size", [.. form.SizeChoices.Select(form.SizeLabel)], () => Math.Max(0, IndexOf(form.SizeChoices, form.Settings.Size)),
+                index => form.SetWidgetSize(form.SizeChoices[index])),
             new ChoiceRow("Dock edge", ["Top", "Bottom", "Left", "Right"], () => (int)form.Settings.DockEdge,
                 index => form.SetDockEdge((DockEdge)index)),
             new MonitorMapRow("Monitor", monitors, () => form.Settings.FollowMouse,
@@ -1215,7 +1233,24 @@ internal sealed class NeonMonContext : ApplicationContext
     private bool IsDefaultPeekHotkey => _settings.PeekHotkeyModifiers == AppSettings.DefaultPeekHotkeyModifiers
         && _settings.PeekHotkeyKey == AppSettings.DefaultPeekHotkeyKey;
 
-    private string? PeekHotkeyHint() => _recordingHotkey
+    private bool RecordingPeekHotkey => _recordingHotkey && !_recordingNotesHotkey;
+
+    private bool RecordingNotesHotkey => _recordingHotkey && _recordingNotesHotkey;
+
+    private static int IndexOf(IReadOnlyList<WidgetSize> sizes, WidgetSize size)
+    {
+        for (var i = 0; i < sizes.Count; i++)
+        {
+            if (sizes[i] == size)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private string? PeekHotkeyHint() => RecordingPeekHotkey
         ? _hotkeyRecordingHint ?? "Hold Ctrl, Alt, Shift or Win and press a key. Esc cancels."
         : _hotkeyTaken ? "Another app already uses these keys. Pick others." : null;
 
@@ -1255,17 +1290,23 @@ internal sealed class NeonMonContext : ApplicationContext
         }
     }
 
-    private void ToggleHotkeyRecording()
+    private void ToggleHotkeyRecording(bool notes)
     {
         if (_recordingHotkey)
         {
+            var same = _recordingNotesHotkey == notes;
             StopHotkeyRecording();
-            return;
+            if (same)
+            {
+                return;
+            }
         }
 
         _recordingHotkey = true;
+        _recordingNotesHotkey = notes;
         _hotkeyRecordingHint = null;
         ApplyPeekHotkey();
+        ApplyNotesHotkey();
         if (_settingsForm is not null)
         {
             _settingsForm.KeyCapture = CaptureHotkey;
@@ -1286,6 +1327,7 @@ internal sealed class NeonMonContext : ApplicationContext
         }
 
         ApplyPeekHotkey();
+        ApplyNotesHotkey();
         _settingsForm?.Invalidate();
     }
 
@@ -1318,11 +1360,84 @@ internal sealed class NeonMonContext : ApplicationContext
             return true;
         }
 
-        _settings.PeekHotkeyModifiers = modifiers;
-        _settings.PeekHotkeyKey = key;
+        if (_recordingNotesHotkey)
+        {
+            _notesSettings.HotkeyModifiers = modifiers;
+            _notesSettings.HotkeyKey = key;
+        }
+        else
+        {
+            _settings.PeekHotkeyModifiers = modifiers;
+            _settings.PeekHotkeyKey = key;
+        }
+
         SaveSettings();
         StopHotkeyRecording();
         return true;
+    }
+
+    private string NotesHotkeyText => HotkeyWindow.Describe(_notesSettings.HotkeyModifiers, _notesSettings.HotkeyKey);
+
+    private bool IsDefaultNotesHotkey => _notesSettings.HotkeyModifiers == NotesSettings.DefaultHotkeyModifiers
+        && _notesSettings.HotkeyKey == NotesSettings.DefaultHotkeyKey;
+
+    private List<SettingsRow> NotesRows() =>
+    [
+        new SectionRow("New note hotkey", "Opens the Notes pulse with a new note, from any app."),
+        new ToggleRow("Use the hotkey", () => _notesSettings.HotkeyEnabled, SetNotesHotkeyEnabled),
+        new ActionRow("Hotkey", () => RecordingNotesHotkey ? "Press the keys…" : NotesHotkeyText, RecordingNotesHotkey ? "Cancel" : "Change",
+            () => ToggleHotkeyRecording(notes: true), NotesHotkeyHint()),
+        .. IsDefaultNotesHotkey
+            ? Array.Empty<SettingsRow>()
+            : [new ActionRow("Default", () => HotkeyWindow.Describe(NotesSettings.DefaultHotkeyModifiers, NotesSettings.DefaultHotkeyKey),
+                "Reset", ResetNotesHotkey)]
+    ];
+
+    private string? NotesHotkeyHint() => RecordingNotesHotkey
+        ? _hotkeyRecordingHint ?? "Hold Ctrl, Alt, Shift or Win and press a key. Esc cancels."
+        : _notesHotkeyTaken ? "Another app already uses these keys. Pick others." : null;
+
+    // Registered only while the Notes pulse is on, so a turned-off pulse never holds the keys.
+    private void ApplyNotesHotkey()
+    {
+        _notesHotkeyWindow?.Unregister();
+        _notesHotkeyTaken = false;
+        if (_notesHotkeyWindow is not null && _notesSettings.Enabled && _notesSettings.HotkeyEnabled && !_recordingHotkey)
+        {
+            _notesHotkeyTaken = !_notesHotkeyWindow.Register(_notesSettings.HotkeyModifiers, _notesSettings.HotkeyKey);
+        }
+
+        UpdateNotesHotkeyText();
+    }
+
+    private void UpdateNotesHotkeyText() =>
+        NotesForm.HotkeyText = _notesSettings.HotkeyEnabled && !_notesHotkeyTaken ? NotesHotkeyText : null;
+
+    private void OnNotesHotkey()
+    {
+        if (!HideForFullscreen)
+        {
+            NotesForm.NewNoteFromHotkey();
+        }
+    }
+
+    private void SetNotesHotkeyEnabled(bool on)
+    {
+        _notesSettings.HotkeyEnabled = on;
+        SaveSettings();
+        ApplyNotesHotkey();
+        if (_notesHotkeyTaken)
+        {
+            ShowNotice($"{NotesHotkeyText} is already used by another app.");
+        }
+    }
+
+    private void ResetNotesHotkey()
+    {
+        _notesSettings.HotkeyModifiers = NotesSettings.DefaultHotkeyModifiers;
+        _notesSettings.HotkeyKey = NotesSettings.DefaultHotkeyKey;
+        SaveSettings();
+        ApplyNotesHotkey();
     }
 
     private void ResetPeekHotkey()
@@ -1491,6 +1606,7 @@ internal sealed class NeonMonContext : ApplicationContext
         form.Settings.Enabled = enabled;
         SaveSettings();
         UpdateQuotaWork();
+        ApplyNotesHotkey();
         if (!enabled)
         {
             form.SetRevealState(RevealState.Hidden);
@@ -1999,6 +2115,7 @@ internal sealed class NeonMonContext : ApplicationContext
             _fullscreenWatcher?.Dispose();
             _foregroundWatcher?.Dispose();
             _hotkeyWindow?.Dispose();
+            _notesHotkeyWindow?.Dispose();
             _groupReveal.Dispose();
             _updates.Checked -= OnUpdateChecked;
             _quota.SnapshotUpdated -= QuotaForm.PostSnapshot;
@@ -2007,11 +2124,13 @@ internal sealed class NeonMonContext : ApplicationContext
             _trayIcon.Dispose();
             SystemForm.Dispose();
             QuotaForm.Dispose();
+            NotesForm.Dispose();
             _systemMenu.Dispose();
             _quotaMenu.Dispose();
             LauncherForm.Dispose();
             _launcherMenu.Dispose();
             _launcherTileMenu.Dispose();
+            _notesMenu.Dispose();
             _trayMenu.Dispose();
             _sounds.Dispose();
             _versions.Changed -= OnVersionsChanged;

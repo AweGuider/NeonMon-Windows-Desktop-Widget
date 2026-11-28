@@ -94,6 +94,8 @@ internal sealed class SettingsForm : Form
     private Rectangle _identifiedArea;
     private (string? Group, string? Title) _selected;
     private float _scroll;
+    private float _navScroll;
+    private bool _revealSelectedNav;
     private RectangleF _track;
     private RectangleF _thumb;
     private bool _draggingThumb;
@@ -171,6 +173,7 @@ internal sealed class SettingsForm : Form
             var pages = _pages();
             var step = keyData.HasFlag(Keys.Shift) ? -1 : 1;
             Select(pages[(SelectedIndex(pages) + step + pages.Count) % pages.Count]);
+            _revealSelectedNav = true;
             return true;
         }
 
@@ -330,6 +333,13 @@ internal sealed class SettingsForm : Form
     protected override void OnMouseWheel(MouseEventArgs args)
     {
         base.OnMouseWheel(args);
+        if (args.X < Px(NavWidth))
+        {
+            _navScroll -= args.Delta / 120f * Px(NavItemStep * 2);
+            Invalidate();
+            return;
+        }
+
         ScrollTo(_scroll - args.Delta / 120f * Px(RowHeight * 2));
     }
 
@@ -405,7 +415,38 @@ internal sealed class SettingsForm : Form
             graphics.DrawLine(line, Px(NavWidth), 0, Px(NavWidth), ClientSize.Height);
         }
 
-        var y = (float)Px(PagePadding - 6);
+        // The list scrolls with the wheel, without a scroll bar, when there are more pages than fit.
+        var top = (float)Px(PagePadding - 6);
+        var y = top;
+        var selectedTop = 0f;
+        for (var i = 0; i < pages.Count; i++)
+        {
+            var page = pages[i];
+            var isSubPage = page.Group is not null && pages.Count(other => other.Group == page.Group) > 1;
+            if (isSubPage && (i == 0 || pages[i - 1].Group != page.Group))
+            {
+                y += Px(NavItemStep);
+            }
+
+            if (i == selectedIndex)
+            {
+                selectedTop = y;
+            }
+
+            y += Px(isSubPage ? NavSubItemStep : NavItemStep);
+        }
+
+        var maxScroll = Math.Max(0, y + top - ClientSize.Height);
+        if (_revealSelectedNav)
+        {
+            _revealSelectedNav = false;
+            var itemHeight = Px(pages[selectedIndex].Group is not null && pages.Count(other => other.Group == pages[selectedIndex].Group) > 1
+                ? NavSubItemHeight : NavItemHeight);
+            _navScroll = Math.Min(Math.Max(_navScroll, selectedTop + itemHeight + top - ClientSize.Height), selectedTop - top);
+        }
+
+        _navScroll = Math.Clamp(_navScroll, 0, maxScroll);
+        y = top - _navScroll;
         for (var i = 0; i < pages.Count; i++)
         {
             var page = pages[i];

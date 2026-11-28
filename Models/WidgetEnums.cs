@@ -4,7 +4,9 @@ internal enum WidgetSize
 {
     Small,
     Medium,
-    Large
+    Large,
+    // Only pulses that list it in SizeChoices use it; the Notes pulse sizes it by dragging.
+    Custom
 }
 
 internal enum DockEdge

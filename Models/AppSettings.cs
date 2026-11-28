@@ -43,7 +43,29 @@ internal sealed class AppSettings : StripSettings
     public const HotkeyModifiers DefaultPeekHotkeyModifiers = HotkeyModifiers.Control | HotkeyModifiers.Shift;
     public const Keys DefaultPeekHotkeyKey = Keys.Space;
     public QuotaSettings? Quota { get; set; }
+    public NotesSettings? Notes { get; set; }
     public AudioSettings? Audio { get; set; }
+}
+
+internal sealed class NotesSettings : StripSettings
+{
+    public NotesSettings()
+    {
+        Enabled = false;
+        Size = WidgetSize.Small;
+        DockEdge = DockEdge.Right;
+    }
+
+    // Shares of the monitor's work area, so Custom looks the same on every monitor.
+    public double CustomWidth { get; set; } = 0.2;
+    public double CustomHeight { get; set; } = 0.45;
+    public NoteSort Sort { get; set; } = NoteSort.Manual;
+    public bool HotkeyEnabled { get; set; } = true;
+    public HotkeyModifiers HotkeyModifiers { get; set; } = DefaultHotkeyModifiers;
+    public Keys HotkeyKey { get; set; } = DefaultHotkeyKey;
+
+    public const HotkeyModifiers DefaultHotkeyModifiers = HotkeyModifiers.Control | HotkeyModifiers.Alt;
+    public const Keys DefaultHotkeyKey = Keys.N;
 }
 
 internal sealed class AudioSettings

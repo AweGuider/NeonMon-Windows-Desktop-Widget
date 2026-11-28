@@ -207,6 +207,13 @@ internal abstract class WidgetForm : Form
 
     protected abstract Size GetLogicalOpenSize(WidgetSize size);
 
+    // The size buttons in the header and the size choices in menus and Settings, in order.
+    internal virtual IReadOnlyList<WidgetSize> SizeChoices { get; } = [WidgetSize.Small, WidgetSize.Medium, WidgetSize.Large];
+
+    internal virtual string SizeLabel(WidgetSize size) => size.ToString()[0].ToString();
+
+    internal virtual string SizeName(WidgetSize size) => size.ToString();
+
     protected abstract void DrawPeek(Graphics graphics);
 
     protected abstract void DrawBody(Graphics graphics);
@@ -239,6 +246,9 @@ internal abstract class WidgetForm : Form
     protected void SaveStripSettings() => SaveSettings();
 
     protected virtual string? GetBodyTooltip(Point point) => null;
+
+    // Where an Open tooltip's top edge goes; by default just under the header, which suits short strips.
+    protected virtual int GetBodyTooltipTop(Point point) => (int)Math.Round(HeaderHeight * DeviceDpi / 96f) + 5;
 
     // Names the clickable element under the point; the hover sound plays once each time this changes.
     protected virtual string? GetBodyAction(Point point) => null;
@@ -898,7 +908,7 @@ internal abstract class WidgetForm : Form
             {
                 if (text is null && hit.Value.Contains(point.Value))
                 {
-                    text = $"Use the {hit.Key.ToString().ToLowerInvariant()} layout";
+                    text = $"Use the {SizeName(hit.Key).ToLowerInvariant()} layout";
                     break;
                 }
             }
@@ -927,7 +937,7 @@ internal abstract class WidgetForm : Form
         {
             if (text is not null && !_tooltipVisible && Environment.TickCount64 - _tooltipHoverStarted >= 420)
             {
-                var tooltipY = _state != RevealState.Peek ? (int)Math.Round(HeaderHeight * DeviceDpi / 96f) + 5
+                var tooltipY = _state != RevealState.Peek ? GetBodyTooltipTop(point!.Value)
                     : Settings.DockEdge == DockEdge.Bottom ? -(int)Math.Round(26 * DeviceDpi / 96f) : Height + 4;
                 _toolTip.Show(text, this, point!.Value.X + 10, tooltipY, 4000);
                 _tooltipVisible = true;
@@ -1385,13 +1395,13 @@ internal abstract class WidgetForm : Form
 
         var x = Width - (int)Math.Round(179 * scale);
         _sizeHitAreas.Clear();
-        foreach (var size in Enum.GetValues<WidgetSize>())
+        foreach (var size in SizeChoices)
         {
             var rectangle = new Rectangle(x, (int)Math.Round(top * scale), (int)Math.Round(22 * scale), (int)Math.Round(18 * scale));
             _sizeHitAreas[size] = rectangle;
             using var fill = new SolidBrush(size == Settings.Size ? Color.FromArgb(35, Cyan) : Color.Transparent);
             graphics.FillRectangle(fill, rectangle);
-            DrawCenteredText(graphics, size.ToString()[0].ToString(), LabelFont, size == Settings.Size ? Cyan : Muted, rectangle);
+            DrawCenteredText(graphics, SizeLabel(size), LabelFont, size == Settings.Size ? Cyan : Muted, rectangle);
             x += (int)Math.Round(24 * scale);
         }
 

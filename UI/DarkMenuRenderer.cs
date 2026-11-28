@@ -18,7 +18,8 @@ internal sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
 
     protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs args)
     {
-        args.TextColor = args.Item.Enabled ? Foreground : Muted;
+        // An item can ask for its own text color, such as red for a delete, through its Tag.
+        args.TextColor = !args.Item.Enabled ? Muted : args.Item.Tag is Color color ? color : Foreground;
         base.OnRenderItemText(args);
     }
 

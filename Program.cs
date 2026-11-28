@@ -12,7 +12,7 @@ internal static class Program
     private const string InstanceMutexName = @"Local\NeonMon.Instance";
     private const string OpenSignalName = @"Local\NeonMon.Open";
     private const string ExitSignalName = @"Local\NeonMon.Exit";
-    private static readonly string[] ToolArguments = ["--render-settings", "--render-preview", "--render-statusline-confirm", "--render-peek-preview", "--self-test", "--dump-quota", "--dump-monitors", "--export-icon"];
+    private static readonly string[] ToolArguments = ["--render-settings", "--render-preview", "--render-statusline-confirm", "--render-launcher-dialog", "--render-peek-preview", "--self-test", "--dump-quota", "--dump-monitors", "--export-icon"];
 
     [STAThread]
     private static int Main(string[] args)
@@ -81,7 +81,19 @@ internal static class Program
         if (settingsPreviewIndex >= 0 && settingsPreviewIndex + 1 < args.Length)
         {
             var pageName = settingsPreviewIndex + 2 < args.Length ? args[settingsPreviewIndex + 2] : "General";
+            if (useSample && pageName.StartsWith("Launcher", StringComparison.OrdinalIgnoreCase))
+            {
+                context.UseLauncherSample(int.TryParse(ArgumentValue(args, "--entries"), out var sampleEntries) ? Math.Clamp(sampleEntries, 0, 24) : 10);
+            }
+
             context.SaveSettingsPreview(args[settingsPreviewIndex + 1], pageName, useSample ? "updated 12 min ago" : null);
+            return 0;
+        }
+
+        if (ArgumentValue(args, "--render-launcher-dialog") is { } dialogPath)
+        {
+            context.SaveLauncherDialogPreview(dialogPath, args.Contains("--rename", StringComparer.OrdinalIgnoreCase),
+                args.Contains("--error", StringComparer.OrdinalIgnoreCase));
             return 0;
         }
 
@@ -91,9 +103,16 @@ internal static class Program
             return 0;
         }
 
-        WidgetForm previewTarget = string.Equals(ArgumentValue(args, "--strip"), "quota", StringComparison.OrdinalIgnoreCase)
+        var previewStrip = ArgumentValue(args, "--strip");
+        WidgetForm previewTarget = string.Equals(previewStrip, "quota", StringComparison.OrdinalIgnoreCase)
             ? context.QuotaForm
-            : context.SystemForm;
+            : string.Equals(previewStrip, "launcher", StringComparison.OrdinalIgnoreCase)
+                ? context.LauncherForm
+                : context.SystemForm;
+        if (ReferenceEquals(previewTarget, context.LauncherForm))
+        {
+            context.UseLauncherSample(int.TryParse(ArgumentValue(args, "--entries"), out var previewEntries) ? Math.Clamp(previewEntries, 0, 24) : 10);
+        }
         if (Enum.TryParse<DockEdge>(ArgumentValue(args, "--dock"), true, out var previewDock))
         {
             previewTarget.Settings.DockEdge = previewDock;
@@ -207,6 +226,16 @@ internal static class Program
                 if (!SelfTestStatusLineConnect())
                 {
                     return 12;
+                }
+
+                if (!SelfTestPulseSpacing())
+                {
+                    return 14;
+                }
+
+                if (!SelfTestLauncherTargets())
+                {
+                    return 15;
                 }
 
                 if (!(CliVersions.IsNewer("2.1.323", "2.1.310") && CliVersions.IsNewer("0.169.0", "0.130.0-alpha.5")
@@ -508,6 +537,54 @@ internal static class Program
             && Weekly(30, reset, morning).ProjectedWeeklyUsed(reset.AddDays(-3.5)) is > 59.9 and < 60.1
             && Weekly(40, reset, morning).WeeklyEndsSoon(reset.AddHours(-20))
             && !Weekly(80, reset, morning).WeeklyEndsSoon(reset.AddHours(-20));
+    }
+
+    // Only full paths and links become targets; names come from the target.
+    private static bool SelfTestLauncherTargets()
+    {
+        static string? Normalized(string text) => LauncherTargets.TryNormalize(text, out var target) ? target : null;
+
+        return Normalized(@"  ""C:\Tools\app.exe"" ") == @"C:\Tools\app.exe"
+            && Normalized(@"\\nas\share") == @"\\nas\share"
+            && Normalized("https://example.com/a") == "https://example.com/a"
+            && Normalized("ms-settings:display") == "ms-settings:display"
+            && Normalized("shell:Downloads") == "shell:Downloads"
+            && Normalized("notes.txt") is null
+            && Normalized(@"D:relative") is null
+            && Normalized("cmd /c del x") is null
+            && Normalized("a\nb") is null
+            && LauncherTargets.IsWebLink("https://example.com")
+            && !LauncherTargets.IsLink(@"C:\Tools\app.exe", out _)
+            && !LauncherTargets.IsLink("shell:Downloads", out _)
+            && LauncherTargets.DefaultName("https://www.example.com/x") == "example.com"
+            && LauncherTargets.DefaultName("steam://run/1") == "steam"
+            && LauncherTargets.DefaultName(@"C:\Users\you\Desktop\Game.lnk") == "Game"
+            && LauncherTargets.DefaultName(@"D:\Notes.txt") == "Notes.txt"
+            && LauncherTargets.DefaultName(@"D:\Projects\") == "Projects"
+            && LauncherTargets.DefaultName("shell:Downloads") == "Downloads"
+            && new LauncherSettings().Enabled == false
+            && LauncherSettings.Capacity(WidgetSize.Small) == 12 && LauncherSettings.Capacity(WidgetSize.Large) == 24
+            && LauncherSettings.MaxEntries == 24
+            && LauncherSettings.OverflowNotice(WidgetSize.Small, 12) is null
+            && LauncherSettings.OverflowNotice(WidgetSize.Small, 13) == "Added. Small shows 12; switch to Medium to see it."
+            && LauncherSettings.OverflowNotice(WidgetSize.Small, 20) == "Added. Small shows 12; switch to Large to see it."
+            && LauncherSettings.OverflowNotice(WidgetSize.Large, 24) is null;
+    }
+
+    // A 100 px pulse on a 1000 px edge; offset 0..1 maps to x 0..900.
+    private static bool SelfTestPulseSpacing()
+    {
+        static Rectangle At(double offset) => new((int)Math.Round(offset * 900), 0, 100, 10);
+        static Rectangle Span(int start, int end) => new(start, 0, end - start, 10);
+        static int? X(double current, params Rectangle[] obstacles) =>
+            PulseSpacing.FreeOffset(At, current, true, obstacles) is { } offset ? At(offset).X : null;
+
+        return X(0.1, Span(400, 500)) == 90
+            && X(0.4, Span(400, 500)) is >= 299 and <= 300
+            && X(0.55, Span(400, 500)) is >= 500 and <= 501
+            && X(0.5, Span(400, 500), Span(520, 620)) is >= 299 and <= 300
+            && X(250 / 900.0, Span(200, 300), Span(420, 520)) is >= 300 and <= 301
+            && X(0.5, Span(0, 450), Span(450, 1000)) is null;
     }
 
     // Every cue has an embedded 48 kHz mono clip that stays short, and only hover and click play by default.

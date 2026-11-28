@@ -22,6 +22,10 @@ internal sealed class NeonMonContext : ApplicationContext
     private readonly NotifyIcon _tray;
     private readonly ContextMenuStrip _systemMenu;
     private readonly ContextMenuStrip _quotaMenu;
+    private readonly ContextMenuStrip _launcherMenu;
+    private readonly ContextMenuStrip _launcherTileMenu;
+    private readonly LauncherSettings _launcherSettings;
+    private readonly bool _launcherSettingsCreated;
     private readonly ContextMenuStrip _trayMenu;
     private readonly DarkMenuRenderer _darkMenuRenderer = new();
     private readonly GroupReveal _groupReveal;
@@ -63,11 +67,19 @@ internal sealed class NeonMonContext : ApplicationContext
         _bridge = bridge;
         _quotaSettingsCreated = settings.Quota is null;
         _quotaSettings = settings.Quota ??= CreateDefaultQuotaSettings(settings);
+        _launcherSettingsCreated = settings.Launcher is null;
+        _launcherSettings = settings.Launcher ??= new LauncherSettings { DockEdge = settings.DockEdge, DockOffset = 0.2 };
         _sounds = new InteractionSounds(() => Audio);
 
         SystemForm = new SystemPulseForm(settings, SaveSettings, telemetry);
         QuotaForm = new QuotaPulseForm(_quotaSettings, SaveSettings) { History = QuotaHistoryStore.Load() };
         QuotaForm.HistoryChanged = () => QuotaHistoryStore.Save(QuotaForm.History);
+        LauncherForm = new LauncherPulseForm(_launcherSettings, SaveSettings);
+        LauncherForm.EntriesChanged += () =>
+        {
+            ArrangePulses();
+            _settingsForm?.Invalidate();
+        };
         _groupReveal = new GroupReveal(() => Forms);
         foreach (var form in Forms)
         {
@@ -88,6 +100,11 @@ internal sealed class NeonMonContext : ApplicationContext
         _quotaMenu = CreateMenu(QuotaForm);
         SystemForm.ContextMenuStrip = _systemMenu;
         QuotaForm.ContextMenuStrip = _quotaMenu;
+        _launcherMenu = CreateMenu(LauncherForm);
+        _launcherTileMenu = CreateTileMenu(LauncherForm);
+        LauncherForm.ContextMenuStrip = _launcherMenu;
+        LauncherForm.PulseMenu = _launcherMenu;
+        LauncherForm.TileMenu = _launcherTileMenu;
         _trayMenu = CreateTrayMenu();
 
         _trayIcon = TrayIcon.Create();
@@ -118,8 +135,9 @@ internal sealed class NeonMonContext : ApplicationContext
 
     public SystemPulseForm SystemForm { get; }
     public QuotaPulseForm QuotaForm { get; }
+    public LauncherPulseForm LauncherForm { get; }
 
-    private WidgetForm[] Forms => [SystemForm, QuotaForm];
+    private WidgetForm[] Forms => [.. Pulses.Select(pulse => pulse.Form)];
 
     private AudioSettings Audio => _settings.Audio ??= new AudioSettings();
 
@@ -152,6 +170,7 @@ internal sealed class NeonMonContext : ApplicationContext
     {
         _ = SystemForm.Handle;
         _ = QuotaForm.Handle;
+        _ = LauncherForm.Handle;
         QuotaForm.SetSnapshot(_quota.RefreshLocal());
         if (!QuotaForm.History.Codex.Backfilled)
         {
@@ -162,7 +181,7 @@ internal sealed class NeonMonContext : ApplicationContext
         _quota.Start();
         ShowStrips();
 
-        if (_quotaSettingsCreated)
+        if (_quotaSettingsCreated || _launcherSettingsCreated)
         {
             SaveSettings();
         }
@@ -228,8 +247,7 @@ internal sealed class NeonMonContext : ApplicationContext
             form.Show();
         }
 
-        ResolveSpacing(QuotaForm);
-        QuotaForm.AnimateToLayout();
+        ArrangePulses();
 
         if (!reopenPinned)
         {
@@ -345,8 +363,7 @@ internal sealed class NeonMonContext : ApplicationContext
             _settingsForm.Invalidate();
         }
 
-        ResolveSpacing(QuotaForm);
-        QuotaForm.AnimateToLayout();
+        ArrangePulses();
     }
 
     private static QuotaSettings CreateDefaultQuotaSettings(AppSettings settings) => new()
@@ -364,6 +381,81 @@ internal sealed class NeonMonContext : ApplicationContext
         menu.Closed += (_, args) => target.MenuClosed(args.CloseReason);
         return menu;
     }
+
+    // The tile menu holds only what acts on that one tile; the pulse menu stays on everything else.
+    private ContextMenuStrip CreateTileMenu(LauncherPulseForm launcher)
+    {
+        var menu = new ContextMenuStrip { ShowImageMargin = false };
+        menu.Opening += (_, _) =>
+        {
+            ClearMenu(menu);
+            ApplyMenuStyle(menu);
+            var link = launcher.MenuTileIsLink;
+            menu.Items.Add(new ToolStripMenuItem("Rename", null, (_, _) => launcher.RenameMenuTile()));
+            if (!link)
+            {
+                menu.Items.Add(new ToolStripMenuItem("Open file location", null, (_, _) => launcher.ShowMenuTileLocation()));
+            }
+
+            menu.Items.Add(new ToolStripMenuItem(link ? "Copy link" : "Copy path", null, (_, _) => launcher.CopyMenuTile())
+            {
+                ShortcutKeys = Keys.Control | Keys.C,
+                ShortcutKeyDisplayString = "Ctrl+C"
+            });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(new ToolStripMenuItem("Remove", null, (_, _) => launcher.RemoveMenuTile())
+            {
+                ShortcutKeys = Keys.Delete,
+                ShortcutKeyDisplayString = "Del",
+                Tag = DarkMenuRenderer.DangerTag,
+                ForeColor = Color.FromArgb(255, 92, 122)
+            });
+        };
+        menu.Opened += (_, _) => launcher.MenuOpened(menu);
+        menu.Closed += (_, args) => launcher.MenuClosed(args.CloseReason);
+        return menu;
+    }
+
+    // Windows 11 rounds a popup when asked; Windows 10 ignores the request and keeps square corners.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ToolStripDropDown, object> RoundedMenus = [];
+
+    private static void RoundCorners(ToolStripDropDown dropDown)
+    {
+        if (!RoundedMenus.TryAdd(dropDown, true))
+        {
+            return;
+        }
+
+        static void Apply(ToolStripDropDown target)
+        {
+            const int cornerPreference = 33;
+            const int borderColor = 34;
+            var round = 2;
+            var cyan = 0x00D2F731;
+            _ = DwmSetWindowAttribute(target.Handle, cornerPreference, ref round, sizeof(int));
+            _ = DwmSetWindowAttribute(target.Handle, borderColor, ref cyan, sizeof(int));
+        }
+
+        if (dropDown.IsHandleCreated)
+        {
+            Apply(dropDown);
+        }
+        else
+        {
+            dropDown.HandleCreated += (_, _) => Apply(dropDown);
+        }
+
+        dropDown.ItemAdded += (_, args) =>
+        {
+            if (args.Item is ToolStripDropDownItem { DropDown: { } child })
+            {
+                RoundCorners(child);
+            }
+        };
+    }
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
 
     private ContextMenuStrip CreateTrayMenu()
     {
@@ -387,7 +479,7 @@ internal sealed class NeonMonContext : ApplicationContext
     {
         ClearMenu(menu);
         ApplyMenuStyle(menu);
-        menu.Items.Add(new ToolStripMenuItem(ReferenceEquals(target, SystemForm) ? "SYSTEM PULSE" : "QUOTA PULSE") { Enabled = false });
+        menu.Items.Add(new ToolStripMenuItem(Pulses.First(pulse => ReferenceEquals(pulse.Form, target)).Name.ToUpperInvariant()) { Enabled = false });
 
         var stripItems = new List<ToolStripItem>
         {
@@ -520,10 +612,12 @@ internal sealed class NeonMonContext : ApplicationContext
         menu.Items.Add("Exit", null, (_, _) => Exit());
     }
 
-    private (WidgetForm Form, string Name)[] Pulses => [(SystemForm, "System pulse"), (QuotaForm, "Quota pulse")];
+    // The order is also placement priority: a later pulse moves aside for an earlier one.
+    private (WidgetForm Form, string Name)[] Pulses => [(SystemForm, "System pulse"), (QuotaForm, "Quota pulse"), (LauncherForm, "Launcher pulse")];
 
     private void ApplyMenuStyle(ContextMenuStrip menu)
     {
+        RoundCorners(menu);
         if (_settings.MenuStyle == MenuStyle.Dark)
         {
             menu.Renderer = _darkMenuRenderer;
@@ -544,9 +638,17 @@ internal sealed class NeonMonContext : ApplicationContext
 
         _settingsDrives = TelemetryService.DriveNames();
         _settingsMonitors = MonitorTiles();
+        if (_launcherSettings.Enabled)
+        {
+            LauncherForm.RefreshEntries();
+        }
+
         RefreshStartupState();
         RefreshCliAvailability();
-        _settingsForm = new SettingsForm(BuildSettingsPages, _trayIcon);
+        _settingsForm = new SettingsForm(BuildSettingsPages, _trayIcon)
+        {
+            LauncherDrop = (targets, at) => AddLauncherEntries([.. targets.Select(target => (target, LauncherTargets.DefaultName(target)))], at)
+        };
         _settingsForm.Activated += (_, _) =>
         {
             RefreshCliAvailability();
@@ -620,9 +722,190 @@ internal sealed class NeonMonContext : ApplicationContext
                 new SettingsPage("Min-max", MinMaxRows()),
                 new SettingsPage("Claude", ClaudeRows()),
                 new SettingsPage("Codex", CodexRows())),
+            .. PulsePages(LauncherForm, [], new SettingsPage("Entries", LauncherRows())),
             new SettingsPage("Audio", AudioRows()),
             new SettingsPage("Support", SupportRows())
         ];
+    }
+
+    private List<SettingsRow> LauncherRows()
+    {
+        var entries = _launcherSettings.Entries;
+        var size = _launcherSettings.Size;
+        var capacity = LauncherSettings.Capacity(size);
+        var rows = new List<SettingsRow>
+        {
+            new LauncherHeaderRow(size.ToString(), $"{Math.Min(entries.Count, capacity)}/{capacity}",
+                entries.Count > capacity ? $"+{entries.Count - capacity}" : null)
+        };
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var index = i;
+            rows.Add(new LauncherEntryRow(entries[i].Name, entries[i].Target, LauncherForm.IconAt(i), i < 3, LauncherForm.IsMissingAt(i),
+                i >= capacity ? $"Not shown on {size}" : null, () => RenameLauncherEntry(index), () => RemoveLauncherEntry(index),
+                to => MoveLauncherEntry(index, to), i == capacity ? $"{size} shows {capacity} · switch to {LauncherSettings.SizeToShow(entries.Count)} to see all" : null));
+        }
+
+        rows.AddRange(
+        [
+            new LauncherAddRow("Add a file or app", "Browse…", () => BrowseLauncherEntry(folder: false), TopGap: true),
+            new LauncherAddRow("Add a folder", "Browse…", () => BrowseLauncherEntry(folder: true)),
+            new LauncherAddRow("Add a web or app link", "Add link…", AddLauncherLink),
+            new SectionRow("Look"),
+            new ChoiceRow("Tile labels", ["Always", "Tooltip only"], () => _launcherSettings.TileLabels ? 0 : 1,
+                index => UpdateLauncher(() => _launcherSettings.TileLabels = index == 0), "Tooltip only uses smaller tiles.")
+        ]);
+        return rows;
+    }
+
+    private void UpdateLauncher(Action change)
+    {
+        change();
+        SaveSettings();
+        LauncherForm.RefreshEntries();
+        LauncherForm.AnimateToLayout();
+        ArrangePulses();
+        LauncherForm.Invalidate();
+    }
+
+    // The list holds up to Large's capacity whatever the size; the size only decides how many show.
+    private bool LauncherHasRoom()
+    {
+        if (_launcherSettings.Entries.Count < LauncherSettings.MaxEntries)
+        {
+            return true;
+        }
+
+        ShowNotice($"The launcher is full: {LauncherSettings.MaxEntries} entries. Remove some to add more.");
+        return false;
+    }
+
+    private void AddLauncherEntry(string target, string name) => AddLauncherEntries([(target, name)], int.MaxValue);
+
+    // Skips targets already in the list and stops at the size's capacity, saying why when something was left out.
+    private void AddLauncherEntries(IReadOnlyList<(string Target, string Name)> items, int at)
+    {
+        var entries = _launcherSettings.Entries;
+        var fresh = items.Where(item => !entries.Any(entry => entry.Target.Equals(item.Target, StringComparison.OrdinalIgnoreCase)))
+            .DistinctBy(item => item.Target, StringComparer.OrdinalIgnoreCase).ToList();
+        if (fresh.Count == 0)
+        {
+            ShowNotice(items.Count == 1 ? $"{items[0].Name} is already in the launcher." : "These are already in the launcher.");
+            return;
+        }
+
+        if (!LauncherHasRoom())
+        {
+            return;
+        }
+
+        var added = fresh.Take(LauncherSettings.MaxEntries - entries.Count).ToList();
+        UpdateLauncher(() =>
+        {
+            var index = Math.Clamp(at, 0, entries.Count);
+            foreach (var (target, name) in added)
+            {
+                entries.Insert(index++, new LauncherEntry { Name = name, Target = target });
+            }
+        });
+        if (added.Count < fresh.Count)
+        {
+            ShowNotice($"Added {added.Count} of {fresh.Count}; the launcher holds {LauncherSettings.MaxEntries} at most.");
+        }
+        else if (fresh.Count < items.Count)
+        {
+            ShowNotice($"Added {fresh.Count}; {items.Count - fresh.Count} already in the launcher.");
+        }
+        else if (LauncherSettings.OverflowNotice(_launcherSettings.Size, entries.Count) is { } overflow)
+        {
+            ShowNotice(overflow);
+        }
+    }
+
+    private void BrowseLauncherEntry(bool folder)
+    {
+        if (!LauncherHasRoom())
+        {
+            return;
+        }
+
+        if (folder)
+        {
+            using var picker = new FolderBrowserDialog { Description = "Add a folder to the launcher", UseDescriptionForTitle = true };
+            if (picker.ShowDialog(_settingsForm) == DialogResult.OK && LauncherTargets.TryNormalize(picker.SelectedPath, out var target))
+            {
+                AddLauncherEntry(target, LauncherTargets.DefaultName(target));
+            }
+
+            return;
+        }
+
+        using var dialog = new OpenFileDialog { Title = "Add to the launcher", DereferenceLinks = false, Filter = "All files|*.*" };
+        if (dialog.ShowDialog(_settingsForm) == DialogResult.OK && LauncherTargets.TryNormalize(dialog.FileName, out var file))
+        {
+            AddLauncherEntry(file, LauncherTargets.DefaultName(file));
+        }
+    }
+
+    private void AddLauncherLink()
+    {
+        if (!LauncherHasRoom())
+        {
+            return;
+        }
+
+        using var dialog = new LauncherLinkDialog("Add a link", "", "", _trayIcon);
+        if (dialog.ShowDialog(_settingsForm) == DialogResult.OK)
+        {
+            AddLauncherEntry(dialog.Target, dialog.EntryName);
+        }
+    }
+
+    private void RenameLauncherEntry(int index)
+    {
+        if (index >= _launcherSettings.Entries.Count)
+        {
+            return;
+        }
+
+        using var dialog = new LauncherLinkDialog("Rename", null, _launcherSettings.Entries[index].Name, _trayIcon);
+        if (dialog.ShowDialog(_settingsForm) == DialogResult.OK && index < _launcherSettings.Entries.Count)
+        {
+            UpdateLauncher(() => _launcherSettings.Entries[index].Name = dialog.EntryName);
+        }
+    }
+
+    private void RemoveLauncherEntry(int index)
+    {
+        if (index < _launcherSettings.Entries.Count)
+        {
+            UpdateLauncher(() => _launcherSettings.Entries.RemoveAt(index));
+        }
+    }
+
+    private void MoveLauncherEntry(int from, int to)
+    {
+        var entries = _launcherSettings.Entries;
+        if (from == to || from >= entries.Count)
+        {
+            return;
+        }
+
+        UpdateLauncher(() =>
+        {
+            var entry = entries[from];
+            entries.RemoveAt(from);
+            entries.Insert(Math.Clamp(to, 0, entries.Count), entry);
+        });
+    }
+
+    // count repeats the sample tiles under new targets, so renders can show an empty, short or overflowing launcher.
+    internal void UseLauncherSample(int count = 10)
+    {
+        _launcherSettings.Enabled = true;
+        var sample = LauncherTile.Sample();
+        LauncherForm.UseSample([.. Enumerable.Range(0, count).Select(i => i < sample.Count ? sample[i]
+            : sample[i % sample.Count] with { Target = $"{sample[i % sample.Count].Target}#{i}" })]);
     }
 
     private List<SettingsRow> AudioRows() =>
@@ -1216,8 +1499,7 @@ internal sealed class NeonMonContext : ApplicationContext
         else if (!HideForFullscreen)
         {
             form.Show();
-            ResolveSpacing(QuotaForm);
-            QuotaForm.AnimateToLayout();
+            ArrangePulses();
         }
     }
 
@@ -1249,8 +1531,7 @@ internal sealed class NeonMonContext : ApplicationContext
             SaveSettings();
         }
 
-        ResolveSpacing(QuotaForm);
-        QuotaForm.AnimateToLayout();
+        ArrangePulses();
         QuotaForm.Invalidate();
     }
 
@@ -1469,6 +1750,14 @@ internal sealed class NeonMonContext : ApplicationContext
         RefreshCliAvailability();
     }
 
+    internal void SaveLauncherDialogPreview(string path, bool rename, bool error)
+    {
+        using var dialog = rename
+            ? new LauncherLinkDialog("Rename", null, "Docs site", _trayIcon)
+            : new LauncherLinkDialog("Add a link", "https://github.com/notifications", "GitHub inbox", _trayIcon);
+        dialog.SavePreview(path, error ? "Enter a full link, like https://example.com or ms-settings:." : null);
+    }
+
     internal void SaveStatusLinePreview(string path, bool replacing)
     {
         using var dialog = new StatusLineConfirmForm(@"C:\Users\you\.claude\settings.json", replacing ? "npx ccstatusline@latest" : null, _trayIcon);
@@ -1578,12 +1867,12 @@ internal sealed class NeonMonContext : ApplicationContext
         QuotaForm.RefreshDisplay();
     }
 
-    private WidgetForm Other(WidgetForm form) => ReferenceEquals(form, SystemForm) ? QuotaForm : SystemForm;
+    private IEnumerable<WidgetForm> Others(WidgetForm form) => Forms.Where(other => !ReferenceEquals(other, form));
 
     private bool CanReveal(WidgetForm form)
     {
-        var other = Other(form);
-        return !(other.Visible && other.HoldsPointer(Cursor.Position));
+        var pointer = Cursor.Position;
+        return !Others(form).Any(other => other.Visible && other.HoldsPointer(pointer));
     }
 
     private void OnRevealStateChanged(WidgetForm form, RevealState state)
@@ -1604,70 +1893,42 @@ internal sealed class NeonMonContext : ApplicationContext
             return;
         }
 
-        var other = Other(form);
-        if (other.Visible && other.State != RevealState.Hidden && !other.Settings.KeepOpen)
+        foreach (var other in Others(form).Where(other => other.Visible && other.State != RevealState.Hidden && !other.Settings.KeepOpen))
         {
             other.SetRevealState(RevealState.Hidden);
         }
     }
 
-    private void ResolveSpacing(WidgetForm moved)
+    private void ArrangePulses()
     {
-        var other = Other(moved);
-        if (!moved.Visible || !other.Visible
-            || moved.Settings.DockEdge != other.Settings.DockEdge
-            || moved.DockScreen.DeviceName != other.DockScreen.DeviceName)
+        var forms = Forms;
+        for (var i = 1; i < forms.Length; i++)
+        {
+            ResolveSpacing(forms[i], forms[..i]);
+            forms[i].AnimateToLayout();
+        }
+    }
+
+    private void ResolveSpacing(WidgetForm moved) => ResolveSpacing(moved, Others(moved));
+
+    private void ResolveSpacing(WidgetForm moved, IEnumerable<WidgetForm> others)
+    {
+        if (!moved.Visible)
         {
             return;
         }
 
-        var theirs = other.GetReservedHoverBounds(other.Settings.DockOffset);
-        var mine = moved.GetReservedHoverBounds(moved.Settings.DockOffset);
-        if (!mine.IntersectsWith(theirs))
+        var obstacles = others
+            .Where(other => other.Visible && other.Settings.DockEdge == moved.Settings.DockEdge
+                && other.DockScreen.DeviceName == moved.DockScreen.DeviceName)
+            .Select(other => other.GetReservedHoverBounds(other.Settings.DockOffset))
+            .ToList();
+        var current = moved.Settings.DockOffset;
+        var offset = PulseSpacing.FreeOffset(moved.GetReservedHoverBounds, current, moved.Settings.DockEdge is DockEdge.Top or DockEdge.Bottom,
+            obstacles);
+        if (offset is { } free && free != current)
         {
-            return;
-        }
-
-        var horizontal = moved.Settings.DockEdge is DockEdge.Top or DockEdge.Bottom;
-        int Start(Rectangle bounds) => horizontal ? bounds.Left : bounds.Top;
-        int End(Rectangle bounds) => horizontal ? bounds.Right : bounds.Bottom;
-        var preferBefore = Start(mine) + End(mine) < Start(theirs) + End(theirs);
-
-        double? Solve(bool before)
-        {
-            double low = 0;
-            double high = 1;
-            bool Fits(double offset)
-            {
-                var candidate = moved.GetReservedHoverBounds(offset);
-                return before ? End(candidate) <= Start(theirs) : Start(candidate) >= End(theirs);
-            }
-
-            if (before ? !Fits(0) : !Fits(1))
-            {
-                return null;
-            }
-
-            for (var i = 0; i < 30; i++)
-            {
-                var middle = (low + high) / 2;
-                if (Fits(middle) == before)
-                {
-                    low = middle;
-                }
-                else
-                {
-                    high = middle;
-                }
-            }
-
-            return before ? low : high;
-        }
-
-        var offset = Solve(preferBefore) ?? Solve(!preferBefore);
-        if (offset is not null)
-        {
-            moved.Settings.DockOffset = offset.Value;
+            moved.Settings.DockOffset = free;
             SaveSettings();
         }
     }
@@ -1748,6 +2009,9 @@ internal sealed class NeonMonContext : ApplicationContext
             QuotaForm.Dispose();
             _systemMenu.Dispose();
             _quotaMenu.Dispose();
+            LauncherForm.Dispose();
+            _launcherMenu.Dispose();
+            _launcherTileMenu.Dispose();
             _trayMenu.Dispose();
             _sounds.Dispose();
             _versions.Changed -= OnVersionsChanged;

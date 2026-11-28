@@ -43,6 +43,7 @@ internal sealed class AppSettings : StripSettings
     public const HotkeyModifiers DefaultPeekHotkeyModifiers = HotkeyModifiers.Control | HotkeyModifiers.Shift;
     public const Keys DefaultPeekHotkeyKey = Keys.Space;
     public QuotaSettings? Quota { get; set; }
+    public LauncherSettings? Launcher { get; set; }
     public AudioSettings? Audio { get; set; }
 }
 
@@ -68,6 +69,54 @@ internal sealed class AudioSettings
         SoundCue.Open or SoundCue.Hide => Reveal,
         _ => Results
     };
+}
+
+// Each entry is only a name and a saved target (a path or a link); its kind and icon come from the target when shown.
+internal sealed class LauncherEntry
+{
+    public string Name { get; set; } = "";
+    public string Target { get; set; } = "";
+}
+
+internal sealed class LauncherSettings : StripSettings
+{
+    // An optional pulse: it starts off until it is turned on.
+    public LauncherSettings()
+    {
+        Enabled = false;
+    }
+
+    public List<LauncherEntry> Entries { get; set; } = [];
+    public bool TileLabels { get; set; } = true;
+
+    public const int MaxRows = 3;
+
+    public static int Columns(WidgetSize size) => size switch
+    {
+        WidgetSize.Small => 4,
+        WidgetSize.Medium => 6,
+        _ => 8
+    };
+
+    public static int Capacity(WidgetSize size) => Columns(size) * MaxRows;
+
+    // The list holds up to what Large shows; a smaller size only shows the first part of it.
+    public static int MaxEntries => Capacity(WidgetSize.Large);
+
+    // Said after adding past what the current size shows, naming the smallest size that shows everything.
+    public static string? OverflowNotice(WidgetSize size, int count)
+    {
+        if (count <= Capacity(size))
+        {
+            return null;
+        }
+
+        return $"Added. {size} shows {Capacity(size)}; switch to {SizeToShow(count)} to see it.";
+    }
+
+    // The smallest size that shows this many entries; Large when none does.
+    public static WidgetSize SizeToShow(int count) =>
+        new[] { WidgetSize.Small, WidgetSize.Medium, WidgetSize.Large }.First(size => Capacity(size) >= count || size == WidgetSize.Large);
 }
 
 internal sealed class QuotaSettings : StripSettings

@@ -189,8 +189,6 @@ internal sealed class NeonMonContext : ApplicationContext
     {
         _ = SystemForm.Handle;
         _ = QuotaForm.Handle;
-        _ = LauncherForm.Handle;
-        _ = NotesForm.Handle;
         QuotaForm.SetSnapshot(_quota.RefreshLocal());
         if (!QuotaForm.History.Codex.Backfilled)
         {

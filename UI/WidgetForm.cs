@@ -157,7 +157,8 @@ internal abstract class WidgetForm : Form
             ApplyWindowRegion();
             Invalidate();
         };
-        Shown += (_, _) => _hoverTimer.Start();
+        // A turned-off or fullscreen-hidden pulse has nothing to hover, so its timer stops instead of waking the app.
+        VisibleChanged += (_, _) => _hoverTimer.Enabled = Visible;
     }
 
     internal event Action<WidgetForm, RevealState>? RevealStateChanged;

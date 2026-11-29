@@ -225,8 +225,20 @@ internal sealed class LauncherPulseForm : WidgetForm
         }
     }
 
+    // A turned-off Launcher has no window yet, and the worker needs one to hand results back; this runs again once it exists.
+    protected override void OnHandleCreated(EventArgs args)
+    {
+        base.OnHandleCreated(args);
+        Resolve(Entries.Where(entry => !_resolved.ContainsKey(entry.Target)), recheck: false);
+    }
+
     private void Resolve(IEnumerable<LauncherEntry> entries, bool recheck)
     {
+        if (!IsHandleCreated)
+        {
+            return;
+        }
+
         if (_sample)
         {
             return;

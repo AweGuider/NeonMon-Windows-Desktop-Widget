@@ -483,6 +483,47 @@ internal sealed class NotesPulseForm : WidgetForm
         DrawCenteredText(graphics, text, HeaderFont, selected ? Cyan : Muted, bounds);
     }
 
+    // ---- drawing: hidden tab ----
+
+    protected override Size GetLogicalHiddenSize(bool horizontal) => horizontal ? new Size(132, TwoLineTabThickness) : new Size(TwoLineTabThickness, 132);
+
+    // Each note is a solid block in its color, one to three rows long by its length, so the tab reads as a page of
+    // paragraphs. Rows grow to fill the tab up to 4.5 px; with too many notes they shrink to 3 px, then the last notes
+    // are left out. No notes: three faint blocks.
+    protected override void DrawHidden(Graphics graphics)
+    {
+        const float maxRow = 4.5f, minRow = 3f, gap = 4.5f;
+        var core = DrawHiddenTab(graphics, 8.6f);
+        var notes = VisibleNotesForPeek();
+        var empty = notes.Count == 0;
+        List<(int Rows, Color Color)> blocks = empty
+            ? [(1, Color.FromArgb(70, Cyan)), (2, Color.FromArgb(70, Cyan)), (1, Color.FromArgb(70, Cyan))]
+            : [.. notes.Select(note => (note.Text.Trim().Length switch { < 30 => 1, < 90 => 2, _ => 3 },
+                note.Color == NoteColor.None ? Cyan : TagColor(note.Color)))];
+        var space = (IsHorizontal ? core.Width : core.Height) / DpiScale - 2;
+        var shown = blocks.Count;
+        float RowFor(int count) => Math.Min(maxRow, (space - (count - 1) * gap) / blocks.Take(count).Sum(block => block.Rows));
+        while (shown > 1 && RowFor(shown) < minRow)
+        {
+            shown--;
+        }
+
+        var row = RowFor(shown) * DpiScale;
+        var length = blocks.Take(shown).Sum(block => block.Rows) * row + (shown - 1) * gap * DpiScale;
+        var along = (IsHorizontal ? core.Left + core.Width / 2f : core.Top + core.Height / 2f) - length / 2f;
+        foreach (var (rows, color) in blocks.Take(shown))
+        {
+            var size = rows * row;
+            var block = IsHorizontal
+                ? new RectangleF(along, core.Top, size, core.Height)
+                : new RectangleF(core.Left, along, core.Width, size);
+            using var brush = new SolidBrush(color);
+            using var path = RoundedRectangle(block, Math.Min(1.5f * DpiScale, Math.Min(block.Width, block.Height) / 2f));
+            graphics.FillPath(brush, path);
+            along += size + gap * DpiScale;
+        }
+    }
+
     protected override void DrawPeek(Graphics graphics)
     {
         DrawPeekOutline(graphics);

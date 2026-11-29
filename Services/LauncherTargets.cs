@@ -185,10 +185,64 @@ internal static class LauncherTargets
             return null;
         }
 
-        var listGuid = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
         const int large = 0;
         const int extraLarge = 2;
-        if (SHGetImageList(pixels <= 32 ? large : extraLarge, ref listGuid, out var list) != 0 || list == nint.Zero)
+        const int jumbo = 4;
+        if (pixels <= 32)
+        {
+            return ListIcon(large, index);
+        }
+
+        // Above 48 px the 48 px list would be stretched and blurry. Apps without a large icon come back from the
+        // 256 px list as their small icon in a corner, so those fall back to the 48 px one.
+        if (pixels > 48 && ListIcon(jumbo, index) is { } big)
+        {
+            if (ContentSize(big) > 64)
+            {
+                return big;
+            }
+
+            big.Dispose();
+        }
+
+        return ListIcon(extraLarge, index);
+    }
+
+    private static int ContentSize(Bitmap bitmap)
+    {
+        var area = new Rectangle(Point.Empty, bitmap.Size);
+        var data = bitmap.LockBits(area, System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try
+        {
+            var bytes = new byte[data.Stride * bitmap.Height];
+            Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+            int left = bitmap.Width, top = bitmap.Height, right = -1, bottom = -1;
+            for (var y = 0; y < bitmap.Height; y++)
+            {
+                for (var x = 0; x < bitmap.Width; x++)
+                {
+                    if (bytes[y * data.Stride + x * 4 + 3] != 0)
+                    {
+                        left = Math.Min(left, x);
+                        right = Math.Max(right, x);
+                        top = Math.Min(top, y);
+                        bottom = Math.Max(bottom, y);
+                    }
+                }
+            }
+
+            return right < 0 ? 0 : Math.Max(right - left, bottom - top) + 1;
+        }
+        finally
+        {
+            bitmap.UnlockBits(data);
+        }
+    }
+
+    private static Bitmap? ListIcon(int listKind, int index)
+    {
+        var listGuid = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
+        if (SHGetImageList(listKind, ref listGuid, out var list) != 0 || list == nint.Zero)
         {
             return null;
         }

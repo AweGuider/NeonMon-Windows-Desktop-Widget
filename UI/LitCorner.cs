@@ -5,8 +5,52 @@ namespace NeonMon.UI;
 // Marks a Peek tile or row: one corner of its border lights up, brightest at the corner and fading out along both arms.
 internal static class LitCorner
 {
+    private const int MaxCached = 64;
+
+    // Each corner is a few hundred faded strokes, too slow to redraw every animation frame, so it is drawn once per
+    // shape into a bitmap and copied after that. The key keeps the sub-pixel position, so the copy matches a direct draw.
+    private static readonly Dictionary<CornerKey, Bitmap> Cache = [];
+
+    private readonly record struct CornerKey(RectangleF Local, float Radius, float Scale, int Argb, bool TopRight, float DownArm, SmoothingMode Smoothing);
+
     // The down arm can be shorter than the side arm, so a short row's corner does not run into the next row.
     public static void Draw(Graphics graphics, RectangleF bounds, float radius, float scale, Color color, bool topRight, float downArm = 30)
+    {
+        var arm = 30 * scale;
+        var down = Math.Min(arm, downArm * scale);
+        var pad = MathF.Ceiling(3 * scale) + 1;
+        var left = MathF.Floor((topRight ? bounds.Right - arm : bounds.Left) - pad);
+        var top = MathF.Floor(bounds.Top - pad);
+        var key = new CornerKey(new RectangleF(bounds.X - left, bounds.Y - top, bounds.Width, bounds.Height), radius, scale, color.ToArgb(), topRight,
+            downArm, graphics.SmoothingMode);
+        if (!Cache.TryGetValue(key, out var cached))
+        {
+            if (Cache.Count >= MaxCached)
+            {
+                foreach (var old in Cache.Values)
+                {
+                    old.Dispose();
+                }
+
+                Cache.Clear();
+            }
+
+            var width = (int)MathF.Ceiling(arm + 2 * pad) + 2;
+            var height = (int)MathF.Ceiling(down + 2 * pad) + 2;
+            cached = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using (var target = Graphics.FromImage(cached))
+            {
+                target.SmoothingMode = graphics.SmoothingMode;
+                DrawStrokes(target, key.Local, radius, scale, color, topRight, downArm);
+            }
+
+            Cache[key] = cached;
+        }
+
+        graphics.DrawImageUnscaled(cached, (int)left, (int)top);
+    }
+
+    private static void DrawStrokes(Graphics graphics, RectangleF bounds, float radius, float scale, Color color, bool topRight, float downArm)
     {
         var arm = 30 * scale;
         var down = Math.Min(arm, downArm * scale);

@@ -29,6 +29,12 @@ internal sealed class LauncherPulseForm : WidgetForm
     private readonly LauncherSettings _settings;
     private readonly Dictionary<string, Resolved> _resolved = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _resolving = new(StringComparer.OrdinalIgnoreCase);
+
+    // Revealing re-checks whether targets still exist, but not again within RecheckInterval, so quick repeated peeks
+    // do not each start a worker thread.
+    private const long RecheckInterval = 30_000;
+    private readonly Dictionary<string, long> _checkedAt = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(Bitmap Icon, Size Size), Bitmap> _scaledIcons = [];
     private readonly System.Windows.Forms.Timer _dragOpenTimer = new() { Interval = 450 };
     private readonly System.Windows.Forms.Timer _undoTimer = new();
     private bool _sample;
@@ -179,8 +185,14 @@ internal sealed class LauncherPulseForm : WidgetForm
     {
         foreach (var target in _resolved.Keys.Where(target => !Entries.Any(entry => entry.Target.Equals(target, StringComparison.OrdinalIgnoreCase))).ToList())
         {
-            _resolved[target].Icon?.Dispose();
+            if (_resolved[target].Icon is { } icon)
+            {
+                ForgetScaled(icon);
+                icon.Dispose();
+            }
+
             _resolved.Remove(target);
+            _checkedAt.Remove(target);
         }
 
         ContentSizeChanged();
@@ -221,9 +233,11 @@ internal sealed class LauncherPulseForm : WidgetForm
         }
 
         var pixels = (int)Math.Round(36 * DpiScale);
+        var now = Environment.TickCount64;
         var targets = entries.Select(entry => entry.Target)
             .Where(target => !_resolving.Contains(target)
-                && (recheck || !_resolved.TryGetValue(target, out var known) || known.Pixels != pixels))
+                && ((recheck && (!_checkedAt.TryGetValue(target, out var checkedAt) || now - checkedAt >= RecheckInterval))
+                    || !_resolved.TryGetValue(target, out var known) || known.Pixels != pixels))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
         if (targets.Count == 0)
@@ -234,6 +248,7 @@ internal sealed class LauncherPulseForm : WidgetForm
         foreach (var target in targets)
         {
             _resolving.Add(target);
+            _checkedAt[target] = now;
         }
 
         // Icons already held at this size are kept; only the availability is checked again.
@@ -270,6 +285,7 @@ internal sealed class LauncherPulseForm : WidgetForm
             var keep = icon is null && known is not null && known.Pixels == pixels ? known.Icon : null;
             if (known?.Icon is { } old && !ReferenceEquals(old, keep))
             {
+                ForgetScaled(old);
                 old.Dispose();
             }
 
@@ -673,10 +689,11 @@ internal sealed class LauncherPulseForm : WidgetForm
             return;
         }
 
-        graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        var target = Rectangle.Round(bounds);
+        var scaled = ScaledIcon(icon, target.Size);
         if (resolved.Available)
         {
-            graphics.DrawImage(icon, bounds);
+            graphics.DrawImageUnscaled(scaled, target.Location);
             return;
         }
 
@@ -688,7 +705,41 @@ internal sealed class LauncherPulseForm : WidgetForm
             Matrix20 = 0.33f, Matrix21 = 0.33f, Matrix22 = 0.33f,
             Matrix33 = 0.4f
         });
-        graphics.DrawImage(icon, Rectangle.Round(bounds), 0, 0, icon.Width, icon.Height, GraphicsUnit.Pixel, attributes);
+        graphics.DrawImage(scaled, target, 0, 0, scaled.Width, scaled.Height, GraphicsUnit.Pixel, attributes);
+    }
+
+    // Icons are scaled once per size and copied after that; high-quality scaling every animation frame is slow.
+    private Bitmap ScaledIcon(Bitmap icon, Size size)
+    {
+        if (icon.Size == size)
+        {
+            return icon;
+        }
+
+        if (_scaledIcons.TryGetValue((icon, size), out var scaled))
+        {
+            return scaled;
+        }
+
+        scaled = new Bitmap(Math.Max(1, size.Width), Math.Max(1, size.Height), System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        using (var graphics = Graphics.FromImage(scaled))
+        {
+            graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            graphics.DrawImage(icon, new Rectangle(Point.Empty, size));
+        }
+
+        _scaledIcons[(icon, size)] = scaled;
+        return scaled;
+    }
+
+    private void ForgetScaled(Bitmap icon)
+    {
+        foreach (var key in _scaledIcons.Keys.Where(key => ReferenceEquals(key.Icon, icon)).ToList())
+        {
+            _scaledIcons[key].Dispose();
+            _scaledIcons.Remove(key);
+        }
     }
 
     // ---- pointer ----
@@ -1109,6 +1160,11 @@ internal sealed class LauncherPulseForm : WidgetForm
             foreach (var resolved in _resolved.Values)
             {
                 resolved.Icon?.Dispose();
+            }
+
+            foreach (var scaled in _scaledIcons.Values)
+            {
+                scaled.Dispose();
             }
         }
 

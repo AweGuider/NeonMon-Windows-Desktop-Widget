@@ -60,6 +60,13 @@ internal enum MenuStyle
     Dark
 }
 
+internal enum TooltipSize
+{
+    Small,
+    Medium,
+    Large
+}
+
 // Values match the RegisterHotKey MOD_ flags.
 [Flags]
 internal enum HotkeyModifiers

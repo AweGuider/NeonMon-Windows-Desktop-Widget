@@ -25,7 +25,8 @@ internal sealed record OverlayTextOptions(
     int MaxHeight = 0,
     string? Placeholder = null,
     int PadX = 6,
-    int PadY = 3);
+    int PadY = 3,
+    bool SelectAll = true);
 
 // The pulses are layered windows and cannot host a text box, so typing happens in this small borderless window laid
 // over the pulse. It takes focus only while open and gives it back to the window that had it when it closes.
@@ -42,6 +43,7 @@ internal sealed class OverlayTextBox : Form
     private readonly string _original;
     private nint _previousForeground;
     private bool _done;
+    private bool _overflow;
 
     public OverlayTextBox(string text, Rectangle screenBounds, Font font, OverlayTextOptions options)
     {
@@ -69,6 +71,25 @@ internal sealed class OverlayTextBox : Form
             AcceptsReturn = false
         };
         _box.KeyDown += HandleKey;
+        // The Windows scrollbar is never shown; text past MaxHeight scrolls with the wheel and a thin bar shows where.
+        _box.KeyUp += (_, _) => Invalidate();
+        _box.MouseUp += (_, _) => Invalidate();
+        _box.MouseWheel += (_, args) =>
+        {
+            if (!_options.Multiline)
+            {
+                return;
+            }
+
+            const int lineScroll = 0x00B6;
+            SendMessage(_box.Handle, lineScroll, 0, -args.Delta / 120 * 3);
+            if (args is HandledMouseEventArgs handled)
+            {
+                handled.Handled = true;
+            }
+
+            Invalidate();
+        };
         _box.TextChanged += (_, _) =>
         {
             Changed?.Invoke(_box.Text);
@@ -82,7 +103,15 @@ internal sealed class OverlayTextBox : Form
         Shown += (_, _) =>
         {
             _box.Focus();
-            _box.SelectAll();
+            if (_options.SelectAll)
+            {
+                _box.SelectAll();
+            }
+            else
+            {
+                _box.Select(_box.TextLength, 0);
+                _box.ScrollToCaret();
+            }
         };
     }
 
@@ -93,6 +122,10 @@ internal sealed class OverlayTextBox : Form
     internal event Action<string, OverlayTextEnd>? Finished;
 
     internal event Action<int>? HeightChanged;
+
+    // Lets the owner act on a key the box does not use, such as Alt+digit; return true when handled.
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Func<Keys, bool>? ShortcutKey { get; set; }
 
     internal string Value => _box.Text;
 
@@ -119,11 +152,15 @@ internal sealed class OverlayTextBox : Form
             SendMessage(_box.Handle, setCueBanner, 1, placeholder);
         }
 
-        var height = _options.Multiline
-            ? Math.Max(_anchor.Height, MeasuredHeight())
-            : Math.Max(_anchor.Height, _box.PreferredHeight + 2 * PadY);
+        // Multi-line boxes start at the anchor and FitHeight grows them, so the owner hears the height it settles on.
+        var height = _options.Multiline ? _anchor.Height : Math.Max(_anchor.Height, _box.PreferredHeight + 2 * PadY);
         Bounds = new Rectangle(_anchor.X, _options.Multiline ? _anchor.Y : _anchor.Y + (_anchor.Height - height) / 2, _anchor.Width, height);
         LayoutBox();
+        if (_options.Multiline)
+        {
+            // A long note opens at MaxHeight and scrolls, the same as when it grows past it while typing.
+            FitHeight();
+        }
     }
 
     protected override void OnResize(EventArgs args)
@@ -162,7 +199,8 @@ internal sealed class OverlayTextBox : Form
         var limit = _options.MaxHeight > 0 ? (int)Math.Round(_options.MaxHeight * DpiScale) : int.MaxValue;
         var wanted = Math.Max(_anchor.Height, MeasuredHeight());
         var height = Math.Min(wanted, limit);
-        _box.ScrollBars = wanted > limit ? ScrollBars.Vertical : ScrollBars.None;
+        _overflow = wanted > limit;
+        Invalidate();
         if (height != Height)
         {
             Height = height;
@@ -172,6 +210,13 @@ internal sealed class OverlayTextBox : Form
 
     private void HandleKey(object? sender, KeyEventArgs args)
     {
+        if (args.Alt && ShortcutKey?.Invoke(args.KeyData) == true)
+        {
+            args.Handled = true;
+            args.SuppressKeyPress = true;
+            return;
+        }
+
         if (args.KeyCode == Keys.Enter && _options.Multiline && args.Shift)
         {
             args.SuppressKeyPress = true;
@@ -222,6 +267,32 @@ internal sealed class OverlayTextBox : Form
         using var path = Rounded(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 4 * DpiScale);
         using var pen = new Pen(Cyan, Math.Max(1f, DpiScale));
         args.Graphics.DrawPath(pen, path);
+        DrawScrollIndicator(args.Graphics);
+    }
+
+    private void DrawScrollIndicator(Graphics graphics)
+    {
+        if (!_overflow || !_box.IsHandleCreated)
+        {
+            return;
+        }
+
+        const int firstVisibleLine = 0x00CE;
+        const int lineCount = 0x00BA;
+        var first = (int)SendMessage(_box.Handle, firstVisibleLine, 0, 0);
+        var count = Math.Max(1, (int)SendMessage(_box.Handle, lineCount, 0, 0));
+        var visible = Math.Max(1, _box.ClientSize.Height / Math.Max(1, _box.Font.Height));
+        if (count <= visible)
+        {
+            return;
+        }
+
+        var track = new RectangleF(Width - PadX / 2f - 1.5f * DpiScale, PadY, 3 * DpiScale, Height - 2 * PadY);
+        var thumbHeight = Math.Max(16 * DpiScale, track.Height * visible / count);
+        var thumbTop = track.Top + (track.Height - thumbHeight) * Math.Clamp(first / (float)(count - visible), 0, 1);
+        using var path = Rounded(new RectangleF(track.X, thumbTop, track.Width, thumbHeight), track.Width / 2);
+        using var brush = new SolidBrush(Color.FromArgb(180, Cyan));
+        graphics.FillPath(brush, path);
     }
 
     private static GraphicsPath Rounded(RectangleF rectangle, float radius)
@@ -244,4 +315,7 @@ internal sealed class OverlayTextBox : Form
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern nint SendMessage(nint window, int message, nint wParam, string lParam);
+
+    [DllImport("user32.dll")]
+    private static extern nint SendMessage(nint window, int message, nint wParam, nint lParam);
 }

@@ -107,8 +107,8 @@ internal abstract class WidgetForm : Form
         };
         _toolTip.Popup += (_, args) =>
         {
-            var size = TextRenderer.MeasureText(_hoveredTooltip ?? string.Empty, DetailFont);
-            args.ToolTipSize = new Size(size.Width + 18, size.Height + 10);
+            var size = TextRenderer.MeasureText(_hoveredTooltip ?? string.Empty, TooltipFont);
+            args.ToolTipSize = new Size(size.Width + 2 * TooltipPadX, size.Height + 2 * TooltipPadY);
         };
         _toolTip.Draw += (_, args) =>
         {
@@ -117,7 +117,7 @@ internal abstract class WidgetForm : Form
             using var border = new Pen(Color.FromArgb(150, Cyan));
             args.Graphics.FillRectangle(background, args.Bounds);
             args.Graphics.DrawRectangle(border, 0, 0, args.Bounds.Width - 1, args.Bounds.Height - 1);
-            TextRenderer.DrawText(args.Graphics, args.ToolTipText, DetailFont, new Point(9, 5), Foreground, TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(args.Graphics, args.ToolTipText, TooltipFont, new Point(TooltipPadX, TooltipPadY), Foreground, TextFormatFlags.NoPadding);
         };
 
         _hoverTimer = new System.Windows.Forms.Timer { Interval = HiddenHoverInterval };
@@ -283,8 +283,36 @@ internal abstract class WidgetForm : Form
         IconFont = CreateFont("Segoe UI Symbol", 10.5f, FontStyle.Bold);
     }
 
+    // One setting for every pulse's tooltips, in Settings > General. Small is the size tooltips had before the setting.
+    internal static TooltipSize TooltipSize { get; set; } = TooltipSize.Medium;
+
+    private Font? _tooltipFont;
+    private (TooltipSize Size, int Dpi) _tooltipFontKey;
+
+    private Font TooltipFont
+    {
+        get
+        {
+            if (_tooltipFont is null || _tooltipFontKey != (TooltipSize, DeviceDpi))
+            {
+                _tooltipFont?.Dispose();
+                _tooltipFont = CreateFont("Segoe UI", TooltipSize switch { TooltipSize.Small => 7.5f, TooltipSize.Large => 10.5f, _ => 9f },
+                    FontStyle.Regular);
+                _tooltipFontKey = (TooltipSize, DeviceDpi);
+            }
+
+            return _tooltipFont;
+        }
+    }
+
+    private int TooltipPadX => (int)Math.Round((TooltipSize == TooltipSize.Small ? 9 : 10) * DeviceDpi / 96f);
+
+    private int TooltipPadY => (int)Math.Round((TooltipSize == TooltipSize.Small ? 5 : 6) * DeviceDpi / 96f);
+
     private void DisposeFonts()
     {
+        _tooltipFont?.Dispose();
+        _tooltipFont = null;
         LabelFont?.Dispose();
         DetailFont?.Dispose();
         ValueFont?.Dispose();
@@ -1490,12 +1518,16 @@ internal abstract class WidgetForm : Form
     protected static void DrawText(Graphics graphics, string value, Font font, Color color, RectangleF bounds)
     {
         using var brush = new SolidBrush(color);
-        using var format = new StringFormat(StringFormat.GenericTypographic)
+        // Typographic layout keeps unhinted letter spacing while ClearType grid-fits the letters, so small text such
+        // as "done" runs its letters together. The default layout spaces hinted letters; it pads each side by about
+        // a sixth of the em, which the bounds give back so the text starts where it always did.
+        using var format = new StringFormat
         {
             Trimming = StringTrimming.EllipsisCharacter,
             FormatFlags = StringFormatFlags.NoWrap
         };
-        graphics.DrawString(value, font, brush, bounds, format);
+        var pad = font.Size / 6f;
+        graphics.DrawString(value, font, brush, new RectangleF(bounds.X - pad, bounds.Y, bounds.Width + 2 * pad, bounds.Height), format);
     }
 
     protected static void DrawCenteredText(Graphics graphics, string value, Font font, Color color, Rectangle bounds)

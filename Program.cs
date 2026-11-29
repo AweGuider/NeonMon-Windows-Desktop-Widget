@@ -374,10 +374,14 @@ internal static class Program
                 return false;
             }
 
-            return read.Notes.Zip(data.Notes).All(pair => pair.First.Id == pair.Second.Id && pair.First.Text == pair.Second.Text
+            var roundTrip = read.Notes.Zip(data.Notes).All(pair => pair.First.Id == pair.Second.Id && pair.First.Text == pair.Second.Text
                 && pair.First.Color == pair.Second.Color && pair.First.Pinned == pair.Second.Pinned && pair.First.Archived == pair.Second.Archived
                 && pair.First.Edited == pair.Second.Edited)
                 && read.Notes[1].FirstLine == @"dotnet build -c Release -o C:\tmp\nm";
+
+            // Notes saved before the wider palette called the red "Pink"; they must stay red.
+            File.WriteAllText(path, """{ "Notes": [ { "Text": "old", "Color": "Pink" }, { "Text": "new", "Color": "Rose" } ] }""");
+            return roundTrip && NotesStore.Read(path) is { Notes: [{ Color: NoteColor.Red }, { Color: NoteColor.Pink }] };
         }
         finally
         {

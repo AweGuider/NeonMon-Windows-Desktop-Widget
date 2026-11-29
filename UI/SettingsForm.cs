@@ -957,21 +957,24 @@ internal sealed class SettingsForm : Form
         graphics.InterpolationMode = previous;
     }
 
+    // Default layout, not typographic: see WidgetForm.DrawText. Its side padding is taken off the measure and given
+    // back to the bounds, so widths and positions stay as before.
     private static float MeasureText(Graphics graphics, string text, Font font) =>
-        graphics.MeasureString(text, font, PointF.Empty, StringFormat.GenericTypographic).Width;
+        Math.Max(0, graphics.MeasureString(text, font, PointF.Empty, StringFormat.GenericDefault).Width - font.Size / 3f);
 
     private static void DrawText(Graphics graphics, string text, Font font, Color color, RectangleF bounds, StringAlignment vertical,
         bool centered = false, bool alignRight = false)
     {
         using var brush = new SolidBrush(color);
-        using var format = new StringFormat(StringFormat.GenericTypographic)
+        using var format = new StringFormat
         {
             LineAlignment = vertical,
             Alignment = centered ? StringAlignment.Center : alignRight ? StringAlignment.Far : StringAlignment.Near,
             Trimming = alignRight ? StringTrimming.EllipsisPath : StringTrimming.EllipsisCharacter,
             FormatFlags = StringFormatFlags.NoWrap
         };
-        graphics.DrawString(text, font, brush, bounds, format);
+        var pad = font.Size / 6f;
+        graphics.DrawString(text, font, brush, new RectangleF(bounds.X - pad, bounds.Y, bounds.Width + 2 * pad, bounds.Height), format);
     }
 
     private static GraphicsPath RoundedRectangle(RectangleF rectangle, float radius)

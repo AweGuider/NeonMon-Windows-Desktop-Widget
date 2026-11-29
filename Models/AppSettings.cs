@@ -30,6 +30,7 @@ internal sealed class AppSettings : StripSettings
     public List<string> HtmlBridgeAllowedOrigins { get; set; } = [];
     public FullscreenBehavior Fullscreen { get; set; } = FullscreenBehavior.StayOnTop;
     public MenuStyle MenuStyle { get; set; } = MenuStyle.Dark;
+    public TooltipSize TooltipSize { get; set; } = TooltipSize.Medium;
     public PeekValues Peek { get; set; } = PeekValues.Cpu | PeekValues.Gpu | PeekValues.Uptime;
     public List<string>? PeekDrives { get; set; }
     public List<HiddenMetric> HiddenMetrics { get; set; } = [HiddenMetric.Cpu, HiddenMetric.Gpu];

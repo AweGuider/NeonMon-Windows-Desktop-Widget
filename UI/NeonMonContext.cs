@@ -78,6 +78,7 @@ internal sealed class NeonMonContext : ApplicationContext
         _launcherSettings = settings.Launcher ??= new LauncherSettings { DockEdge = settings.DockEdge, DockOffset = 0.2 };
         _notesSettings = settings.Notes ??= new NotesSettings();
         _sounds = new InteractionSounds(() => Audio);
+        WidgetForm.TooltipSize = settings.TooltipSize;
 
         SystemForm = new SystemPulseForm(settings, SaveSettings, telemetry);
         QuotaForm = new QuotaPulseForm(_quotaSettings, SaveSettings) { History = QuotaHistoryStore.Load() };
@@ -750,6 +751,12 @@ internal sealed class NeonMonContext : ApplicationContext
             new ToggleRow("Start with Windows", () => _startWithWindows, SetStartWithWindows,
                 _startupOtherCopy ? "Starts a copy in another folder. Turn off and on to use this one." : "Adds NeonMon to your Startup folder."),
             new ChoiceRow("Menu style", ["Windows", "NeonMon dark"], () => (int)_settings.MenuStyle, SetMenuStyle, "Right-click and tray menus."),
+            new ChoiceRow("Tooltip size", ["Small", "Medium", "Large"], () => (int)_settings.TooltipSize, index =>
+            {
+                _settings.TooltipSize = (TooltipSize)index;
+                WidgetForm.TooltipSize = _settings.TooltipSize;
+                SaveSettings();
+            }, "Text shown when you point at a pulse's buttons and values."),
             new SectionRow("Hold to peek", "Hold the keys to show every pulse in Peek. Let go to hide them again."),
             new ToggleRow("Use the hotkey", () => _settings.PeekHotkeyEnabled, SetPeekHotkeyEnabled),
             new ActionRow("Hotkey", () => RecordingPeekHotkey ? "Press the keys…" : PeekHotkeyText, RecordingPeekHotkey ? "Cancel" : "Change",

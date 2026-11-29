@@ -1,13 +1,23 @@
+using System.Text.Json.Serialization;
+
 namespace NeonMon.Models;
 
+// Declared in chip order, around the color wheel. Notes store the name, not the number, so the order can change.
+// The first red was called Pink in notes.json, so it keeps that stored name; the real pink is stored as Rose.
 internal enum NoteColor
 {
     None,
     Cyan,
     Ice,
-    Amber,
+    Blue,
+    Violet,
+    [JsonStringEnumMemberName("Rose")]
     Pink,
-    Violet
+    [JsonStringEnumMemberName("Pink")]
+    Red,
+    Amber,
+    Yellow,
+    White
 }
 
 internal enum NoteSort
@@ -65,10 +75,10 @@ internal sealed class NotesData
         Notes =
         [
             new() { Text = "Call dentist before Fri", Color = NoteColor.Amber, Pinned = true, Created = now.AddDays(-3), Edited = now.AddHours(-2) },
-            new() { Text = "dotnet build -c Release -o C:\\tmp\\nm\nthen run --self-test and check exit 0", Color = NoteColor.Cyan, Created = now.AddDays(-2), Edited = now.AddDays(-1) },
+            new() { Text = "dotnet build -c Release -o C:\\tmp\\nm\nthen run --self-test and check exit 0\nrender before and after\ncompare every view", Color = NoteColor.Cyan, Created = now.AddDays(-2), Edited = now.AddDays(-1) },
             new() { Text = "Milk, eggs, coffee beans", Created = now.AddDays(-1), Edited = now.AddDays(-1) },
-            new() { Text = "Idea: weekly quota recap in Results", Color = NoteColor.Violet, Created = now.AddDays(-5), Edited = now.AddDays(-3) },
-            new() { Text = "Renew domain (expires 3 Dec)", Color = NoteColor.Pink, Created = now.AddDays(-6), Edited = now.AddDays(-4) },
+            new() { Text = "Idea: weekly quota recap in Results, with the best week and the longest streak", Color = NoteColor.Violet, Created = now.AddDays(-5), Edited = now.AddDays(-3) },
+            new() { Text = "Renew domain (expires 3 Dec)", Color = NoteColor.Red, Created = now.AddDays(-6), Edited = now.AddDays(-4) },
             new() { Text = "Gift ideas for the holidays", Created = now.AddDays(-8), Edited = now.AddDays(-6) },
             new() { Text = "Wi-Fi guest: ask at the front desk", Color = NoteColor.Ice, Created = now.AddDays(-20), Edited = now.AddDays(-14) },
             new() { Text = "Book list: Dune Messiah, Piranesi", Created = now.AddDays(-25), Edited = now.AddDays(-21) },
@@ -77,7 +87,7 @@ internal sealed class NotesData
             new() { Text = "Pay rent on the 1st", Color = NoteColor.Amber, Created = now.AddDays(-50), Edited = now.AddDays(-40) },
             new() { Text = "Backup photos to the NAS", Created = now.AddDays(-60), Edited = now.AddDays(-50) },
             new() { Text = "Old Wi-Fi password note", Archived = true, Created = now.AddDays(-90), Edited = now.AddDays(-80), ArchivedAt = now.AddDays(-2) },
-            new() { Text = "Submit tax form", Color = NoteColor.Pink, Archived = true, Created = now.AddDays(-70), Edited = now.AddDays(-60), ArchivedAt = now.AddDays(-5) }
+            new() { Text = "Submit tax form", Color = NoteColor.Red, Archived = true, Created = now.AddDays(-70), Edited = now.AddDays(-60), ArchivedAt = now.AddDays(-5) }
         ]
     };
 }

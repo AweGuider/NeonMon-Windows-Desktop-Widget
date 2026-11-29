@@ -33,6 +33,8 @@ internal sealed class NeonMonContext : ApplicationContext
     private readonly GroupReveal _groupReveal;
     private HotkeyWindow? _hotkeyWindow;
     private HotkeyWindow? _notesHotkeyWindow;
+    private HotkeyWindow? _diagnosticsHotkeyWindow;
+    private string? _trayDiagnostics;
     private bool _recordingHotkey;
     private bool _recordingNotesHotkey;
     private bool _hotkeyTaken;
@@ -87,6 +89,8 @@ internal sealed class NeonMonContext : ApplicationContext
             _settingsForm?.Invalidate();
         };
         NotesForm = new NotesPulseForm(_notesSettings, SaveSettings) { Data = NotesStore.Load(), Store = NotesStore.Save, StyleMenu = ApplyMenuStyle };
+        _pulses = [(SystemForm, "System pulse"), (QuotaForm, "Quota pulse"), (LauncherForm, "Launcher pulse"), (NotesForm, "Notes pulse")];
+        _forms = [.. _pulses.Select(pulse => pulse.Form)];
         UpdateNotesHotkeyText();
         _groupReveal = new GroupReveal(() => Forms);
         foreach (var form in Forms)
@@ -148,7 +152,11 @@ internal sealed class NeonMonContext : ApplicationContext
     public LauncherPulseForm LauncherForm { get; }
     public NotesPulseForm NotesForm { get; }
 
-    private WidgetForm[] Forms => [.. Pulses.Select(pulse => pulse.Form)];
+    // Built once: the hidden hover check of every pulse reads these several times a second.
+    private readonly (WidgetForm Form, string Name)[] _pulses;
+    private readonly WidgetForm[] _forms;
+
+    private WidgetForm[] Forms => _forms;
 
     private AudioSettings Audio => _settings.Audio ??= new AudioSettings();
 
@@ -225,6 +233,9 @@ internal sealed class NeonMonContext : ApplicationContext
         _notesHotkeyWindow = new HotkeyWindow();
         _notesHotkeyWindow.Pressed += OnNotesHotkey;
         ApplyNotesHotkey();
+        _diagnosticsHotkeyWindow = new HotkeyWindow();
+        _diagnosticsHotkeyWindow.Pressed += () => SaveDiagnostics(CaptureDiagnostics("hotkey"));
+        _diagnosticsHotkeyWindow.Register(DiagnosticsHotkeyModifiers, DiagnosticsHotkeyKey);
         _updates.Checked += OnUpdateChecked;
         _updates.Start();
         ShowUpdateMarker();
@@ -476,8 +487,33 @@ internal sealed class NeonMonContext : ApplicationContext
     {
         var menu = new ContextMenuStrip { ShowImageMargin = false };
         PopulateTrayMenu(menu);
-        menu.Opening += (_, _) => PopulateTrayMenu(menu);
+        menu.Opening += (_, _) =>
+        {
+            // Captured before the menu takes the foreground, which re-raises the pulses and could hide the problem.
+            _trayDiagnostics = CaptureDiagnostics("tray menu");
+            PopulateTrayMenu(menu);
+        };
         return menu;
+    }
+
+    private const HotkeyModifiers DiagnosticsHotkeyModifiers = HotkeyModifiers.Control | HotkeyModifiers.Alt | HotkeyModifiers.Shift;
+    private const Keys DiagnosticsHotkeyKey = Keys.D;
+
+    private string CaptureDiagnostics(string trigger) => VisibilityDiagnostics.Capture(trigger, Pulses,
+        $"fullscreen {_fullscreen} mode {_settings.Fullscreen} foreground-watcher {_foregroundWatcher is not null} "
+        + $"remote {MonitorIdentity.IsRemoteSession}");
+
+    private void SaveDiagnostics(string? snapshot)
+    {
+        if (snapshot is null || !VisibilityDiagnostics.Save(snapshot))
+        {
+            ShowNotice("Could not save the diagnostics snapshot.");
+            return;
+        }
+
+        PlaySound(SoundCue.Success);
+        _noticeUrl = VisibilityDiagnostics.LogPath;
+        _tray.ShowBalloonTip(3000, "NeonMon", "Diagnostics snapshot saved. Click to open the log.", ToolTipIcon.Info);
     }
 
     private static void ClearMenu(ContextMenuStrip menu)
@@ -609,6 +645,11 @@ internal sealed class NeonMonContext : ApplicationContext
             });
         }
 
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(new ToolStripMenuItem("Save diagnostics snapshot", null, (_, _) => SaveDiagnostics(_trayDiagnostics))
+        {
+            ShortcutKeyDisplayString = HotkeyWindow.Describe(DiagnosticsHotkeyModifiers, DiagnosticsHotkeyKey)
+        });
         AddCommonItems(menu);
     }
 
@@ -628,7 +669,7 @@ internal sealed class NeonMonContext : ApplicationContext
     }
 
     // The order is also placement priority: a later pulse moves aside for an earlier one.
-    private (WidgetForm Form, string Name)[] Pulses => [(SystemForm, "System pulse"), (QuotaForm, "Quota pulse"), (LauncherForm, "Launcher pulse"), (NotesForm, "Notes pulse")];
+    private (WidgetForm Form, string Name)[] Pulses => _pulses;
 
     private void ApplyMenuStyle(ContextMenuStrip menu)
     {
@@ -2116,6 +2157,7 @@ internal sealed class NeonMonContext : ApplicationContext
             _foregroundWatcher?.Dispose();
             _hotkeyWindow?.Dispose();
             _notesHotkeyWindow?.Dispose();
+            _diagnosticsHotkeyWindow?.Dispose();
             _groupReveal.Dispose();
             _updates.Checked -= OnUpdateChecked;
             _quota.SnapshotUpdated -= QuotaForm.PostSnapshot;

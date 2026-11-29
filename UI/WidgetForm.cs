@@ -1211,8 +1211,23 @@ internal abstract class WidgetForm : Form
         var size = _surface.Image.Size;
         var source = Point.Empty;
         var blend = new BlendFunction { SourceConstantAlpha = WindowAlpha, AlphaFormat = AcSrcAlpha };
-        UpdateLayeredWindow(Handle, nint.Zero, nint.Zero, ref size, _surface.Dc, ref source, 0, ref blend, UlwAlpha);
+        if (!UpdateLayeredWindow(Handle, nint.Zero, nint.Zero, ref size, _surface.Dc, ref source, 0, ref blend, UlwAlpha))
+        {
+            RenderFailures++;
+            LastRenderError = Marshal.GetLastWin32Error();
+            LastRenderFailure = DateTime.Now;
+        }
     }
+
+    internal int RenderFailures { get; private set; }
+
+    internal int LastRenderError { get; private set; }
+
+    internal DateTime? LastRenderFailure { get; private set; }
+
+    internal bool Animating => _animationTimer.Enabled;
+
+    internal Rectangle ExpectedBounds => CalculateBounds(_state);
 
     // A premultiplied DIB that GDI+ draws into directly and UpdateLayeredWindow reads, kept between frames.
     private sealed class LayeredSurface : IDisposable
@@ -1533,7 +1548,7 @@ internal abstract class WidgetForm : Form
         public byte AlphaFormat;
     }
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool UpdateLayeredWindow(nint window, nint destinationDc, nint destination, ref Size size, nint sourceDc,
         ref Point source, int colorKey, ref BlendFunction blend, int flags);

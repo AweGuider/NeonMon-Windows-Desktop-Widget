@@ -67,6 +67,7 @@ internal sealed class NotesPulseForm : WidgetForm
 
     private OverlayTextBox? _editor;
     private Note? _editing;
+    private bool _untouched;
     private string? _pendingText;
     private bool _saved = true;
     private int _editorHeight;
@@ -767,8 +768,15 @@ internal sealed class NotesPulseForm : WidgetForm
         }
 
         var metaTop = card.Bottom - Px(EditorMeta) + Px(2);
-        DrawText(graphics, ReferenceEquals(note, _editing) && !_saved ? "editing" : $"edited {Age(note.Edited)}", _monoFont, Muted,
+        // A new note says nothing about saving until something is typed, since nothing is written yet.
+        var untouched = ReferenceEquals(note, _editing) && _untouched;
+        DrawText(graphics, untouched ? "new note" : ReferenceEquals(note, _editing) && !_saved ? "editing" : $"edited {Age(note.Edited)}", _monoFont, Muted,
             new RectangleF(card.Left + Px(16), metaTop, Px(140), Px(16)));
+        if (untouched)
+        {
+            return;
+        }
+
         var status = _saved ? "● saved" : "○ saving";
         var statusWidth = TextRenderer.MeasureText(status, _monoFont).Width;
         DrawText(graphics, status, _monoFont, _saved ? Cyan : Muted, new RectangleF(card.Right - Px(14) - statusWidth, metaTop, statusWidth + Px(2), Px(16)));
@@ -846,37 +854,42 @@ internal sealed class NotesPulseForm : WidgetForm
         }
     }
 
+    // Each hint is one key cap and a word. The longest set that fits the footer is used, so a narrow strip never cuts
+    // the last hint off at its edge.
     private void DrawKeyHints(Graphics graphics, float textTop)
     {
+        (string Key, string Label)[][] sets =
+        [
+            [("Enter", "done"), ("Shift+Enter", "new line"), ("Esc", "close")],
+            [("Enter", "done"), ("Shift+Enter", "line"), ("Esc", "close")],
+            [("Enter", "done"), ("Esc", "close")]
+        ];
+        float KeyWidth(string key) => TextRenderer.MeasureText(key, _monoFont).Width + Px(6);
+        float LabelWidth(string label) => TextRenderer.MeasureText(label, _hintFont).Width;
+        float SetWidth((string Key, string Label)[] set) =>
+            set.Sum(hint => KeyWidth(hint.Key) + Px(4) + LabelWidth(hint.Label)) + (set.Length - 1) * Px(12);
+
+        var available = Width - 2 * Px(Inset);
+        var hints = sets.FirstOrDefault(set => SetWidth(set) <= available) ?? sets[^1];
         var x = (float)Px(Inset);
-        void Key(string key)
+        foreach (var (key, label) in hints)
         {
-            var width = TextRenderer.MeasureText(key, _monoFont).Width + Px(6);
-            var box = new RectangleF(x, textTop - Px(1), width, Px(17));
-            using var path = RoundedRectangle(box, 3 * DpiScale);
-            using var fill = new SolidBrush(Color.FromArgb(9, 20, 26));
-            using var border = new Pen(Color.FromArgb(42, 65, 72));
-            graphics.FillPath(fill, path);
-            graphics.DrawPath(border, path);
+            var keyWidth = KeyWidth(key);
+            var box = new RectangleF(x, textTop - Px(1), keyWidth, Px(17));
+            using (var path = RoundedRectangle(box, 3 * DpiScale))
+            using (var fill = new SolidBrush(Color.FromArgb(9, 20, 26)))
+            using (var border = new Pen(Color.FromArgb(42, 65, 72)))
+            {
+                graphics.FillPath(fill, path);
+                graphics.DrawPath(border, path);
+            }
+
             DrawCenteredText(graphics, key, _monoFont, Ice, Rectangle.Round(box));
-            x += width + Px(4);
+            x += keyWidth + Px(4);
+            var labelWidth = LabelWidth(label);
+            DrawText(graphics, label, _hintFont, Muted, new RectangleF(x, textTop + Px(1), labelWidth + Px(2), Px(18)));
+            x += labelWidth + Px(12);
         }
-
-        void Label(string text, float after)
-        {
-            var width = TextRenderer.MeasureText(text, _hintFont).Width;
-            DrawText(graphics, text, _hintFont, Muted, new RectangleF(x, textTop + Px(1), width + Px(2), Px(18)));
-            x += width + after;
-        }
-
-        Key("Enter");
-        Label("done", Px(12));
-        Key("Shift");
-        Label("+", Px(4));
-        Key("Enter");
-        Label("new line", Px(12));
-        Key("Esc");
-        Label("close", 0);
     }
 
     private void DrawToast(Graphics graphics)
@@ -1293,6 +1306,9 @@ internal sealed class NotesPulseForm : WidgetForm
 
     // ---- keyboard ----
 
+    // Opening by click takes the keyboard at once, so N and Esc work without a second click; a hover never does.
+    protected override void OnOpenedByClick() => Engage();
+
     // The strip lends itself the keyboard after a click in the open panel, and gives it back when it closes.
     private void Engage()
     {
@@ -1399,6 +1415,7 @@ internal sealed class NotesPulseForm : WidgetForm
         _editing = note;
         _editorHeight = 0;
         _saved = !isNew;
+        _untouched = isNew;
         _pendingText = null;
         LayoutBody();
         var card = CardBounds(note);
@@ -1417,6 +1434,7 @@ internal sealed class NotesPulseForm : WidgetForm
         editor.Changed += text =>
         {
             _pendingText = text;
+            _untouched = false;
             _saved = false;
             _saveTimer.Stop();
             _saveTimer.Start();
@@ -1480,8 +1498,9 @@ internal sealed class NotesPulseForm : WidgetForm
         Invalidate();
         if (end == OverlayTextEnd.Escape)
         {
-            // After the text box has handed focus back, so the hidden strip does not keep it.
-            BeginInvoke(() => BeginInvoke(() => SetRevealState(RevealState.Hidden)));
+            // Esc leaves only the note. Once the text box has handed focus back, the strip takes the keyboard, so N
+            // starts another note and a second Esc hides the strip.
+            BeginInvoke(() => BeginInvoke(Engage));
         }
     }
 

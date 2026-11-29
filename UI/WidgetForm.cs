@@ -726,6 +726,15 @@ internal abstract class WidgetForm : Form
         }
 
         ToggleOpen();
+        if (_state == RevealState.Open)
+        {
+            OnOpenedByClick();
+        }
+    }
+
+    // A click that opened the strip, as opposed to a hover, the hotkey or a menu; the user is now working in it.
+    protected virtual void OnOpenedByClick()
+    {
     }
 
     private string? GetAction(Point point)
@@ -902,6 +911,17 @@ internal abstract class WidgetForm : Form
 
     private void UpdateTooltip(Point? point)
     {
+        // A text box laid over the strip owns the pointer there. Setting Cursor re-sends WM_SETCURSOR whenever the
+        // pointer is inside this window's rectangle, even under another window, so it would fight the text cursor.
+        if (point is not null && !PointerOverThisWindow())
+        {
+            point = null;
+            if (_hoveredTooltip is null)
+            {
+                return;
+            }
+        }
+
         string? text = null;
         if (point is not null && _state == RevealState.Peek)
         {
@@ -938,7 +958,14 @@ internal abstract class WidgetForm : Form
             }
         }
 
-        Cursor = text is null ? Cursors.Default : Cursors.Hand;
+        if (point is not null)
+        {
+            var cursor = text is null ? Cursors.Default : Cursors.Hand;
+            if (Cursor != cursor)
+            {
+                Cursor = cursor;
+            }
+        }
 
         if (text == _hoveredTooltip)
         {
@@ -1524,6 +1551,17 @@ internal abstract class WidgetForm : Form
         {
         }
     }
+
+    private bool PointerOverThisWindow() =>
+        IsHandleCreated && GetAncestor(WindowFromPoint(Cursor.Position), GaRoot) == Handle;
+
+    private const uint GaRoot = 2;
+
+    [DllImport("user32.dll")]
+    private static extern nint WindowFromPoint(Point point);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetAncestor(nint window, uint flags);
 
     private static readonly nint HwndTopmost = -1;
     private const uint SwpNoSize = 0x0001;

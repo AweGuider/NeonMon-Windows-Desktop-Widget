@@ -44,7 +44,7 @@ internal abstract class WidgetForm : Form
     private Rectangle _dockHitArea;
     private Rectangle _pinHitArea;
     private Rectangle _hideHitArea;
-    private Rectangle _exitHitArea;
+    private Rectangle _turnOffHitArea;
     private string? _hoveredTooltip;
     private string? _hoveredAction;
     private bool _tooltipVisible;
@@ -163,11 +163,15 @@ internal abstract class WidgetForm : Form
 
     internal event Action<WidgetForm, RevealState>? RevealStateChanged;
     internal event Action<WidgetForm>? LayoutCommitted;
-    internal event Action? ExitRequested;
+    // The header's red cross turns off this pulse only; NeonMon keeps running in the tray.
+    internal event Action? TurnOffRequested;
     internal event Action<string>? NoticeRequested;
     internal event Action<SoundCue>? SoundRequested;
 
     internal StripSettings Settings { get; }
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal string PulseName { get; set; } = "this pulse";
     internal RevealState State => _state;
     internal Screen DockScreen => _dockScreen;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -709,9 +713,9 @@ internal abstract class WidgetForm : Form
                 return;
             }
 
-            if (_exitHitArea.Contains(point))
+            if (_turnOffHitArea.Contains(point))
             {
-                ExitRequested?.Invoke();
+                TurnOffRequested?.Invoke();
                 return;
             }
 
@@ -783,7 +787,7 @@ internal abstract class WidgetForm : Form
         return _dockHitArea.Contains(point) ? "dock"
             : _pinHitArea.Contains(point) ? "pin"
             : _hideHitArea.Contains(point) ? "hide"
-            : _exitHitArea.Contains(point) ? "exit"
+            : _turnOffHitArea.Contains(point) ? "exit"
             : null;
     }
 
@@ -980,9 +984,9 @@ internal abstract class WidgetForm : Form
             {
                 text = "Minimize to the pulse strip";
             }
-            else if (text is null && _exitHitArea.Contains(point.Value))
+            else if (text is null && _turnOffHitArea.Contains(point.Value))
             {
-                text = "Exit NeonMon";
+                text = $"Turn off {PulseName} (tray › Pulses turns it back on)";
             }
         }
 
@@ -1490,8 +1494,8 @@ internal abstract class WidgetForm : Form
         DrawCenteredText(graphics, Settings.KeepOpen ? "◆" : "◇", DetailFont, Settings.KeepOpen ? Cyan : Muted, _pinHitArea);
         _hideHitArea = new Rectangle(x + (int)(27 * scale), (int)(top * scale), (int)(22 * scale), (int)(18 * scale));
         DrawCenteredText(graphics, "—", DetailFont, Muted, _hideHitArea);
-        _exitHitArea = new Rectangle(x + (int)(52 * scale), (int)(top * scale), (int)(22 * scale), (int)(18 * scale));
-        DrawCenteredText(graphics, "×", IconFont, Warning, _exitHitArea);
+        _turnOffHitArea = new Rectangle(x + (int)(52 * scale), (int)(top * scale), (int)(22 * scale), (int)(18 * scale));
+        DrawCenteredText(graphics, "×", IconFont, Critical, _turnOffHitArea);
     }
 
     protected virtual int HeaderHeight => 28;

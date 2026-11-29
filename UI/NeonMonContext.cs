@@ -99,7 +99,8 @@ internal sealed class NeonMonContext : ApplicationContext
             form.CanReveal = CanReveal;
             form.RevealStateChanged += OnRevealStateChanged;
             form.LayoutCommitted += ResolveSpacing;
-            form.ExitRequested += Exit;
+            form.PulseName = Pulses.First(pulse => ReferenceEquals(pulse.Form, form)).Name;
+            form.TurnOffRequested += () => SetPulseEnabled(form, false);
             form.NoticeRequested += ShowNotice;
             form.SoundRequested += PlaySound;
         }

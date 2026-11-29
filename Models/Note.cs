@@ -40,13 +40,24 @@ internal sealed class Note
     public DateTime Edited { get; set; } = DateTime.UtcNow;
     public DateTime? ArchivedAt { get; set; }
 
-    public string FirstLine
+    // The text of the note's first heading, without its marks; null when it has none.
+    [JsonIgnore]
+    public string? Title => NoteMarkdown.Parse(Text).FirstOrDefault(line => line.Level > 0 && line.Text.Trim().Length > 0).Text?.Trim();
+
+    // What names the note in one line: its title, or else its first line.
+    [JsonIgnore]
+    public string Headline
     {
         get
         {
+            if (Title is { } title)
+            {
+                return title;
+            }
+
             var text = Text.TrimStart();
             var end = text.IndexOfAny(['\r', '\n']);
-            return end < 0 ? text : text[..end];
+            return NoteMarkdown.ParseLine(end < 0 ? text : text[..end]).Text;
         }
     }
 
@@ -75,7 +86,7 @@ internal sealed class NotesData
         Notes =
         [
             new() { Text = "Call dentist before Fri", Color = NoteColor.Amber, Pinned = true, Created = now.AddDays(-3), Edited = now.AddHours(-2) },
-            new() { Text = "dotnet build -c Release -o C:\\tmp\\nm\nthen run --self-test and check exit 0\nrender before and after\ncompare every view", Color = NoteColor.Cyan, Created = now.AddDays(-2), Edited = now.AddDays(-1) },
+            new() { Text = "# Release checklist\ndotnet build -c Release -o C:\\tmp\\nm\nthen run --self-test and check exit 0\n## Renders\nrender before and after\ncompare every view", Color = NoteColor.Cyan, Created = now.AddDays(-2), Edited = now.AddDays(-1) },
             new() { Text = "Milk, eggs, coffee beans", Created = now.AddDays(-1), Edited = now.AddDays(-1) },
             new() { Text = "Idea: weekly quota recap in Results, with the best week and the longest streak", Color = NoteColor.Violet, Created = now.AddDays(-5), Edited = now.AddDays(-3) },
             new() { Text = "Renew domain (expires 3 Dec)", Color = NoteColor.Red, Created = now.AddDays(-6), Edited = now.AddDays(-4) },

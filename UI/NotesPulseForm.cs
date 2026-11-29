@@ -89,6 +89,13 @@ internal sealed class NotesPulseForm : WidgetForm
     private Point _resizeCursor;
 
     private (string Text, Action? Undo, long Until)? _toast;
+
+    // Notes picked with Ctrl+click, Shift+click or Ctrl+A. While any are picked, the footer is the bulk bar and a plain
+    // click on a card picks it too.
+    private readonly HashSet<Note> _selected = [];
+    private Note? _selectAnchor;
+    private Note? _pickHover;
+    private readonly List<(Rectangle Bounds, string Name)> _bulkHits = [];
     private nint _previousForeground;
 
     private Font _cardFont = null!;
@@ -97,6 +104,8 @@ internal sealed class NotesPulseForm : WidgetForm
     private Font _symbolFont = null!;
     private Font _actionFont = null!;
     private Font _hintFont = null!;
+    private Font _cardTitleFont = null!;
+    private readonly Font?[] _editorHeadingFonts = new Font?[3];
 
     public NotesPulseForm(NotesSettings settings, Action saveSettings) : base(settings, saveSettings)
     {
@@ -158,6 +167,21 @@ internal sealed class NotesPulseForm : WidgetForm
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool PreviewResize { get; set; }
+
+    // Renders only: picks the first four notes, one-line and multi-line, colored and not, to show the bulk bar.
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool PreviewSelect
+    {
+        get => _selected.Count > 0;
+        set
+        {
+            _selected.Clear();
+            if (value)
+            {
+                _selected.UnionWith(VisibleNotes().Take(4));
+            }
+        }
+    }
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool PreviewArchive
@@ -255,6 +279,13 @@ internal sealed class NotesPulseForm : WidgetForm
         _actionFont?.Dispose();
         _actionFont = CreateFont("Segoe UI Symbol", 11f, FontStyle.Regular);
         _hintFont = CreateFont("Segoe UI", 8f, FontStyle.Regular);
+        _cardTitleFont?.Dispose();
+        _cardTitleFont = CreateFont("Segoe UI Semibold", 9f, FontStyle.Regular);
+        for (var level = 1; level <= _editorHeadingFonts.Length; level++)
+        {
+            _editorHeadingFonts[level - 1]?.Dispose();
+            _editorHeadingFonts[level - 1] = CreateFont("Segoe UI Semibold", 9.375f * NoteMarkdown.Scale(level), FontStyle.Regular);
+        }
     }
 
     // ---- sorting and filtering ----
@@ -283,7 +314,7 @@ internal sealed class NotesPulseForm : WidgetForm
         {
             NoteSort.LastEdited => manual.OrderByDescending(item => item.note.Edited),
             NoteSort.Created => manual.OrderByDescending(item => item.note.Created),
-            NoteSort.Alphabetical => manual.OrderBy(item => item.note.FirstLine, StringComparer.CurrentCultureIgnoreCase),
+            NoteSort.Alphabetical => manual.OrderBy(item => item.note.Headline, StringComparer.CurrentCultureIgnoreCase),
             NoteSort.Color => manual.OrderBy(item => item.note.Color == NoteColor.None ? int.MaxValue : (int)item.note.Color),
             _ => manual
         };
@@ -353,14 +384,17 @@ internal sealed class NotesPulseForm : WidgetForm
             _sortBounds = Rectangle.Empty;
         }
 
-        var footerTop = _archiveView ? Height : Height - Px(FooterHeight);
-        _newBounds = _archiveView ? Rectangle.Empty : new Rectangle(inset, footerTop + Px(8), Px(120), Px(24));
+        // Picked notes the list no longer shows, after a filter or a new color, are no longer picked.
+        var visible = VisibleNotes();
+        _selected.IntersectWith(visible);
+        var footerTop = _archiveView && _selected.Count == 0 ? Height : Height - Px(FooterHeight);
+        _newBounds = _archiveView || _selected.Count > 0 ? Rectangle.Empty : new Rectangle(inset, footerTop + Px(8), Px(120), Px(24));
         _listBounds = Rectangle.FromLTRB(inset, listTop, Width - inset, footerTop - Px(_archiveView ? Inset : 12));
         _gripBounds = GripBounds();
 
         _cards.Clear();
         var y = _listBounds.Top - _scroll;
-        foreach (var note in VisibleNotes())
+        foreach (var note in visible)
         {
             var height = Px(CardHeight + (Math.Min(PreviewLines, WrappedLines(note).Count) - 1) * SecondLineHeight);
             if (ReferenceEquals(note, _editing) || (PreviewEditText is not null && ReferenceEquals(note, PreviewEditNote)))
@@ -524,7 +558,8 @@ internal sealed class NotesPulseForm : WidgetForm
             var remaining = notes.Count - shown - 1;
             var moreWidth = remaining > 0 ? TextRenderer.MeasureText($"+{remaining}", _monoFont).Width + gap : 0;
             var prefix = (note.Color != NoteColor.None ? Px(9) : 0) + (note.Pinned ? Px(13) : 0);
-            var textWidth = TextRenderer.MeasureText(note.FirstLine, _cardFont).Width;
+            var titleFont = note.Title is null ? _cardFont : _cardTitleFont;
+            var textWidth = TextRenderer.MeasureText(note.Headline, titleFont).Width;
             var available = right - moreWidth - x;
             if (available < prefix + Px(40))
             {
@@ -550,7 +585,7 @@ internal sealed class NotesPulseForm : WidgetForm
             }
 
             var width = Math.Min(textWidth + Px(2), right - moreWidth - itemX);
-            DrawText(graphics, note.FirstLine, _cardFont, Foreground, new RectangleF(itemX, textTop, width, Px(18)));
+            DrawText(graphics, note.Headline, titleFont, Foreground, new RectangleF(itemX, textTop, width, Px(18)));
             x = itemX + width + gap;
             shown++;
             if (textWidth + Px(2) > width)
@@ -586,7 +621,7 @@ internal sealed class NotesPulseForm : WidgetForm
         DrawEmptyState(graphics);
         DrawScrollHint(graphics);
 
-        if (!_archiveView)
+        if (!_archiveView || _selected.Count > 0)
         {
             DrawFooter(graphics);
         }
@@ -665,7 +700,7 @@ internal sealed class NotesPulseForm : WidgetForm
             }
 
             // The other notes dim while one is being typed.
-            var hovered = _hoverActions?.Note == note && _dragNote is null && !editingSomething;
+            var hovered = (_hoverActions?.Note == note || ReferenceEquals(_pickHover, note)) && _dragNote is null && !editingSomething;
             DrawCardBox(graphics, card, note, hovered, editingSomething ? 0.45f : 1f);
             DrawCardLine(graphics, note, card, hovered ? _hoverActions : null, editingSomething ? 0.45f : 1f);
         }
@@ -684,12 +719,14 @@ internal sealed class NotesPulseForm : WidgetForm
 
     private void DrawCardBox(Graphics graphics, Rectangle card, Note note, bool hovered, float fade = 1f)
     {
+        var selected = _selected.Contains(note);
         using var path = RoundedRectangle(card, 6 * DpiScale);
-        using var fill = new SolidBrush(hovered ? Color.FromArgb(18, Cyan) : Color.FromArgb((int)(71 * fade), 30, 60, 70));
-        using var border = new Pen(hovered ? Color.FromArgb(102, Cyan) : Color.FromArgb((int)(31 * fade), 75, 226, 246));
+        using var fill = new SolidBrush(selected ? Color.FromArgb(28, Cyan) : hovered ? Color.FromArgb(18, Cyan) : Color.FromArgb((int)(71 * fade), 30, 60, 70));
+        using var border = new Pen(selected ? Color.FromArgb(190, Cyan) : hovered ? Color.FromArgb(102, Cyan) : Color.FromArgb((int)(31 * fade), 75, 226, 246));
         graphics.FillPath(fill, path);
         graphics.DrawPath(border, path);
-        if (note.Color != NoteColor.None)
+        // A picked card shows its check instead of its color stripe.
+        if (note.Color != NoteColor.None && !selected)
         {
             var stripe = new RectangleF(card.Left, card.Top + Px(6), Px(3), Math.Max(Px(3), card.Height - Px(12)));
             FillPill(graphics, Faded(TagColor(note.Color), fade), stripe);
@@ -710,6 +747,13 @@ internal sealed class NotesPulseForm : WidgetForm
         {
             DrawText(graphics, "⋮⋮", _symbolFont, Color.FromArgb(60, 92, 100), new RectangleF(x - Px(2), textTop, Px(12), Px(18)));
             x += Px(12);
+        }
+
+        // A picked card's check sits on its left edge, centered, so the text never moves.
+        if (_selected.Contains(note))
+        {
+            var check = new RectangleF(card.Left - Px(4), card.Top + (card.Height - Px(12)) / 2f, Px(12), Px(12));
+            DrawCheck(graphics, check);
         }
 
         if (note.Pinned && !_archiveView)
@@ -749,26 +793,32 @@ internal sealed class NotesPulseForm : WidgetForm
 
         if (lines is null)
         {
-            var text = note.FirstLine.Length > 0 ? note.FirstLine : "(empty)";
-            DrawText(graphics, text, _cardFont, Faded(note.FirstLine.Length > 0 ? Foreground : Muted, fade), new RectangleF(x, textTop, Math.Max(0, right - x), Px(18)));
+            var headline = note.Headline;
+            var text = headline.Length > 0 ? headline : "(empty)";
+            DrawText(graphics, text, note.Title is null ? _cardFont : _cardTitleFont, Faded(headline.Length > 0 ? Foreground : Muted, fade),
+                new RectangleF(x, textTop, Math.Max(0, right - x), Px(18)));
             return;
         }
 
+        // A note with a title keeps it on the top line; the lines under it scroll.
+        var sticky = lines[0].Sticky ? 1 : 0;
         var offset = PreviewOffset(note, lines.Count);
         var shown = Math.Min(PreviewLines, lines.Count);
         for (var i = 0; i < shown; i++)
         {
-            var line = offset + i;
+            var line = i < sticky ? i : offset + i;
             var lineRight = i == 0 ? right : card.Right - Px(10);
-            DrawText(graphics, lines[line], _cardFont, Faded(line == 0 ? Foreground : Muted, fade),
+            var bright = lines[line].Bold || (line == 0 && sticky == 0);
+            DrawText(graphics, lines[line].Text, lines[line].Bold ? _cardTitleFont : _cardFont, Faded(bright ? Foreground : Muted, fade),
                 new RectangleF(x, textTop + i * Px(SecondLineHeight), Math.Max(0, lineRight - x), Px(18)));
         }
 
         // More lines than fit: a thin bar on the card's right edge shows where the preview is; the wheel scrolls it.
         if (lines.Count > PreviewLines)
         {
-            var track = new RectangleF(card.Right - Px(5), card.Top + Px(6), Px(2), card.Height - Px(12));
-            var thumbHeight = Math.Max(Px(8), track.Height * PreviewLines / lines.Count);
+            var trackTop = card.Top + Px(6) + sticky * Px(SecondLineHeight);
+            var track = new RectangleF(card.Right - Px(5), trackTop, Px(2), card.Bottom - Px(6) - trackTop);
+            var thumbHeight = Math.Max(Px(8), track.Height * (PreviewLines - sticky) / (lines.Count - sticky));
             var thumbTop = track.Top + (track.Height - thumbHeight) * offset / (lines.Count - PreviewLines);
             FillPill(graphics, Faded(Color.FromArgb(170, Cyan), fade), new RectangleF(track.X, thumbTop, track.Width, thumbHeight));
         }
@@ -777,15 +827,18 @@ internal sealed class NotesPulseForm : WidgetForm
     // ---- previews ----
 
     private const int PreviewLines = 3;
-    private readonly Dictionary<(string Text, int Width), List<string>> _wrapCache = [];
+    private readonly record struct PreviewLine(string Text, bool Bold, bool Sticky = false);
+    private readonly Dictionary<(string Text, int Width), List<PreviewLine>> _wrapCache = [];
     private readonly Dictionary<Guid, int> _previewOffsets = [];
 
-    // The width a card's text wraps to: the card less its padding, the pin and, where shown, the age.
+    // The width a card's text wraps to: the card less its padding, the check, the pin and, where shown, the age.
     private int PreviewWidth(Note note) =>
-        _listBounds.Width - Px(23) - (note.Pinned && !_archiveView ? Px(14) : 0) - (LargeLayout || _archiveView ? Px(38) : 0);
+        _listBounds.Width - Px(23) - (note.Pinned && !_archiveView ? Px(14) : 0)
+        - (LargeLayout || _archiveView ? Px(38) : 0);
 
-    // The note's text as card lines: each paragraph wrapped at word boundaries, a word too long for a line split.
-    private List<string> WrappedLines(Note note)
+    // The note's text as card lines: its title first when it has one, then each paragraph wrapped at word boundaries,
+    // a word too long for a line split. Headings are bold; the title stays one line.
+    private List<PreviewLine> WrappedLines(Note note)
     {
         var width = Math.Max(Px(40), PreviewWidth(note));
         var text = note.Text.Trim();
@@ -799,36 +852,50 @@ internal sealed class NotesPulseForm : WidgetForm
             _wrapCache.Clear();
         }
 
-        var lines = new List<string>();
-        foreach (var paragraph in text.Split('\n'))
+        var lines = new List<PreviewLine>();
+        var paragraphs = NoteMarkdown.Parse(text);
+        var title = paragraphs.FindIndex(paragraph => paragraph.Level > 0 && paragraph.Text.Trim().Length > 0);
+        if (title >= 0)
         {
-            var rest = paragraph.Trim();
+            lines.Add(new(paragraphs[title].Text.Trim(), true, true));
+        }
+
+        for (var i = 0; i < paragraphs.Count; i++)
+        {
+            if (i == title)
+            {
+                continue;
+            }
+
+            var bold = paragraphs[i].Level > 0;
+            var font = bold ? _cardTitleFont : _cardFont;
+            var rest = paragraphs[i].Text.Trim();
             while (rest.Length > 0 && lines.Count < 400)
             {
-                var fit = FitLength(rest, width);
+                var fit = FitLength(rest, width, font);
                 var cut = fit;
                 if (fit < rest.Length && rest.LastIndexOf(' ', fit) is var space and > 0)
                 {
                     cut = space;
                 }
 
-                lines.Add(rest[..cut].TrimEnd());
+                lines.Add(new(rest[..cut].TrimEnd(), bold));
                 rest = rest[cut..].TrimStart();
             }
         }
 
         if (lines.Count == 0)
         {
-            lines.Add("(empty)");
+            lines.Add(new("(empty)", false));
         }
 
         _wrapCache[(text, width)] = lines;
         return lines;
     }
 
-    private int FitLength(string text, int width)
+    private int FitLength(string text, int width, Font font)
     {
-        int Measure(int length) => TextRenderer.MeasureText(text[..length], _cardFont, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+        int Measure(int length) => TextRenderer.MeasureText(text[..length], font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
         if (Measure(text.Length) <= width)
         {
             return text.Length;
@@ -876,13 +943,13 @@ internal sealed class NotesPulseForm : WidgetForm
     }
 
     // A small target with a faint fill, so the icon reads as a button and is easy to hit.
-    private void DrawAction(Graphics graphics, string glyph, Color color, Rectangle bounds)
+    private void DrawAction(Graphics graphics, string glyph, Color color, Rectangle bounds, Color? tint = null)
     {
         var hot = _pointer is { } point && bounds.Contains(point);
         using var path = RoundedRectangle(bounds, 5 * DpiScale);
-        using var fill = new SolidBrush(Color.FromArgb(hot ? 46 : 20, Cyan));
+        using var fill = new SolidBrush(Color.FromArgb(hot ? 46 : 20, tint ?? Cyan));
         graphics.FillPath(fill, path);
-        DrawCenteredText(graphics, glyph, _actionFont, hot ? Cyan : Color.FromArgb(210, color), bounds);
+        DrawCenteredText(graphics, glyph, _actionFont, hot ? tint ?? Cyan : Color.FromArgb(210, color), bounds);
     }
 
     private void DrawEditorCard(Graphics graphics, Note note, Rectangle card)
@@ -903,7 +970,13 @@ internal sealed class NotesPulseForm : WidgetForm
         {
             using var brush = new SolidBrush(Foreground);
             var textBounds = new RectangleF(card.Left + Px(16), card.Top + Px(12), card.Width - Px(30), card.Height - Px(EditorMeta) - Px(12));
-            graphics.DrawString(preview, _editorFont, brush, textBounds);
+            var y = textBounds.Top;
+            foreach (var (level, line) in NoteMarkdown.Parse(preview))
+            {
+                var font = level > 0 ? _editorHeadingFonts[level - 1]! : _editorFont;
+                graphics.DrawString(line, font, brush, new RectangleF(textBounds.Left, y, textBounds.Width, Math.Max(0, textBounds.Bottom - y)));
+                y += graphics.MeasureString(line.Length > 0 ? line : " ", font, (int)textBounds.Width).Height;
+            }
         }
 
         var metaTop = card.Bottom - Px(EditorMeta) + Px(2);
@@ -1012,6 +1085,12 @@ internal sealed class NotesPulseForm : WidgetForm
             return;
         }
 
+        if (_selected.Count > 0)
+        {
+            DrawBulkBar(graphics, top);
+            return;
+        }
+
         var label = "＋ New note";
         var labelWidth = TextRenderer.MeasureText(label, _cardFont).Width;
         DrawText(graphics, label, _cardFont, Cyan, new RectangleF(Px(Inset), textTop, labelWidth + Px(2), Px(18)));
@@ -1025,6 +1104,110 @@ internal sealed class NotesPulseForm : WidgetForm
             var width = TextRenderer.MeasureText(text, _monoFont).Width;
             DrawText(graphics, text, _monoFont, Muted, new RectangleF(Width - Px(Inset) - width, textTop + BaselineShift(graphics, _monoFont), width + Px(2), Px(18)));
         }
+    }
+
+    // The footer while notes are picked: their count (click to stop picking), a color for all of them, then pin, archive
+    // and delete; in the archive, restore and delete. The same bar in every size.
+    private void DrawBulkBar(Graphics graphics, int top)
+    {
+        _bulkHits.Clear();
+        var centerY = top + Px(FooterHeight) / 2f;
+        var count = _selected.Count.ToString();
+        var countWidth = TextRenderer.MeasureText(count, HeaderFont, Size.Empty, TextFormatFlags.NoPadding).Width;
+        var pill = new RectangleF(Px(Inset), centerY - Px(9), countWidth + Px(25), Px(18));
+        var ink = Color.FromArgb(5, 33, 28);
+        using (var path = RoundedRectangle(pill, pill.Height / 2))
+        using (var fill = new SolidBrush(_hotAction == "bulkclear" ? Ice : Cyan))
+        {
+            graphics.FillPath(fill, path);
+        }
+
+        DrawText(graphics, count, HeaderFont, ink, new RectangleF(pill.Left + Px(8), centerY - TextLineHeight(graphics, HeaderFont, 0) / 2f, countWidth + Px(4), Px(16)));
+        // The cross is drawn, not typed: a glyph this small comes out thin and blurred on the cyan.
+        var cross = new RectangleF(pill.Right - Px(13), centerY - Px(3), Px(6), Px(6));
+        using (var pen = new Pen(ink, 1.6f * DpiScale) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        {
+            graphics.DrawLine(pen, cross.Left, cross.Top, cross.Right, cross.Bottom);
+            graphics.DrawLine(pen, cross.Left, cross.Bottom, cross.Right, cross.Top);
+        }
+
+        _bulkHits.Add((Rectangle.Round(pill), "bulkclear"));
+
+        if (!_archiveView)
+        {
+            var left = pill.Right + Px(10);
+            // The filter row's dot size, packed closer so size S keeps room for the buttons.
+            var dot = Px(Dot);
+            var step = Px(Dot + 6);
+            for (var i = 0; i < ColorCount; i++)
+            {
+                var color = (NoteColor)i;
+                var bounds = new RectangleF(left + i * step, centerY - dot / 2f, dot, dot);
+                if (color == NoteColor.None)
+                {
+                    using var dashed = new Pen(Muted, Math.Max(1f, DpiScale)) { DashStyle = DashStyle.Dot };
+                    graphics.DrawEllipse(dashed, bounds.X + 0.5f, bounds.Y + 0.5f, bounds.Width - 1, bounds.Height - 1);
+                }
+                else
+                {
+                    using var fill = new SolidBrush(Color.FromArgb(230, TagColor(color)));
+                    graphics.FillEllipse(fill, bounds);
+                }
+
+                if (_hotAction == $"bulkdot{i}")
+                {
+                    using var ring = new Pen(Foreground, 1.5f * DpiScale);
+                    graphics.DrawEllipse(ring, RectangleF.Inflate(bounds, 2.5f * DpiScale, 2.5f * DpiScale));
+                }
+
+                _bulkHits.Add((Rectangle.Round(RectangleF.Inflate(bounds, 3 * DpiScale, 4 * DpiScale)), $"bulkdot{i}"));
+            }
+        }
+
+        var size = Px(26);
+        var right = Width - Px(Inset);
+        string[] actions = _archiveView ? ["bulkdelete", "bulkrestore"] : ["bulkdelete", "bulkarchive", "bulkpin"];
+        foreach (var name in actions)
+        {
+            var bounds = new Rectangle(right - size, (int)Math.Round(centerY - size / 2f), size, size);
+            switch (name)
+            {
+                case "bulkdelete":
+                    DrawAction(graphics, "🗑", Critical, bounds, Critical);
+                    break;
+                case "bulkarchive":
+                    DrawAction(graphics, "⤓", Warning, bounds, Warning);
+                    break;
+                case "bulkrestore":
+                    DrawAction(graphics, "↺", Warning, bounds, Warning);
+                    break;
+                default:
+                    DrawAction(graphics, "⚑", _selected.All(note => note.Pinned) ? Cyan : Foreground, bounds);
+                    break;
+            }
+
+            _bulkHits.Add((bounds, name));
+            right = bounds.Left - Px(8);
+        }
+    }
+
+
+    // A cyan dot with a drawn tick: the mark on a picked card.
+    private static void DrawCheck(Graphics graphics, RectangleF bounds)
+    {
+        using (var fill = new SolidBrush(Cyan))
+        {
+            graphics.FillEllipse(fill, bounds);
+        }
+
+        var scale = bounds.Width;
+        using var pen = new Pen(Color.FromArgb(5, 33, 28), Math.Max(1.2f, scale / 8f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        graphics.DrawLines(pen,
+        [
+            new PointF(bounds.Left + scale * 0.28f, bounds.Top + scale * 0.53f),
+            new PointF(bounds.Left + scale * 0.44f, bounds.Top + scale * 0.68f),
+            new PointF(bounds.Left + scale * 0.73f, bounds.Top + scale * 0.36f)
+        ]);
     }
 
     // Each hint is one key cap and a word. The longest set that fits the footer is used, so a narrow strip never cuts
@@ -1073,7 +1256,7 @@ internal sealed class NotesPulseForm : WidgetForm
             return;
         }
 
-        var bottom = _archiveView ? Height - Px(Inset) : Height - Px(FooterHeight) - Px(8);
+        var bottom = _archiveView && _selected.Count == 0 ? Height - Px(Inset) : Height - Px(FooterHeight) - Px(8);
         var bounds = new Rectangle(Px(Inset), bottom - Px(ToastHeight), Width - 2 * Px(Inset), Px(ToastHeight));
         using var path = RoundedRectangle(bounds, 6 * DpiScale);
         using var fill = new SolidBrush(Color.FromArgb(250, 26, 22, 18));
@@ -1161,7 +1344,8 @@ internal sealed class NotesPulseForm : WidgetForm
     {
         var previous = _hoverActions;
         _hoverActions = null;
-        if (State == RevealState.Open && _pointer is { } point && _dragNote is null && CardAt(point) is { } note && !ReferenceEquals(note, _editing))
+        if (State == RevealState.Open && _pointer is { } point && _dragNote is null && _selected.Count == 0 && CardAt(point) is { } note
+            && !ReferenceEquals(note, _editing))
         {
             var card = CardBounds(note);
             var size = Px(24);
@@ -1176,8 +1360,11 @@ internal sealed class NotesPulseForm : WidgetForm
             _hoverActions = (note, copy, pin, more, restore, grip);
         }
 
-        var hot = _hoverActions is not null && _pointer is { } at ? HitName(at) : null;
-        if (previous?.Note != _hoverActions?.Note || hot != _hotAction)
+        // While picking, the card under the pointer still lights up, without its buttons, so a click's target shows.
+        var previousPick = _pickHover;
+        _pickHover = _selected.Count > 0 && State == RevealState.Open && _pointer is { } over && _dragNote is null ? CardAt(over) : null;
+        var hot = (_hoverActions is not null || _selected.Count > 0) && _pointer is { } at ? HitName(at) : null;
+        if (previous?.Note != _hoverActions?.Note || hot != _hotAction || !ReferenceEquals(previousPick, _pickHover))
         {
             _hotAction = hot;
             Invalidate();
@@ -1220,6 +1407,13 @@ internal sealed class NotesPulseForm : WidgetForm
         "more" => "More",
         "restore" => "Restore to notes",
         "undo" => "Undo",
+        "bulkclear" => "Clear selection (Esc)",
+        "bulkpin" => _selected.All(note => note.Pinned) ? "Unpin" : "Pin to the top",
+        "bulkarchive" => "Archive",
+        "bulkrestore" => "Restore to notes",
+        "bulkdelete" => _archiveView ? "Delete permanently" : "Delete",
+        { } name when name.StartsWith("bulkdot", StringComparison.Ordinal) && (NoteColor)int.Parse(name[7..]) is var color =>
+            color == NoteColor.None ? "No color" : color.ToString(),
         { } name when name.StartsWith("color", StringComparison.Ordinal) => ColorTooltip(name),
         { } name when name.StartsWith("dot", StringComparison.Ordinal) && (NoteColor)int.Parse(name[3..]) is var color =>
             color == NoteColor.None || _editing?.Color == color ? "No color (Alt+0)" : $"{color} (Alt+{(int)color})",
@@ -1240,6 +1434,12 @@ internal sealed class NotesPulseForm : WidgetForm
         {
             var dot = _editorDots.FindIndex(hit => hit.Bounds.Contains(point));
             if (dot >= 0) return $"dot{(int)_editorDots[dot].Color}";
+        }
+
+        if (_selected.Count > 0)
+        {
+            var bulk = _bulkHits.FindIndex(hit => hit.Bounds.Contains(point));
+            if (bulk >= 0) return _bulkHits[bulk].Name;
         }
 
         if (_notesTab.Contains(point)) return "notes";
@@ -1334,6 +1534,24 @@ internal sealed class NotesPulseForm : WidgetForm
             case "restore":
                 Restore(_hoverActions!.Value.Note);
                 return true;
+            case "bulkclear":
+                ClearSelection();
+                return true;
+            case "bulkpin":
+                BulkPin();
+                return true;
+            case "bulkarchive":
+                BulkArchive(archive: true);
+                return true;
+            case "bulkrestore":
+                BulkArchive(archive: false);
+                return true;
+            case "bulkdelete":
+                BulkDelete();
+                return true;
+            case { } name when name.StartsWith("bulkdot", StringComparison.Ordinal):
+                BulkColor((NoteColor)int.Parse(name[7..]));
+                return true;
             case { } name when name.StartsWith("color", StringComparison.Ordinal):
                 var color = (NoteColor)int.Parse(name[5..]);
                 if (!_colorFilter.Remove(color))
@@ -1346,9 +1564,21 @@ internal sealed class NotesPulseForm : WidgetForm
                 return true;
         }
 
+        if (CardAt(point) is { } picked && (_selected.Count > 0 || (ModifierKeys & (Keys.Control | Keys.Shift)) != 0))
+        {
+            Pick(picked, (ModifierKeys & Keys.Shift) != 0);
+            return true;
+        }
+
         if (!_archiveView && CardAt(point) is { } note)
         {
             StartEdit(note);
+            return true;
+        }
+
+        if (_selected.Count > 0 && _listBounds.Contains(point))
+        {
+            ClearSelection();
             return true;
         }
 
@@ -1575,10 +1805,24 @@ internal sealed class NotesPulseForm : WidgetForm
             args.SuppressKeyPress = true;
             StartSearch();
         }
+        else if (args.KeyCode == Keys.A && args.Modifiers == Keys.Control)
+        {
+            args.SuppressKeyPress = true;
+            _selected.UnionWith(VisibleNotes());
+            _hoverActions = null;
+            Invalidate();
+        }
         else if (args.KeyCode == Keys.Escape)
         {
             args.SuppressKeyPress = true;
-            SetRevealState(RevealState.Hidden);
+            if (_selected.Count > 0)
+            {
+                ClearSelection();
+            }
+            else
+            {
+                SetRevealState(RevealState.Hidden);
+            }
         }
     }
 
@@ -1593,6 +1837,7 @@ internal sealed class NotesPulseForm : WidgetForm
         _hotkeyTimer.Stop();
         CloseEditor();
         CloseSearch();
+        ClearSelection();
         _dragNote = null;
         _resizing = false;
         if (state == RevealState.Hidden)
@@ -1639,6 +1884,7 @@ internal sealed class NotesPulseForm : WidgetForm
     {
         CloseEditor();
         CloseSearch();
+        ClearSelection();
         _editing = note;
         _editorHeight = 0;
         _saved = !isNew;
@@ -1667,6 +1913,7 @@ internal sealed class NotesPulseForm : WidgetForm
             _saveTimer.Start();
             Invalidate();
         };
+        editor.StyleMenu = StyleMenu;
         editor.ShortcutKey = keys =>
         {
             var digit = (keys & Keys.KeyCode) is >= Keys.D0 and <= Keys.D9 ? (keys & Keys.KeyCode) - Keys.D0
@@ -1770,6 +2017,7 @@ internal sealed class NotesPulseForm : WidgetForm
         }
 
         CloseEditor();
+        ClearSelection();
         LayoutBody();
         var box = new OverlayTextBox(_search, RectangleToScreen(Rectangle.Inflate(_searchBounds, -Px(1), -Px(1))), _cardFont,
             new OverlayTextOptions(SaveOnDeactivate: true, MaxLength: 100, Placeholder: _archiveView ? "Search archive" : "Search notes", PadX: 25));
@@ -1816,6 +2064,7 @@ internal sealed class NotesPulseForm : WidgetForm
 
         CloseEditor();
         CloseSearch();
+        ClearSelection();
         _archiveView = archive;
         _search = string.Empty;
         _scroll = 0;
@@ -1872,7 +2121,7 @@ internal sealed class NotesPulseForm : WidgetForm
         note.Archived = true;
         note.ArchivedAt = Clock();
         Save();
-        ShowToast($"Archived \"{Shorten(note.FirstLine)}\"", () => note.RestoreFrom(before));
+        ShowToast($"Archived \"{Shorten(note.Headline)}\"", () => note.RestoreFrom(before));
     }
 
     private void Restore(Note note)
@@ -1881,7 +2130,7 @@ internal sealed class NotesPulseForm : WidgetForm
         note.Archived = false;
         note.ArchivedAt = null;
         Save();
-        ShowToast($"Restored \"{Shorten(note.FirstLine)}\"", () => note.RestoreFrom(before));
+        ShowToast($"Restored \"{Shorten(note.Headline)}\"", () => note.RestoreFrom(before));
     }
 
     private void Delete(Note note)
@@ -1894,7 +2143,112 @@ internal sealed class NotesPulseForm : WidgetForm
 
         _data.Notes.RemoveAt(index);
         Save();
-        ShowToast($"Deleted \"{Shorten(note.FirstLine)}\"", () => _data.Notes.Insert(Math.Min(index, _data.Notes.Count), note));
+        ShowToast($"Deleted \"{Shorten(note.Headline)}\"", () => _data.Notes.Insert(Math.Min(index, _data.Notes.Count), note));
+    }
+
+    // ---- picking several notes ----
+
+    private void Pick(Note note, bool range)
+    {
+        var visible = VisibleNotes();
+        if (range && _selectAnchor is { } anchor && visible.IndexOf(anchor) is var from and >= 0)
+        {
+            var to = visible.IndexOf(note);
+            _selected.UnionWith(visible.Skip(Math.Min(from, to)).Take(Math.Abs(to - from) + 1));
+        }
+        else
+        {
+            if (!_selected.Remove(note))
+            {
+                _selected.Add(note);
+            }
+
+            _selectAnchor = note;
+        }
+
+        _hoverActions = null;
+        Invalidate();
+    }
+
+    private void ClearSelection()
+    {
+        if (_selected.Count == 0 && _selectAnchor is null)
+        {
+            return;
+        }
+
+        _selected.Clear();
+        _selectAnchor = null;
+        UpdateHover();
+        Invalidate();
+    }
+
+    private List<Note> SelectedInOrder() => [.. VisibleNotes().Where(_selected.Contains)];
+
+    private static string NoteCount(int count) => count == 1 ? "1 note" : $"{count} notes";
+
+    // Changes every picked note in one step, with one Undo that puts them all back.
+    private void ChangeSelected(Action<Note> change, string done, bool keepSelection)
+    {
+        var notes = SelectedInOrder();
+        var before = notes.Select(note => (Note: note, Copy: note.Copy())).ToList();
+        foreach (var note in notes)
+        {
+            change(note);
+        }
+
+        if (!keepSelection)
+        {
+            ClearSelection();
+        }
+
+        Save();
+        ShowToast($"{done} {NoteCount(notes.Count)}", () =>
+        {
+            foreach (var (note, copy) in before)
+            {
+                note.RestoreFrom(copy);
+            }
+        });
+    }
+
+    private void BulkColor(NoteColor color) =>
+        ChangeSelected(note => note.Color = color, color == NoteColor.None ? "Cleared the color of" : "Colored", keepSelection: true);
+
+    private void BulkPin()
+    {
+        var pin = !_selected.All(note => note.Pinned);
+        ChangeSelected(note => note.Pinned = pin, pin ? "Pinned" : "Unpinned", keepSelection: true);
+    }
+
+    private void BulkArchive(bool archive)
+    {
+        var now = Clock();
+        ChangeSelected(note =>
+        {
+            note.Archived = archive;
+            note.ArchivedAt = archive ? now : null;
+        }, archive ? "Archived" : "Restored", keepSelection: false);
+    }
+
+    private void BulkDelete()
+    {
+        var removed = SelectedInOrder().Select(note => (Index: _data.Notes.IndexOf(note), Note: note)).Where(item => item.Index >= 0)
+            .OrderBy(item => item.Index).ToList();
+        foreach (var (_, note) in removed)
+        {
+            _data.Notes.Remove(note);
+        }
+
+        ClearSelection();
+        Save();
+        ShowToast($"Deleted {NoteCount(removed.Count)}", () =>
+        {
+            foreach (var (index, note) in removed)
+            {
+                _data.Notes.Insert(Math.Min(index, _data.Notes.Count), note);
+            }
+        });
     }
 
     private static string Shorten(string text) => text.Length <= 28 ? text : text[..27] + "…";
@@ -2093,6 +2447,11 @@ internal sealed class NotesPulseForm : WidgetForm
             _symbolFont?.Dispose();
             _actionFont?.Dispose();
             _hintFont?.Dispose();
+            _cardTitleFont?.Dispose();
+            foreach (var font in _editorHeadingFonts)
+            {
+                font?.Dispose();
+            }
         }
 
         base.Dispose(disposing);

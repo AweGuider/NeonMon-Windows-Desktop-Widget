@@ -251,6 +251,11 @@ internal static class Program
                     return 16;
                 }
 
+                if (!SelfTestNoteMarkdown())
+                {
+                    return 17;
+                }
+
                 if (!(CliVersions.IsNewer("2.1.323", "2.1.310") && CliVersions.IsNewer("0.169.0", "0.130.0-alpha.5")
                       && CliVersions.IsNewer("1.0.0", "1.0.0-beta") && !CliVersions.IsNewer("1.0.0", "1.0.0")
                       && !CliVersions.IsNewer("0.167.2", "0.169.0") && !CliVersions.IsNewer("unknown", "1.0.0")
@@ -333,9 +338,10 @@ internal static class Program
 
         form.PreviewArchive = string.Equals(view, "archive", StringComparison.OrdinalIgnoreCase);
         form.PreviewResize = string.Equals(view, "resize", StringComparison.OrdinalIgnoreCase);
+        form.PreviewSelect = string.Equals(view, "select", StringComparison.OrdinalIgnoreCase);
         if (string.Equals(view, "edit", StringComparison.OrdinalIgnoreCase))
         {
-            form.PreviewEditText = "dotnet build -c Release -o C:\\tmp\\nm\nthen run --self-test and check exit 0";
+            form.PreviewEditText = "# Release checklist\ndotnet build -c Release -o C:\\tmp\\nm\n## Tests\nrun --self-test, check exit 0";
         }
     }
 
@@ -377,7 +383,7 @@ internal static class Program
             var roundTrip = read.Notes.Zip(data.Notes).All(pair => pair.First.Id == pair.Second.Id && pair.First.Text == pair.Second.Text
                 && pair.First.Color == pair.Second.Color && pair.First.Pinned == pair.Second.Pinned && pair.First.Archived == pair.Second.Archived
                 && pair.First.Edited == pair.Second.Edited)
-                && read.Notes[1].FirstLine == @"dotnet build -c Release -o C:\tmp\nm";
+                && read.Notes[1].Headline == "Release checklist";
 
             // Notes saved before the wider palette called the red "Pink"; they must stay red.
             File.WriteAllText(path, """{ "Notes": [ { "Text": "old", "Color": "Pink" }, { "Text": "new", "Color": "Rose" } ] }""");
@@ -394,6 +400,47 @@ internal static class Program
             }
         }
     }
+
+    // Markdown lines read and write back unchanged, and the note editor turns "## " into a heading as it is typed and
+    // Backspace at its start back into plain text.
+    private static bool SelfTestNoteMarkdown()
+    {
+        string[] lines = ["# Title", "## Sub", "### Small", "#### four", "#tag", @"\## literal", @"\#x", "# ", "plain", "", "  # spaced"];
+        var model = lines.All(line => NoteMarkdown.ParseLine(line) is var (level, text) && NoteMarkdown.Line(level, text) == line)
+            && new Note { Text = "intro\n# Release\nbody" }.Headline == "Release"
+            && new Note { Text = @"\# not a title" }.Headline == "# not a title";
+
+        const int keyDown = 0x0100;
+        const int character = 0x0102;
+        using var font = new Font("Segoe UI", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+        var markdown = string.Join("\r\n", lines);
+        using var box = new MarkdownTextBox(markdown) { Font = font, ForeColor = Color.White, BackColor = Color.Black };
+        box.CreateControl();
+        var loaded = box.Markdown == markdown;
+        box.Select(box.TextLength, 0);
+        box.NewLine();
+        foreach (var letter in "## Tests")
+        {
+            SendMessage(box.Handle, character, letter, 0);
+        }
+
+        var typed = box.Markdown == markdown + "\r\n## Tests";
+        box.Select(box.TextLength - "Tests".Length, 0);
+        SendMessage(box.Handle, keyDown, (nint)Keys.Back, 0);
+        var plain = box.Markdown == markdown + "\r\nTests";
+        box.Select(box.TextLength, 0);
+        box.NewLine();
+        foreach (var letter in "#x")
+        {
+            SendMessage(box.Handle, character, letter, 0);
+        }
+
+        var tag = box.Markdown == markdown + "\r\nTests\r\n#x";
+        return model && loaded && typed && plain && tag;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint SendMessage(nint window, int message, nint wParam, nint lParam);
 
     // Connects in a temporary folder: other settings and their text survive, the old file is backed up, and the
     // status line is replaced; a file with comments is refused untouched.

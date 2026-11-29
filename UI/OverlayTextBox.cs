@@ -30,14 +30,14 @@ internal sealed record OverlayTextOptions(
 
 // The pulses are layered windows and cannot host a text box, so typing happens in this small borderless window laid
 // over the pulse. It takes focus only while open and gives it back to the window that had it when it closes.
-// Enter finishes; Shift+Enter adds a line in a multi-line box.
+// Enter finishes; Shift+Enter adds a line in a multi-line box. A multi-line box edits Markdown with live headings.
 internal sealed class OverlayTextBox : Form
 {
     private static readonly Color Field = Color.FromArgb(6, 17, 26);
     private static readonly Color Ink = Color.FromArgb(224, 246, 249);
     private static readonly Color Cyan = Color.FromArgb(49, 247, 210);
 
-    private readonly TextBox _box;
+    private readonly TextBoxBase _box;
     private readonly OverlayTextOptions _options;
     private readonly Rectangle _anchor;
     private readonly string _original;
@@ -57,19 +57,31 @@ internal sealed class OverlayTextBox : Form
         TopMost = true;
         BackColor = Field;
         MinimumSize = Size.Empty;
-        _box = new TextBox
+        _box = options.Multiline
+            ? new MarkdownTextBox(text)
+            {
+                BackColor = Field,
+                ForeColor = Ink,
+                Font = font,
+                MaxLength = options.MaxLength
+            }
+            : new TextBox
+            {
+                Text = text,
+                BorderStyle = BorderStyle.None,
+                BackColor = Field,
+                ForeColor = Ink,
+                Font = font,
+                TextAlign = options.Alignment,
+                MaxLength = options.MaxLength,
+                AcceptsReturn = false
+            };
+        if (_box is MarkdownTextBox markdown)
         {
-            Text = text,
-            BorderStyle = BorderStyle.None,
-            BackColor = Field,
-            ForeColor = Ink,
-            Font = font,
-            TextAlign = options.Alignment,
-            MaxLength = options.MaxLength,
-            Multiline = options.Multiline,
-            WordWrap = options.Multiline,
-            AcceptsReturn = false
-        };
+            markdown.ContentsResized += (_, _) => FitHeight();
+            markdown.VScroll += (_, _) => Invalidate();
+        }
+
         _box.KeyDown += HandleKey;
         // The Windows scrollbar is never shown; text past MaxHeight scrolls with the wheel and a thin bar shows where.
         _box.KeyUp += (_, _) => Invalidate();
@@ -92,7 +104,7 @@ internal sealed class OverlayTextBox : Form
         };
         _box.TextChanged += (_, _) =>
         {
-            Changed?.Invoke(_box.Text);
+            Changed?.Invoke(Value);
             if (_options.Multiline)
             {
                 FitHeight();
@@ -127,7 +139,20 @@ internal sealed class OverlayTextBox : Form
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Func<Keys, bool>? ShortcutKey { get; set; }
 
-    internal string Value => _box.Text;
+    // Styles a multi-line box's right-click menu like the pulse menus.
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Action<ContextMenuStrip>? StyleMenu
+    {
+        set
+        {
+            if (_box is MarkdownTextBox markdown)
+            {
+                markdown.StyleMenu = value;
+            }
+        }
+    }
+
+    internal string Value =>_box is MarkdownTextBox markdown ? markdown.Markdown : _box.Text;
 
     // Remembers the window that had focus before this one, so closing gives focus back to it.
     internal void ShowOver()
@@ -146,7 +171,7 @@ internal sealed class OverlayTextBox : Form
     protected override void OnLoad(EventArgs args)
     {
         base.OnLoad(args);
-        if (_options.Placeholder is { } placeholder && IsHandleCreated)
+        if (_options.Placeholder is { } placeholder && IsHandleCreated && _box is TextBox)
         {
             const int setCueBanner = 0x1501;
             SendMessage(_box.Handle, setCueBanner, 1, placeholder);
@@ -159,6 +184,7 @@ internal sealed class OverlayTextBox : Form
         if (_options.Multiline)
         {
             // A long note opens at MaxHeight and scrolls, the same as when it grows past it while typing.
+            (_box as MarkdownTextBox)?.RequestResize();
             FitHeight();
         }
     }
@@ -185,13 +211,7 @@ internal sealed class OverlayTextBox : Form
         }
     }
 
-    private int MeasuredHeight()
-    {
-        var width = Math.Max(1, _anchor.Width - 2 * PadX);
-        var text = _box.Text.Length == 0 ? " " : _box.Text + (_box.Text.EndsWith('\n') ? " " : "");
-        var size = TextRenderer.MeasureText(text, _box.Font, new Size(width, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
-        return size.Height + 2 * PadY;
-    }
+    private int MeasuredHeight() => (_box as MarkdownTextBox)?.ContentHeight + 2 * PadY ?? 0;
 
     // Grows downward with the text up to MaxHeight, then scrolls.
     private void FitHeight()
@@ -220,9 +240,7 @@ internal sealed class OverlayTextBox : Form
         if (args.KeyCode == Keys.Enter && _options.Multiline && args.Shift)
         {
             args.SuppressKeyPress = true;
-            var start = _box.SelectionStart;
-            _box.SelectedText = Environment.NewLine;
-            _box.SelectionStart = start + Environment.NewLine.Length;
+            (_box as MarkdownTextBox)?.NewLine();
             return;
         }
 
@@ -247,7 +265,7 @@ internal sealed class OverlayTextBox : Form
 
         _done = true;
         var keep = end is OverlayTextEnd.Commit or OverlayTextEnd.Escape || (end == OverlayTextEnd.Deactivated && _options.SaveOnDeactivate);
-        Finished?.Invoke(keep ? _box.Text : _original, end);
+        Finished?.Invoke(keep ? Value : _original, end);
         var previous = _previousForeground;
         BeginInvoke(() =>
         {
@@ -272,24 +290,21 @@ internal sealed class OverlayTextBox : Form
 
     private void DrawScrollIndicator(Graphics graphics)
     {
-        if (!_overflow || !_box.IsHandleCreated)
+        if (!_overflow || _box is not MarkdownTextBox { IsHandleCreated: true } markdown)
         {
             return;
         }
 
-        const int firstVisibleLine = 0x00CE;
-        const int lineCount = 0x00BA;
-        var first = (int)SendMessage(_box.Handle, firstVisibleLine, 0, 0);
-        var count = Math.Max(1, (int)SendMessage(_box.Handle, lineCount, 0, 0));
-        var visible = Math.Max(1, _box.ClientSize.Height / Math.Max(1, _box.Font.Height));
-        if (count <= visible)
+        var content = markdown.ContentHeight;
+        var visible = Math.Max(1, markdown.ClientSize.Height);
+        if (content <= visible)
         {
             return;
         }
 
         var track = new RectangleF(Width - PadX / 2f - 1.5f * DpiScale, PadY, 3 * DpiScale, Height - 2 * PadY);
-        var thumbHeight = Math.Max(16 * DpiScale, track.Height * visible / count);
-        var thumbTop = track.Top + (track.Height - thumbHeight) * Math.Clamp(first / (float)(count - visible), 0, 1);
+        var thumbHeight = Math.Max(16 * DpiScale, track.Height * visible / content);
+        var thumbTop = track.Top + (track.Height - thumbHeight) * Math.Clamp(markdown.ScrollTop / (float)(content - visible), 0, 1);
         using var path = Rounded(new RectangleF(track.X, thumbTop, track.Width, thumbHeight), track.Width / 2);
         using var brush = new SolidBrush(Color.FromArgb(180, Cyan));
         graphics.FillPath(brush, path);

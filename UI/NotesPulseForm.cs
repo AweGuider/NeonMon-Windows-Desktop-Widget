@@ -2007,12 +2007,13 @@ internal sealed class NotesPulseForm : WidgetForm
         Invalidate();
     }
 
-    private void FinishEdit(Note note, string text, OverlayTextEnd end)
+    private void FinishEdit(Note note, string text, OverlayTextEnd end, bool closedHere = false)
     {
-        if (end == OverlayTextEnd.Deactivated)
-        {
-            _editorDeactivatedAt = Environment.TickCount64;
-        }
+        // Only a press on this strip that took focus from the text box arms the guard: its click comes next and must only
+        // close the note. Closing it from here, or a click elsewhere, leaves the next click free to open a note.
+        var pressedHere = end == OverlayTextEnd.Deactivated && !closedHere && MouseButtons != MouseButtons.None
+            && Bounds.Contains(Cursor.Position);
+        _editorDeactivatedAt = pressedHere ? Environment.TickCount64 : 0;
 
         _saveTimer.Stop();
         _pendingText = null;
@@ -2050,7 +2051,7 @@ internal sealed class NotesPulseForm : WidgetForm
 
         var text = editor.Value;
         _editor = null;
-        FinishEdit(note, text, OverlayTextEnd.Deactivated);
+        FinishEdit(note, text, OverlayTextEnd.Deactivated, closedHere: true);
         editor.Close();
     }
 

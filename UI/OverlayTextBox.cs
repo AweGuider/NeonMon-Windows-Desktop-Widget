@@ -45,6 +45,7 @@ internal sealed class OverlayTextBox : Form
     private nint _previousForeground;
     private bool _done;
     private bool _overflow;
+    private int _paintedScrollTop = -1;
 
     public OverlayTextBox(string text, Rectangle screenBounds, Font font, OverlayTextOptions options)
     {
@@ -58,6 +59,7 @@ internal sealed class OverlayTextBox : Form
         TopMost = true;
         BackColor = Field;
         MinimumSize = Size.Empty;
+        DoubleBuffered = true;
         _box = options.Multiline
             ? new MarkdownTextBox(text)
             {
@@ -80,28 +82,28 @@ internal sealed class OverlayTextBox : Form
         if (_box is MarkdownTextBox markdown)
         {
             markdown.ContentsResized += (_, _) => FitHeight();
-            markdown.VScroll += (_, _) => Invalidate();
+            markdown.VScroll += (_, _) => InvalidateScrollBar();
         }
 
         _box.KeyDown += HandleKey;
         // The Windows scrollbar is never shown; text past MaxHeight scrolls with the wheel and a thin bar shows where.
-        _box.KeyUp += (_, _) => Invalidate();
-        _box.MouseUp += (_, _) => Invalidate();
+        _box.KeyUp += (_, _) => InvalidateScrollBar();
+        _box.MouseUp += (_, _) => InvalidateScrollBar();
         _box.MouseWheel += (_, args) =>
         {
-            if (!_options.Multiline)
+            if (_box is not MarkdownTextBox markdown)
             {
                 return;
             }
 
-            const int lineScroll = 0x00B6;
-            SendMessage(_box.Handle, lineScroll, 0, -args.Delta / 120 * 3);
+            // Three lines a notch, stopping at the text's real top and end rather than wherever the box would.
+            markdown.ScrollBy((int)Math.Round(-args.Delta / 120f * 3 * _box.Font.Height));
             if (args is HandledMouseEventArgs handled)
             {
                 handled.Handled = true;
             }
 
-            Invalidate();
+            InvalidateScrollBar();
         };
         _box.TextChanged += (_, _) =>
         {
@@ -123,9 +125,57 @@ internal sealed class OverlayTextBox : Form
             else
             {
                 _box.Select(_box.TextLength, 0);
-                _box.ScrollToCaret();
+                if (_box is MarkdownTextBox markdown)
+                {
+                    PlaceView(markdown);
+                }
+                else
+                {
+                    _box.ScrollToCaret();
+                }
             }
         };
+    }
+
+    // The window keeps its own child area out of its paint, so repainting the scroll bar never flashes the text.
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            const int clipChildren = 0x02000000;
+            var parameters = base.CreateParams;
+            parameters.Style |= clipChildren;
+            return parameters;
+        }
+    }
+
+    // After opening: measure the whole text, then show it from the top when it fits, or its end when it does not. Done
+    // here, once the window shows, because placing the caret at the end makes the box scroll on its own.
+    private void PlaceView(MarkdownTextBox markdown)
+    {
+        markdown.RequestResize();
+        FitHeight();
+        if (_overflow)
+        {
+            markdown.ScrollToEnd();
+        }
+        else
+        {
+            markdown.ScrollToTop();
+        }
+
+        InvalidateScrollBar(force: true);
+    }
+
+    // Repaints only the thin scroll bar, and only when the text has moved.
+    private void InvalidateScrollBar(bool force = false)
+    {
+        if (_box is not MarkdownTextBox { IsHandleCreated: true } markdown || (!force && markdown.ScrollTop == _paintedScrollTop))
+        {
+            return;
+        }
+
+        Invalidate(new Rectangle(Width - PadX, 0, PadX, Height));
     }
 
     // Every edit, for callers that autosave; debounce it on the caller's side.
@@ -221,7 +271,7 @@ internal sealed class OverlayTextBox : Form
         var wanted = Math.Max(_anchor.Height, MeasuredHeight());
         var height = Math.Min(wanted, limit);
         _overflow = wanted > limit;
-        Invalidate();
+        InvalidateScrollBar(force: true);
         if (height != Height)
         {
             Height = height;
@@ -307,6 +357,7 @@ internal sealed class OverlayTextBox : Form
             return;
         }
 
+        _paintedScrollTop = markdown.ScrollTop;
         var content = markdown.ContentHeight;
         var visible = Math.Max(1, markdown.ClientSize.Height);
         if (content <= visible)
@@ -342,7 +393,4 @@ internal sealed class OverlayTextBox : Form
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern nint SendMessage(nint window, int message, nint wParam, string lParam);
-
-    [DllImport("user32.dll")]
-    private static extern nint SendMessage(nint window, int message, nint wParam, nint lParam);
 }

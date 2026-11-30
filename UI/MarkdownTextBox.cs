@@ -157,20 +157,33 @@ internal sealed class MarkdownTextBox : RichTextBox
         base.OnContentsResized(args);
     }
 
-    internal void ScrollToTop()
+    private int MaxScrollTop => Math.Max(0, ContentHeight - ClientSize.Height);
+
+    internal void ScrollToTop() => ScrollTo(0);
+
+    internal void ScrollToEnd() => ScrollTo(MaxScrollTop);
+
+    // Scrolls by pixels, kept between the text's top and its end.
+    internal void ScrollBy(int pixels) => ScrollTo(ScrollTop + pixels);
+
+    private void ScrollTo(int top)
     {
-        if (IsHandleCreated && ScrollTop != 0)
+        top = Math.Clamp(top, 0, MaxScrollTop);
+        if (IsHandleCreated && top != ScrollTop)
         {
             const int emSetScrollPos = 0x04DE;
-            var origin = new NativePoint();
-            SendMessage(Handle, emSetScrollPos, 0, ref origin);
+            var point = new NativePoint { Y = top };
+            SendMessage(Handle, emSetScrollPos, 0, ref point);
         }
     }
 
+    // Asks for the text's full height. The box lays out long text a little at a time, so it is first made to lay out
+    // through the last character; otherwise the height can come out a few lines short.
     internal void RequestResize()
     {
         if (IsHandleCreated)
         {
+            _ = GetPositionFromCharIndex(TextLength);
             const int emRequestResize = 0x0441;
             SendMessage(Handle, emRequestResize, 0, 0);
         }
@@ -466,10 +479,42 @@ internal sealed class MarkdownTextBox : RichTextBox
         {
             Suppress(args);
         }
+        else if (args.Modifiers == Keys.None && AtEdge(key))
+        {
+            // The box beeps when the caret cannot move; at the text's ends these keys just stay put.
+            Suppress(args);
+        }
         else if (control && !AllowedWithControl(key))
         {
             // The rich-text box has its own shortcuts for alignment, line spacing, font size and the like.
             Suppress(args);
+        }
+    }
+
+    // True when the key would move the caret past the start or end of the text. Up and Down on the first or last line go
+    // to the very start or end first, as most editors do.
+    private bool AtEdge(Keys key)
+    {
+        if (SelectionLength > 0)
+        {
+            return false;
+        }
+
+        var caret = SelectionStart;
+        switch (key)
+        {
+            case Keys.Right:
+                return caret >= TextLength;
+            case Keys.Left:
+                return caret == 0;
+            case Keys.Down or Keys.PageDown when GetLineFromCharIndex(caret) == GetLineFromCharIndex(TextLength):
+                Select(TextLength, 0);
+                return true;
+            case Keys.Up or Keys.PageUp when GetLineFromCharIndex(caret) == 0:
+                Select(0, 0);
+                return true;
+            default:
+                return false;
         }
     }
 

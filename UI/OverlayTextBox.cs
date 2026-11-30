@@ -227,6 +227,13 @@ internal sealed class OverlayTextBox : Form
             Height = height;
             HeightChanged?.Invoke(height);
         }
+
+        // The box can scroll while it is still short, such as when it opens with the caret at the end; once all the text
+        // fits, it shows from the top, so nothing is hidden above an empty space.
+        if (!_overflow)
+        {
+            (_box as MarkdownTextBox)?.ScrollToTop();
+        }
     }
 
     private void HandleKey(object? sender, KeyEventArgs args)

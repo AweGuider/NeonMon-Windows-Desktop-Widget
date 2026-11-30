@@ -963,7 +963,7 @@ internal sealed class NotesPulseForm : WidgetForm
     private int PreviewOffset(Note note, int lineCount) =>
         Math.Clamp(_previewOffsets.GetValueOrDefault(note.Id), 0, Math.Max(0, lineCount - PreviewLines));
 
-    // Scrolls the preview of a long note under the pointer; false when it is already at that end, so the list scrolls.
+    // Scrolls the preview of a long note under the pointer (Ctrl+wheel); false when there is nothing to scroll.
     private bool ScrollPreview(Point point, int lines)
     {
         if (_editing is not null || CardAt(point) is not { } note || CardBounds(note).Height < Px(CardHeight + SecondLineHeight))
@@ -1035,8 +1035,8 @@ internal sealed class NotesPulseForm : WidgetForm
     private void DrawEditorDots(Graphics graphics, Note note, int left, int centerY)
     {
         _editorDots.Clear();
-        var dot = Px(9);
-        var step = Px(15);
+        var dot = Px(Dot);
+        var step = Px(Dot + DotGap);
         for (var i = 0; i < ColorCount; i++)
         {
             var color = (NoteColor)i;
@@ -1101,10 +1101,11 @@ internal sealed class NotesPulseForm : WidgetForm
         graphics.DrawString(text, _hintFont, brush, new RectangleF(_listBounds.Left, _listBounds.Top + Px(18), _listBounds.Width, Px(60)), format);
     }
 
-    // A faint fade at the list's bottom edge says more notes are below.
+    // A faint fade at the list's bottom edge says more notes are below. Not while a note is open: a long one reaches the
+    // list's bottom, and the fade would cover its color dots.
     private void DrawScrollHint(Graphics graphics)
     {
-        if (ContentHeight - _scroll <= _listBounds.Height + 1)
+        if (_editing is not null || PreviewEditText is not null || ContentHeight - _scroll <= _listBounds.Height + 1)
         {
             return;
         }
@@ -1421,9 +1422,10 @@ internal sealed class NotesPulseForm : WidgetForm
             return;
         }
 
-        // Over a long note, the wheel first scrolls its preview; at the note's end it scrolls the list again.
-        if (ScrollPreview(args.Location, -Math.Sign(args.Delta)))
+        // Ctrl+wheel over a long note scrolls its preview and stops at its ends; the plain wheel always scrolls the list.
+        if ((ModifierKeys & Keys.Control) != 0)
         {
+            ScrollPreview(args.Location, -Math.Sign(args.Delta));
             return;
         }
 

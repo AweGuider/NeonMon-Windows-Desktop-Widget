@@ -157,6 +157,16 @@ internal sealed class MarkdownTextBox : RichTextBox
         base.OnContentsResized(args);
     }
 
+    internal void ScrollToTop()
+    {
+        if (IsHandleCreated && ScrollTop != 0)
+        {
+            const int emSetScrollPos = 0x04DE;
+            var origin = new NativePoint();
+            SendMessage(Handle, emSetScrollPos, 0, ref origin);
+        }
+    }
+
     internal void RequestResize()
     {
         if (IsHandleCreated)

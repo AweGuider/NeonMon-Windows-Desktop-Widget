@@ -786,8 +786,9 @@ internal sealed class NotesPulseForm : WidgetForm
         var x = card.Left + Px(13);
         if (actions is { } grip && !_archiveView && grip.Grip != Rectangle.Empty)
         {
-            DrawText(graphics, "⋮⋮", _symbolFont, Color.FromArgb(60, 92, 100), new RectangleF(x - Px(2), textTop, Px(12), Px(18)));
-            x += Px(12);
+            // In the card's left padding, centered on the whole card, so the text never moves when it shows.
+            var handleTop = card.Top + (card.Height - TextLineHeight(graphics, _symbolFont, 0)) / 2f;
+            DrawText(graphics, "⋮⋮", _symbolFont, Color.FromArgb(60, 92, 100), new RectangleF(card.Left + Px(3), handleTop, Px(11), Px(18)));
         }
 
         // A picked card's check sits on its left edge, centered, so the text never moves.
@@ -1941,10 +1942,11 @@ internal sealed class NotesPulseForm : WidgetForm
         }
 
         var textHeight = card.Height - Px(EditorMeta);
-        var anchor = RectangleToScreen(new Rectangle(card.Left + Px(5), card.Top + Px(1), card.Width - Px(6), textHeight - Px(1)));
-        var maxHeight = Math.Max(EditorMinText, (int)((_listBounds.Bottom - card.Top) / DpiScale) - EditorMeta - 2);
+        // The text box has no outline of its own: it sits evenly inside the card, whose outline frames both.
+        var anchor = RectangleToScreen(new Rectangle(card.Left + Px(5), card.Top + Px(5), card.Width - Px(10), textHeight - Px(5)));
+        var maxHeight = Math.Max(EditorMinText, (int)((_listBounds.Bottom - card.Top) / DpiScale) - EditorMeta - 6);
         var editor = new OverlayTextBox(note.Text, anchor, _editorFont,
-            new OverlayTextOptions(Multiline: true, SaveOnDeactivate: true, MaxLength: 4000, MaxHeight: maxHeight, PadX: 11, PadY: 11, SelectAll: false));
+            new OverlayTextOptions(Multiline: true, SaveOnDeactivate: true, MaxLength: 4000, MaxHeight: maxHeight, PadX: 11, PadY: 7, SelectAll: false, Outline: false));
         editor.Changed += text =>
         {
             _pendingText = text;
@@ -1969,7 +1971,7 @@ internal sealed class NotesPulseForm : WidgetForm
         };
         editor.HeightChanged += height =>
         {
-            _editorHeight = height + Px(1);
+            _editorHeight = height + Px(5);
             Invalidate();
         };
         editor.Finished += (text, end) =>

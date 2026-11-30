@@ -26,7 +26,8 @@ internal sealed record OverlayTextOptions(
     string? Placeholder = null,
     int PadX = 6,
     int PadY = 3,
-    bool SelectAll = true);
+    bool SelectAll = true,
+    bool Outline = true);
 
 // The pulses are layered windows and cannot host a text box, so typing happens in this small borderless window laid
 // over the pulse. It takes focus only while open and gives it back to the window that had it when it closes.
@@ -282,9 +283,13 @@ internal sealed class OverlayTextBox : Form
     {
         base.OnPaint(args);
         args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var path = Rounded(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 4 * DpiScale);
-        using var pen = new Pen(Cyan, Math.Max(1f, DpiScale));
-        args.Graphics.DrawPath(pen, path);
+        if (_options.Outline)
+        {
+            using var path = Rounded(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 4 * DpiScale);
+            using var pen = new Pen(Cyan, Math.Max(1f, DpiScale));
+            args.Graphics.DrawPath(pen, path);
+        }
+
         DrawScrollIndicator(args.Graphics);
     }
 

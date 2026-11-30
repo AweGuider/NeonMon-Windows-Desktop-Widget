@@ -46,6 +46,8 @@ internal sealed class OverlayTextBox : Form
     private bool _done;
     private bool _overflow;
     private int _paintedScrollTop = -1;
+    private readonly SmoothScroll? _smooth;
+    private int _shift;
 
     public OverlayTextBox(string text, Rectangle screenBounds, Font font, OverlayTextOptions options)
     {
@@ -81,6 +83,20 @@ internal sealed class OverlayTextBox : Form
             };
         if (_box is MarkdownTextBox markdown)
         {
+            // Past either end the text box itself slides inside this window, showing the empty field, then springs back.
+            _smooth = new SmoothScroll(() => markdown.ScrollTop - _shift, () => markdown.MaxScrollTop, position =>
+            {
+                var top = Math.Clamp(position, 0, markdown.MaxScrollTop);
+                markdown.ScrollTo((int)Math.Round(top));
+                var shift = (int)Math.Round(top - position);
+                if (shift != _shift)
+                {
+                    _shift = shift;
+                    LayoutBox();
+                }
+
+                InvalidateScrollBar();
+            });
             markdown.ContentsResized += (_, _) => FitHeight();
             markdown.VScroll += (_, _) => InvalidateScrollBar();
         }
@@ -96,8 +112,9 @@ internal sealed class OverlayTextBox : Form
                 return;
             }
 
-            // Three lines a notch, stopping at the text's real top and end rather than wherever the box would.
-            markdown.ScrollBy((int)Math.Round(-args.Delta / 120f * 3 * _box.Font.Height));
+            // Two lines a notch, gliding, with up to three lines of give at the text's real top and end.
+            _smooth!.Stretch = 3 * _box.Font.Height;
+            _smooth.Wheel(-args.Delta / 120f * 2 * _box.Font.Height);
             if (args is HandledMouseEventArgs handled)
             {
                 handled.Handled = true;
@@ -254,7 +271,7 @@ internal sealed class OverlayTextBox : Form
     {
         if (_options.Multiline)
         {
-            _box.SetBounds(PadX, PadY, Math.Max(1, Width - 2 * PadX), Math.Max(1, Height - 2 * PadY));
+            _box.SetBounds(PadX, PadY + _shift, Math.Max(1, Width - 2 * PadX), Math.Max(1, Height - 2 * PadY));
         }
         else
         {
@@ -334,6 +351,16 @@ internal sealed class OverlayTextBox : Form
                 SetForegroundWindow(previous);
             }
         });
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _smooth?.Dispose();
+        }
+
+        base.Dispose(disposing);
     }
 
     protected override void OnPaint(PaintEventArgs args)

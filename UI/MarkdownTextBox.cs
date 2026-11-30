@@ -157,16 +157,14 @@ internal sealed class MarkdownTextBox : RichTextBox
         base.OnContentsResized(args);
     }
 
-    private int MaxScrollTop => Math.Max(0, ContentHeight - ClientSize.Height);
+    internal int MaxScrollTop => Math.Max(0, ContentHeight - ClientSize.Height);
 
     internal void ScrollToTop() => ScrollTo(0);
 
     internal void ScrollToEnd() => ScrollTo(MaxScrollTop);
 
-    // Scrolls by pixels, kept between the text's top and its end.
-    internal void ScrollBy(int pixels) => ScrollTo(ScrollTop + pixels);
-
-    private void ScrollTo(int top)
+    // Scrolls to a pixel offset, kept between the text's top and its end.
+    internal void ScrollTo(int top)
     {
         top = Math.Clamp(top, 0, MaxScrollTop);
         if (IsHandleCreated && top != ScrollTop)

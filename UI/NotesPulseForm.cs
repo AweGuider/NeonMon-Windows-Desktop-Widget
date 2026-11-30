@@ -47,6 +47,7 @@ internal sealed class NotesPulseForm : WidgetForm
     private readonly System.Windows.Forms.Timer _saveTimer;
     private readonly System.Windows.Forms.Timer _toastTimer;
     private readonly System.Windows.Forms.Timer _hotkeyTimer;
+    private readonly SmoothScroll _listScroll;
     private NotesData _data = new();
     private Func<NotesData, bool> _store = _ => true;
     private bool _archiveView;
@@ -136,6 +137,12 @@ internal sealed class NotesPulseForm : WidgetForm
                 NewNote();
             }
         };
+        _listScroll = new SmoothScroll(() => _scroll, () => Math.Max(0, ContentHeight - _listBounds.Height), position =>
+        {
+            _scroll = (int)Math.Round(position);
+            UpdateHover();
+            Invalidate();
+        });
     }
 
     // Saves the notes; returns false when the file could not be written.
@@ -414,6 +421,12 @@ internal sealed class NotesPulseForm : WidgetForm
     private void ClampScroll()
     {
         LayoutBody();
+        // While the list glides it may sit past an end for a moment; it settles back by itself.
+        if (_listScroll.Active)
+        {
+            return;
+        }
+
         var max = Math.Max(0, ContentHeight - _listBounds.Height);
         var clamped = Math.Clamp(_scroll, 0, max);
         if (clamped != _scroll)
@@ -1429,10 +1442,9 @@ internal sealed class NotesPulseForm : WidgetForm
             return;
         }
 
-        _scroll -= Math.Sign(args.Delta) * Px(CardHeight + CardGap) * 2;
-        ClampScroll();
-        UpdateHover();
-        Invalidate();
+        // A card and a third a notch (the editor's two lines, in cards), gliding, with three lines of give at the ends.
+        _listScroll.Stretch = Px(54);
+        _listScroll.Wheel(-args.Delta / 120f * Px(CardHeight + CardGap) * 4 / 3);
     }
 
     protected override string? GetBodyAction(Point point) => HitName(point);
@@ -1879,6 +1891,7 @@ internal sealed class NotesPulseForm : WidgetForm
         }
 
         _hotkeyTimer.Stop();
+        _listScroll.Stop();
         CloseEditor();
         CloseSearch();
         ClearSelection();
@@ -2486,6 +2499,7 @@ internal sealed class NotesPulseForm : WidgetForm
             _saveTimer.Dispose();
             _toastTimer.Dispose();
             _hotkeyTimer.Dispose();
+            _listScroll.Dispose();
             _menu?.Dispose();
             _cardFont?.Dispose();
             _editorFont?.Dispose();

@@ -122,6 +122,15 @@ Each [release](https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/relea
 
 The standalone builds need nothing else installed but start a little slower. Without the runtime, the small builds offer the download when they start.
 
+**Quickest start**
+
+1. Download `NeonMon-<version>-standalone-setup.exe` from the latest [release](https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/releases).
+2. Run it. If Windows SmartScreen warns, choose **More info → Run anyway**.
+3. Click **Set up** on the Quota pulse.
+4. Install and sign in to the Claude Code or Codex CLI. Each step opens a terminal you can watch.
+
+A subscription alone is not enough: NeonMon reads your limits from the CLI on your PC.
+
 **Installer:** installs for your user only, without an admin prompt, into `%LOCALAPPDATA%\Programs\NeonMon`, and can turn on Start with Windows. To update, run the new installer; it closes NeonMon first, and you can switch between the small and standalone installers. Uninstall from **Settings → Apps**; it asks whether to delete your settings and quota history and keeps them unless you choose to delete.
 
 **Zip:** unzip anywhere and run `NeonMon.exe`. To update, close NeonMon and unzip the new version over the old one; your settings are kept.

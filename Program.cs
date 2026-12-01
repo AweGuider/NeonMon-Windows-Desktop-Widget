@@ -68,6 +68,11 @@ internal static class Program
         var useSample = args.Contains("--sample", StringComparer.OrdinalIgnoreCase);
         var settingsPreviewIndex = Array.FindIndex(args, argument => argument.Equals("--render-settings", StringComparison.OrdinalIgnoreCase));
         var rendering = args.Any(argument => argument.StartsWith("--render-", StringComparison.OrdinalIgnoreCase));
+        if (rendering && int.TryParse(ArgumentValue(args, "--scale"), out var scalePercent) && scalePercent is >= 100 and <= 300)
+        {
+            WidgetForm.RenderDpi = SettingsForm.RenderDpi = (int)Math.Round(96 * scalePercent / 100.0);
+        }
+
         var settings = rendering && useSample ? SampleSettings() : settingsStore.Load();
         using var telemetry = new TelemetryService();
         using var quota = new QuotaService(

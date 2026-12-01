@@ -268,6 +268,12 @@ internal abstract class WidgetForm : Form
 
     protected void PlaySound(SoundCue cue) => SoundRequested?.Invoke(cue);
 
+    // Renders can draw at another scaling than the monitor's (--scale 125), so docs screenshots come out the same on
+    // any display. Every size in the pulses derives from DeviceDpi, so hiding it here is enough.
+    internal static int? RenderDpi { get; set; }
+
+    public new int DeviceDpi => RenderDpi ?? base.DeviceDpi;
+
     // Fonts are sized in pixels for this window's monitor; GDI+ point sizes would follow the primary monitor's DPI.
     protected Font CreateFont(string family, float points, FontStyle style) =>
         new(family, points * DeviceDpi / 72f, style, GraphicsUnit.Pixel);

@@ -215,6 +215,11 @@ internal sealed class SettingsForm : Form
         return Math.Max(0, index);
     }
 
+    // See WidgetForm.RenderDpi: renders with --scale draw at that scaling instead of the monitor's.
+    internal static int? RenderDpi { get; set; }
+
+    public new int DeviceDpi => RenderDpi ?? base.DeviceDpi;
+
     private float DpiScale => DeviceDpi / 96f;
 
     private int Px(float logical) => (int)Math.Round(logical * DpiScale);

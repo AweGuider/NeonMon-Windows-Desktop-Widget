@@ -25,6 +25,8 @@ internal sealed class QuotaPulseForm : WidgetForm
     private QuotaSnapshot _snapshot = QuotaSnapshot.Empty;
     private Rectangle _claudeLaunchArea;
     private Rectangle _codexLaunchArea;
+    private Rectangle _claudeCreditArea;
+    private Rectangle _codexCreditArea;
     private bool _claudeCliInstalled = true;
     private bool _codexCliInstalled = true;
     private bool _claudeStatusLine = true;
@@ -265,6 +267,12 @@ internal sealed class QuotaPulseForm : WidgetForm
 
         var provider = LaunchAreaAt(point);
         SetHoveredLaunch(provider);
+        var credits = _claudeCreditArea.Contains(point) ? QuotaProvider.Claude : _codexCreditArea.Contains(point) ? QuotaProvider.Codex : (QuotaProvider?)null;
+        if (credits is { } creditProvider && _snapshot[creditProvider].ResetCreditCount > 0)
+        {
+            return CreditTooltip(_snapshot[creditProvider], Clock());
+        }
+
         return provider switch
         {
             QuotaProvider.Claude => _claudeCliInstalled ? "Open the Claude CLI to refresh Claude data" : "Set up the Claude CLI",
@@ -786,6 +794,8 @@ internal sealed class QuotaPulseForm : WidgetForm
 
         _claudeLaunchArea = Rectangle.Empty;
         _codexLaunchArea = Rectangle.Empty;
+        _claudeCreditArea = Rectangle.Empty;
+        _codexCreditArea = Rectangle.Empty;
         _setupPanelArea = Rectangle.Empty;
         _claudeSetupArea = Rectangle.Empty;
         _codexSetupArea = Rectangle.Empty;
@@ -1608,7 +1618,40 @@ internal sealed class QuotaPulseForm : WidgetForm
     {
         var expiringSoon = quota.EarliestCreditExpiry is { } expires && expires - now <= TimeSpan.FromDays(3);
         var color = expiringSoon ? Warning : Ice;
-        DrawOutlineChip(graphics, text, x, y, color, Color.FromArgb(100, color));
+        var width = DrawOutlineChip(graphics, text, x, y, color, Color.FromArgb(100, color));
+        var height = Math.Max(14 * DeviceDpi / 96f, TextLineHeight(graphics, _chipFont, 0) + 2 * DeviceDpi / 96f);
+        var area = Rectangle.Round(new RectangleF(x, y, width, height));
+        if (quota.Provider == QuotaProvider.Claude)
+        {
+            _claudeCreditArea = area;
+        }
+        else
+        {
+            _codexCreditArea = area;
+        }
+    }
+
+    private string CreditTooltip(ProviderQuota quota, DateTimeOffset now)
+    {
+        var expiries = quota.ResetCredits.Select(credit => credit.ExpiresAt).OfType<DateTimeOffset>().Order().ToList();
+        var lines = new List<string>();
+        if (expiries.Count == 0)
+        {
+            lines.Add(quota.ResetCreditCount == 1 ? "1 reset available" : $"{quota.ResetCreditCount} resets available");
+        }
+        else
+        {
+            lines.Add($"Next reset expires {Local(expiries[0]):MMM d, HH:mm} (in {FormatSpan(expiries[0] - now)})");
+            var more = quota.ResetCreditCount - 1;
+            if (more > 0)
+            {
+                lines.Add(expiries.Count > 1 ? $"{more} more · last expires {Local(expiries[^1]):MMM d}" : $"{more} more");
+            }
+        }
+
+        var name = quota.Provider == QuotaProvider.Claude ? "Claude" : "Codex";
+        lines.Add(IsCliInstalled(quota.Provider) ? $"Click to open the {name} CLI" : $"Click to set up the {name} CLI");
+        return string.Join("\n", lines);
     }
 
     private float DrawOutlineChip(Graphics graphics, string text, float x, float y, Color textColor, Color borderColor)

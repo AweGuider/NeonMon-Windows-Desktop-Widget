@@ -4,6 +4,10 @@ How NeonMon grew from a single system-monitor strip into a desktop widget with f
 
 [Back to the README](../README.md)
 
+## November 29, 2026: first Notes fixes (v0.12.1)
+
+The first day of using Notes found a few rough edges in typing. Esc used to close the whole pulse along with the note; now it leaves only the note, and the pulse takes the keyboard back so **N** starts the next one. Opening the pulse with a click now gives it the keyboard right away, while opening it by hover still never takes focus from what you are doing. A new note no longer claims to be saving before anything is in it, and the key hints under the note fit a narrow strip. The pointer also stopped flickering over the text: the pulse underneath kept resetting it to an arrow several times a second.
+
 ## November 29, 2026: Launcher and Notes (v0.12.0)
 
 NeonMon was built around exactly two strips, and much of its code said so: which pulse moves aside for which, which one reveals when the other hides. Before adding anything, that was generalized to any number of pulses. Each pulse still keeps its own spot along any edge, and a pulse that lands on another moves aside to the nearest free place.

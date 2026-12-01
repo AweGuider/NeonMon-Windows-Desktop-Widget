@@ -2,6 +2,16 @@
 
 Release notes for each version. When a version tag is pushed, the Release workflow copies the matching section into the GitHub release. The [devlog](docs/devlog.md) has the longer story with screenshots.
 
+## v0.12.1
+
+### Fixes
+
+- **Notes:** Esc while typing closes only the note; the pulse stays open, and a second Esc hides it.
+- **Notes:** Opening the pulse with a click gives it the keyboard at once, so **N** starts a note without a second click. Opening it by hover still never takes focus.
+- **Notes:** A new note no longer says "saving" before anything is typed.
+- **Notes:** The key hints under a note you are typing fit narrow strips, and the pointer no longer flickers over the text.
+
+**Full Changelog**: https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/compare/v0.12.0...v0.12.1
 ## v0.12.0
 
 ### What's new

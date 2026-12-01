@@ -100,7 +100,7 @@ The hidden state is a small tab hanging off the screen edge: a dark body with br
 
 ![Settings window, Quota pulse Min-max page](images/settings.png)
 
-The General page holds the options that apply to both pulses, including the hold-to-peek hotkey and the daily update check.
+The General page holds the options that apply to every pulse, including which pulses are on, the hold-to-peek hotkey, and the daily update check.
 
 ![Settings window, General page](images/settings-general.png)
 

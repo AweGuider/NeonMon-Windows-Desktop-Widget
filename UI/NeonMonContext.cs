@@ -226,7 +226,8 @@ internal sealed class NeonMonContext : ApplicationContext
             _fullscreenWatcher = null;
         }
 
-        UpdateForegroundWatcher();
+        _foregroundWatcher = new ForegroundWatcher();
+        _foregroundWatcher.Settled += BringStripsToTop;
         _hotkeyWindow = new HotkeyWindow();
         _hotkeyWindow.Pressed += OnPeekHotkey;
         ApplyPeekHotkey();
@@ -338,24 +339,7 @@ internal sealed class NeonMonContext : ApplicationContext
     {
         _settings.Fullscreen = behavior;
         SaveSettings();
-        UpdateForegroundWatcher();
         ApplyFullscreen();
-    }
-
-    private void UpdateForegroundWatcher()
-    {
-        if (_settings.Fullscreen != FullscreenBehavior.StayOnTop)
-        {
-            _foregroundWatcher?.Dispose();
-            _foregroundWatcher = null;
-            return;
-        }
-
-        if (_foregroundWatcher is null)
-        {
-            _foregroundWatcher = new ForegroundWatcher();
-            _foregroundWatcher.Settled += BringStripsToTop;
-        }
     }
 
     private void BringStripsToTop()

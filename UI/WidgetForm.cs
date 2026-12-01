@@ -258,9 +258,6 @@ internal abstract class WidgetForm : Form
 
     protected virtual string? GetBodyTooltip(Point point) => null;
 
-    // Where an Open tooltip's top edge goes; by default just under the header, which suits short strips.
-    protected virtual int GetBodyTooltipTop(Point point) => (int)Math.Round(HeaderHeight * DeviceDpi / 96f) + 5;
-
     // Names the clickable element under the point; the hover sound plays once each time this changes.
     protected virtual string? GetBodyAction(Point point) => null;
 
@@ -1003,9 +1000,9 @@ internal abstract class WidgetForm : Form
         {
             if (text is not null && !_tooltipVisible && Environment.TickCount64 - _tooltipHoverStarted >= 420)
             {
-                var tooltipY = _state != RevealState.Peek ? GetBodyTooltipTop(point!.Value)
-                    : Settings.DockEdge == DockEdge.Bottom ? -(int)Math.Round(26 * DeviceDpi / 96f) : Height + 4;
-                _toolTip.Show(text, this, point!.Value.X + 10, tooltipY, 4000);
+                var location = _state != RevealState.Peek ? BodyTooltipLocation(point!.Value, text)
+                    : new Point(point!.Value.X + 10, Settings.DockEdge == DockEdge.Bottom ? -(int)Math.Round(26 * DeviceDpi / 96f) : Height + 4);
+                _toolTip.Show(text, this, location.X, location.Y, 4000);
                 _tooltipVisible = true;
             }
             return;
@@ -1014,6 +1011,25 @@ internal abstract class WidgetForm : Form
         HideTooltip();
         _hoveredTooltip = text;
         _tooltipHoverStarted = Environment.TickCount64;
+    }
+
+    // Above and right of the pointer; below it when there is no room above, kept inside the screen's working area.
+    private Point BodyTooltipLocation(Point point, string text)
+    {
+        var scale = DeviceDpi / 96f;
+        var size = TextRenderer.MeasureText(text, TooltipFont);
+        var width = size.Width + 2 * TooltipPadX;
+        var height = size.Height + 2 * TooltipPadY;
+        var pointer = PointToScreen(point);
+        var area = Screen.FromPoint(pointer).WorkingArea;
+        var x = Math.Max(area.Left, Math.Min(pointer.X + (int)Math.Round(10 * scale), area.Right - width));
+        var y = pointer.Y - (int)Math.Round(6 * scale) - height;
+        if (y < area.Top)
+        {
+            y = pointer.Y + (int)Math.Round(20 * scale);
+        }
+
+        return PointToClient(new Point(x, y));
     }
 
     private void HideTooltip()

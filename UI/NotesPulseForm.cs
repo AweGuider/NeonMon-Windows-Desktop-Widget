@@ -208,10 +208,6 @@ internal sealed class NotesPulseForm : WidgetForm
 
     protected override int HeaderHeight => 36;
 
-    // Tooltips sit next to the pointer, since the panel is tall; near the bottom they go above it.
-    protected override int GetBodyTooltipTop(Point point) =>
-        point.Y > Height - Px(70) ? point.Y - Px(34) : point.Y + Px(20);
-
     // How far to move text in another font so its baseline lines up with card text drawn at the same top.
     private float BaselineShift(Graphics graphics, Font font)
     {

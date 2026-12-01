@@ -60,7 +60,7 @@ Tiles for apps, shortcuts, files, folders, web links and app links. Each size sh
 
 ## Notes pulse
 
-Quick notes on the screen edge. Type straight into the strip, pin notes to the top, drag to reorder or pick a sort, tag with colors and filter by them, search, and archive with undo. **Ctrl+Alt+N** starts a new note from anywhere. Small and Large are fixed sizes; Custom is dragged from the grip and keeps the same share of each monitor. Notes is off until you turn it on in **Settings → General → Pulses**.
+Quick notes on the screen edge. Type straight into the strip, pin notes to the top, drag to reorder or pick a sort, tag with nine colors and filter by several at once, search, and archive with undo. A line starting with `#`, `##` or `###` becomes a heading as you type, and the first heading is the note's title on its card. Cards show up to three lines; **Ctrl+wheel** scrolls a longer one in place. **Ctrl+Alt+N** starts a new note from anywhere. Small and Large are fixed sizes; Custom is dragged from the grip and keeps the same share of each monitor. Notes is off until you turn it on in **Settings → General → Pulses**.
 
 **Large**
 
@@ -69,6 +69,24 @@ Quick notes on the screen edge. Type straight into the strip, pin notes to the t
 **Small**
 
 ![Notes pulse, small layout](images/notes-small.png)
+
+**Typing a note**
+
+Headings show their size while you type. The dots under the note set its color, and **Alt+0…9** does the same from the keyboard.
+
+![Notes pulse, typing a note with headings and the color dots](images/notes-edit.png)
+
+**Selecting notes**
+
+Ctrl+click, Shift+click or Ctrl+A selects notes. The bar at the bottom colors, pins, archives or deletes them together, with undo.
+
+![Notes pulse with four notes selected and the bulk bar](images/notes-select.png)
+
+**Archive**
+
+Archived notes keep their color and can be restored or deleted for good.
+
+![Notes pulse Archive view](images/notes-archive.png)
 
 ## Peek
 
@@ -88,7 +106,7 @@ Without the Claude Code or Codex CLI, Quota pulse shows a Set up prompt instead 
 
 ## Hidden tabs
 
-The hidden state is a small tab hanging off the screen edge: a dark body with bright bars, inside a light outer ring. The system tab shows CPU load on the inner line and GPU load on the line nearest the screen edge, averaged over 15 seconds; **Settings → System pulse → Hidden tab** picks up to two metrics, or none for a plain bar. The quota tab shows two lines, split into a Claude half and a Codex half with brand-colored circles at the ends: the weekly limit on the line nearest the screen edge, outlined in amber, and the 5-hour limit inside it. **Hidden tab → One line** in the Quota pulse menu switches back to a single line showing whichever limit is tighter. The Launcher tab shows one dot per tile, and the Notes tab a single line.
+The hidden state is a small tab hanging off the screen edge: a dark body with bright bars, inside a light outer ring. The system tab shows CPU load on the inner line and GPU load on the line nearest the screen edge, averaged over 15 seconds; **Settings → System pulse → Hidden tab** picks up to two metrics, or none for a plain bar. The quota tab shows two lines, split into a Claude half and a Codex half with brand-colored circles at the ends: the weekly limit on the line nearest the screen edge, outlined in amber, and the 5-hour limit inside it. **Hidden tab → One line** in the Quota pulse menu switches back to a single line showing whichever limit is tighter. The Launcher tab shows one dot per tile, and the Notes tab one block per note in its color, longer for longer notes, with pinned notes first.
 
 ![System, Quota, Launcher and Notes hidden tabs, docked to the bottom edge](images/hidden-tabs.png)
 
@@ -100,7 +118,7 @@ The hidden state is a small tab hanging off the screen edge: a dark body with br
 
 ![Settings window, Quota pulse Min-max page](images/settings.png)
 
-The General page holds the options that apply to every pulse, including which pulses are on, the hold-to-peek hotkey, and the daily update check.
+The General page holds the options that apply to every pulse, including which pulses are on, the tooltip size, the hold-to-peek hotkey, and the daily update check.
 
 ![Settings window, General page](images/settings-general.png)
 

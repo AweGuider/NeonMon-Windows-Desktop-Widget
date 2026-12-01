@@ -1,8 +1,46 @@
 # Devlog
 
-How NeonMon grew from a single system-monitor strip into a two-strip desktop widget. Every screenshot below is rendered by the build from that point in history. Newest changes come first.
+How NeonMon grew from a single system-monitor strip into a desktop widget with four pulses. Every screenshot below is rendered by the build from that point in history. Newest changes come first.
 
 [Back to the README](../README.md)
+
+## December 1, 2026: Notes grows up (v0.13.0)
+
+A few days of using Notes turned into a long list, and most of it landed here. The biggest change is titles. Long notes were hard to tell apart from their first line, so a note can now have headings: type `#`, `##` or `###` at the start of a line and it becomes a heading while you type, with the marks hidden once you press space. The first heading is the note's title on its card and in the peek. Underneath, notes stay plain Markdown in `notes.json`, so nothing is locked into NeonMon's own format.
+
+![Notes pulse, typing a note with two headings](images/history-notes-headings.png)
+
+Recoloring notes one by one was slow, so notes can now be selected: Ctrl+click, Shift+click for a range, or Ctrl+A. A bar at the bottom then colors, pins, archives or deletes them together, and each action has one undo. There are nine colors now, picked while typing from the dots under the note or with Alt and a number, and the filter takes several colors at once. The old "pink" was always the same red NeonMon uses for warnings, so those notes stay red and a real pink was added.
+
+![Notes pulse with four notes selected and the bulk bar](images/history-notes-select.png)
+
+Cards show up to three lines, wrapped at words, and Ctrl+wheel scrolls a long note without opening it. The list and the editor scroll with a little momentum. The Notes tab on the screen edge became one colored block per note, longer for longer notes, so you can see what is there without opening it.
+
+![System, Quota, Launcher and Notes hidden tabs, with the Notes tab showing one block per note](images/history-notes-tab.png)
+
+Some changes reach every pulse. The red ✕ in a header now turns that pulse off instead of closing NeonMon; Exit stays in the tray menu. Tooltips sit above the pointer and have a size setting, because the old ones were hard to read. Small text no longer runs its letters together: it was laid out with spacing meant for unhinted letters, and at small sizes ClearType's hinted letters ran into each other. And a pulse that Windows had dropped below another window used to stay hidden until you hovered it; pulses now come back on top after every app switch.
+
+## November 29, 2026: first Notes fixes (v0.12.1)
+
+The first day of using Notes found a few rough edges in typing. Esc used to close the whole pulse along with the note; now it leaves only the note, and the pulse takes the keyboard back so **N** starts the next one. Opening the pulse with a click now gives it the keyboard right away, while opening it by hover still never takes focus from what you are doing. A new note no longer claims to be saving before anything is in it, and the key hints under the note fit a narrow strip. The pointer also stopped flickering over the text: the pulse underneath kept resetting it to an arrow several times a second.
+
+## November 29, 2026: Launcher and Notes (v0.12.0)
+
+NeonMon was built around exactly two strips, and much of its code said so: which pulse moves aside for which, which one reveals when the other hides. Before adding anything, that was generalized to any number of pulses. Each pulse still keeps its own spot along any edge, and a pulse that lands on another moves aside to the nearest free place.
+
+The first new pulse is the Launcher, for the shortcuts that live on the desktop or deep in a folder and never earn a taskbar slot. It is a grid of tiles for apps, shortcuts, files, folders and links. Drop something on it to add it, drag tiles to reorder, and right-click to rename or remove. A target that no longer exists shows as missing instead of doing nothing when clicked. Tiles open through Windows the same way a double-click in Explorer does; NeonMon never runs typed command lines.
+
+![Launcher pulse, large layout](images/history-launcher.png)
+
+The second is Notes: quick notes on the screen edge, typed straight into the strip. The strips never take keyboard focus, so typing happens in a small text box laid over the note, which hands focus back when it closes. Notes can be pinned, reordered, sorted, color-tagged, searched and archived, and **Ctrl+Alt+N** starts one from anywhere.
+
+![Notes pulse, small layout](images/history-notes.png)
+
+Both are off until you turn them on in **Settings → General → Pulses**. With four pulses the hidden tabs line up along the edge:
+
+![System, Quota, Launcher and Notes hidden tabs, docked to the bottom edge](images/history-four-tabs.png)
+
+Two smaller things came with them. A pulse that is turned off now costs nothing while NeonMon runs. And because a pulse went missing a few times during testing, **Ctrl+Alt+Shift+D** now saves a diagnostics snapshot: where each pulse is, whether it is on a monitor, and which windows cover it.
 
 ## November 28, 2026: setup help, monitors, and fixes (v0.11.0)
 

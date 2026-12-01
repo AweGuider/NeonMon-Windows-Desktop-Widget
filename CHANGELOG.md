@@ -2,6 +2,52 @@
 
 Release notes for each version. When a version tag is pushed, the Release workflow copies the matching section into the GitHub release. The [devlog](docs/devlog.md) has the longer story with screenshots.
 
+## v0.13.0
+
+### What's new
+
+- **Titles in Notes.** Type `#`, `##` or `###` at the start of a line and it turns into a heading as you type, the way Notion does it. A note's first heading becomes its title on the card and in the peek. Notes are still saved as plain Markdown.
+- **Select several notes.** Ctrl+click, Shift+click or Ctrl+A selects notes, and a bar at the bottom colors, pins, archives or deletes them all at once, with undo.
+- **Nine note colors.** Blue, pink, yellow and white join the others. Pick a color while typing with the dots under the note or **Alt+0…9**, and filter by several colors at once. Notes that were "pink" before keep their red.
+- **Longer previews.** Cards show up to three lines, wrapped at words, and **Ctrl+wheel** scrolls a long note in place. The list and the editor scroll smoothly.
+- **A new Notes tab.** The hidden tab shows one block per note in its color, longer for longer notes.
+- **Tooltip size.** **Settings → General → Tooltip size** makes tooltips bigger; Medium is the new default. Tooltips now sit above the pointer and stay on screen.
+- **The ✕ turns a pulse off.** The red ✕ in a pulse's header now turns off that pulse instead of closing NeonMon. **Exit** stays in the tray menu.
+- **Codex resets.** The reset pill's tooltip in Quota pulse shows when the next reset credit expires.
+
+### Fixes
+
+- A pulse that Windows dropped behind another window comes back on top after every app switch, also with **Over fullscreen apps → Hide**.
+- Small text no longer runs its letters together.
+- **Notes:** a long note opens within the editor and scrolls; clicking a note puts the cursor at the end instead of selecting everything; and a click outside an open note only closes it instead of opening the note under the pointer.
+
+**Full Changelog**: https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/compare/v0.12.1...v0.13.0
+## v0.12.1
+
+### Fixes
+
+- **Notes:** Esc while typing closes only the note; the pulse stays open, and a second Esc hides it.
+- **Notes:** Opening the pulse with a click gives it the keyboard at once, so **N** starts a note without a second click. Opening it by hover still never takes focus.
+- **Notes:** A new note no longer says "saving" before anything is typed.
+- **Notes:** The key hints under a note you are typing fit narrow strips, and the pointer no longer flickers over the text.
+
+**Full Changelog**: https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/compare/v0.12.0...v0.12.1
+## v0.12.0
+
+### What's new
+
+- **Launcher pulse.** A grid of tiles for apps, shortcuts, files, folders, web links and app links, on its own edge tab. Drop files or links onto it to add them, drag tiles to reorder, right-click a tile to rename or remove it (with undo), and manage the list in **Settings → Launcher pulse → Entries**. Missing targets are marked instead of failing silently, and everything opens through Windows, never as a command line.
+- **Notes pulse.** Quick notes on the screen edge: type straight into the strip, pin, drag to reorder, sort, tag with colors, search, and archive with undo. **Ctrl+Alt+N** starts a new note from anywhere, and a resizable Custom size keeps the same share of each monitor.
+- **Both are optional.** Turn them on in **Settings → General → Pulses** or the tray menu's **Pulses**. Any number of pulses can share an edge without overlapping.
+
+### Improvements
+
+- The Settings page list scrolls with the mouse wheel when it no longer fits.
+- A pulse that is turned off no longer runs its hover check, and Launcher and Notes create their windows only once they are turned on.
+- The Launcher draws its highlights and icons once instead of every animation frame, and uses sharper icons above 200% scaling.
+- **Diagnostics snapshot.** If a pulse ever goes missing, **Ctrl+Alt+Shift+D** or **Save diagnostics snapshot** in the tray menu writes what Windows reports about each pulse to `%LOCALAPPDATA%\NeonMon\diagnostics.log`, so the problem can be traced.
+
+**Full Changelog**: https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/compare/v0.11.0...v0.12.0
 ## v0.11.0
 
 ### What's new

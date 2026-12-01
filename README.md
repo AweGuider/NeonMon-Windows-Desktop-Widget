@@ -25,7 +25,7 @@
 
 # NeonMon: Claude Code and Codex usage limits on your Windows desktop
 
-NeonMon is a free, open-source Windows 10/11 widget that shows how much of your Claude Code and Codex usage limits is left: the 5-hour session limit and the weekly limit, with reset times and a weekly pace marker. It also shows CPU, GPU, memory, and disk stats. It hides as a thin tab on the screen edge and opens on hover. No API key, no paid API calls.
+NeonMon is a free, open-source Windows 10/11 widget that shows how much of your Claude Code and Codex usage limits is left: the 5-hour session limit and the weekly limit, with reset times and a weekly pace marker. It also shows CPU, GPU, memory, and disk stats, and can hold your quick-launch shortcuts and quick notes. It hides as a thin tab on the screen edge and opens on hover. No API key, no paid API calls.
 
 > Unofficial. NeonMon is not affiliated with, endorsed by, or sponsored by Anthropic or OpenAI.
 
@@ -37,15 +37,19 @@ Without it, checking your machine or your quota means opening separate apps agai
 
 NeonMon sits on the edge of your screen as a small tab. Hover over it for a quick glance, click it to open the full panel, and move away to let it tuck back in. It never takes a taskbar slot and does not steal focus.
 
-It has two strips:
+It has four pulses, each on its own tab:
 
 - **System pulse** shows uptime, CPU and GPU load and temperature, memory, free disk space, the busiest process, and recent GPU-timeout diagnostics.
 - **Quota pulse** shows Claude Code and Codex 5-hour and weekly limits side by side, counting down from 100%, with reset times, a weekly pace marker, and Codex reset credits. Its min-max mode turns the week into a daily quest, so less quota goes unused, and a Results view shows quests this week, last week's result, and the last 8 weeks.
+- **Launcher pulse** (optional) is a grid of tiles for the apps, shortcuts, files, folders and links you open often.
+- **Notes pulse** (optional) keeps quick notes on the screen edge, with Markdown headings as titles, pins, colors, multi-select, search and an archive, and **Ctrl+Alt+N** starts one from any app.
+
+![Launcher pulse with app, folder, file and link tiles](docs/images/launcher-medium.png)
 
 | Hidden | Peek | Open |
 | --- | --- | --- |
 | A tab on the screen edge | Hover for the headline numbers | Click for the full panel |
-| ![NeonMon hidden as two thin tabs on the Windows screen edge](docs/images/hidden-tabs.png) | ![Quota pulse peek showing Claude Code and Codex usage remaining on hover](docs/images/quota-peek.png) <br> ![System pulse peek showing CPU and GPU load, free disk space, and uptime on hover](docs/images/system-peek.png) | ![Quota pulse small layout with Claude Code and Codex 5-hour and weekly limits and reset times](docs/images/quota-small.png) |
+| ![NeonMon hidden as four thin tabs on the Windows screen edge](docs/images/hidden-tabs.png) | ![Quota pulse peek showing Claude Code and Codex usage remaining on hover](docs/images/quota-peek.png) <br> ![System pulse peek showing CPU and GPU load, free disk space, and uptime on hover](docs/images/system-peek.png) | ![Quota pulse small layout with Claude Code and Codex 5-hour and weekly limits and reset times](docs/images/quota-small.png) |
 
 ![System pulse large layout with uptime, CPU and GPU load, GPU temperature, memory, free space per drive, top CPU process, and GPU stability](docs/images/system-large.png)
 
@@ -59,10 +63,10 @@ More screenshots are in the [gallery](docs/gallery.md), and the [devlog](docs/de
 - **Light:** sampling pauses while a strip is hidden. Measured with both strips hidden, NeonMon uses about 0.1% of one CPU core and about 35 MB of memory.
 - **Multi-monitor:** put each strip on any monitor, dock it to any edge, and drag it along that edge. **Follow mouse** moves a hidden strip to whichever monitor the pointer is on, or pick one on a map of your monitors in **Settings**. A strip remembers its monitor by the monitor itself, so it stays put when Windows reorders displays or you switch to Remote Desktop. Text and layout scale correctly across monitors with different scaling.
 - **Readable anywhere:** the hidden tab pairs a dark body with a light ring, so it stays visible on white pages, bright video, and dark fullscreen video alike.
-- **Three layouts:** small, medium, and large for each strip.
+- **Three layouts:** small, medium, and large for each strip. Notes has small, large, and a Custom size you drag.
 - **Your peek:** choose what System pulse shows on hover: load, temperatures, memory, any drive, and uptime.
 - **Min-max:** a daily quest splits what's left of the weekly limit across the days to reset. Finishing it lights the provider's dot on the hidden tab, and the last day of the week is flagged while a lot is left. Quest days and weekly results stay in a local file (**Settings → Quota pulse → Min-max**).
-- **Settings window:** every option grouped by pulse, and either pulse can be turned off if you only want one.
+- **Settings window:** every option grouped by pulse, and each pulse can be turned on or off, so you keep only the ones you use. Any number of them can share an edge.
 - **Quiet sounds:** a faint tick on hover and a soft wood-block click, with optional sounds for peeking, opening, success, and failure (**Settings → Audio**). They follow the Windows volume and never replace what the pulse shows.
 - **No paid API usage:** Quota pulse never calls a model and never uses API keys (see below).
 - **Optional local JSON bridge** for your own dashboards.

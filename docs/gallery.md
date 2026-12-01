@@ -1,6 +1,6 @@
 # Gallery
 
-All screenshots are rendered by NeonMon itself (`NeonMon.exe --render-preview <file> <size> --strip <system|quota> --state <Hidden|Peek|Open> --sample`, with `--setup <none|claude|statusline>` for the Quota pulse set-up states, and `--render-settings <file> <General|System|Quota|Audio|Support>[/<sub-page>] --sample` for the Settings window, e.g. `Quota/Min-max`) at 125% scaling with fixed sample data, so they are reproducible and contain no live system data.
+All screenshots are rendered by NeonMon itself (`NeonMon.exe --render-preview <file> <size> --strip <system|quota|launcher|notes> --state <Hidden|Peek|Open> --sample --scale 125`, with `--setup <none|claude|statusline>` for the Quota pulse set-up states, and `--render-settings <file> <General|System|Quota|Launcher|Notes|Audio|Support>[/<sub-page>] --sample --scale 125` for the Settings window, e.g. `Quota/Min-max`) at 125% scaling with fixed sample data, so they are reproducible and contain no live system data. `--scale` renders at that scaling on any monitor.
 
 [Back to the README](../README.md)
 
@@ -42,11 +42,43 @@ The Daily quest column is min-max mode: what's left of the weekly limit, divided
 
 ![Quota pulse Results view, large layout](images/quota-results.png)
 
+## Launcher pulse
+
+Tiles for apps, shortcuts, files, folders, web links and app links. Each size shows more tiles: Small, Medium and Large hold up to 12, 18 and 24 in three rows. A tile whose target is gone is outlined in red and marked, and the first tiles carry a lit corner so the Peek's order is easy to match. Drop files or links onto the pulse to add them, drag to reorder, and right-click a tile to rename or remove it. The Launcher is off until you turn it on in **Settings → General → Pulses**.
+
+**Large**
+
+![Launcher pulse, large layout](images/launcher-large.png)
+
+**Medium**
+
+![Launcher pulse, medium layout](images/launcher-medium.png)
+
+**Small**
+
+![Launcher pulse, small layout](images/launcher-small.png)
+
+## Notes pulse
+
+Quick notes on the screen edge. Type straight into the strip, pin notes to the top, drag to reorder or pick a sort, tag with colors and filter by them, search, and archive with undo. **Ctrl+Alt+N** starts a new note from anywhere. Small and Large are fixed sizes; Custom is dragged from the grip and keeps the same share of each monitor. Notes is off until you turn it on in **Settings → General → Pulses**.
+
+**Large**
+
+![Notes pulse, large layout](images/notes-large.png)
+
+**Small**
+
+![Notes pulse, small layout](images/notes-small.png)
+
 ## Peek
 
 Hovering over a tab shows the headline numbers without opening the panel. Quota pulse shows each provider's 5-hour value, plus the weekly value on an amber chip when the weekly quota is the lower of the two. System pulse shows CPU and GPU load, free space on the system drive, and uptime by default; a drive turns amber when it is nearly full. **Settings → System pulse → Peek** picks the values, including temperatures, memory, and other drives.
 
 ![Quota pulse peek](images/quota-peek.png) &nbsp; ![System pulse peek](images/system-peek.png)
+
+The Launcher's peek shows its first tiles and opens the full grid from its last button; the Notes peek shows the first notes, pinned ones first.
+
+![Launcher pulse peek](images/launcher-peek.png) &nbsp; ![Notes pulse peek](images/notes-peek.png)
 
 **Set up**
 
@@ -56,9 +88,9 @@ Without the Claude Code or Codex CLI, Quota pulse shows a Set up prompt instead 
 
 ## Hidden tabs
 
-The hidden state is a small tab hanging off the screen edge: a dark body with bright bars, inside a light outer ring. The system tab shows CPU load on the inner line and GPU load on the line nearest the screen edge, averaged over 15 seconds; **Settings → System pulse → Hidden tab** picks up to two metrics, or none for a plain bar. The quota tab shows two lines, split into a Claude half and a Codex half with brand-colored circles at the ends: the weekly limit on the line nearest the screen edge, outlined in amber, and the 5-hour limit inside it. **Hidden tab → One line** in the Quota pulse menu switches back to a single line showing whichever limit is tighter.
+The hidden state is a small tab hanging off the screen edge: a dark body with bright bars, inside a light outer ring. The system tab shows CPU load on the inner line and GPU load on the line nearest the screen edge, averaged over 15 seconds; **Settings → System pulse → Hidden tab** picks up to two metrics, or none for a plain bar. The quota tab shows two lines, split into a Claude half and a Codex half with brand-colored circles at the ends: the weekly limit on the line nearest the screen edge, outlined in amber, and the 5-hour limit inside it. **Hidden tab → One line** in the Quota pulse menu switches back to a single line showing whichever limit is tighter. The Launcher tab shows one dot per tile, and the Notes tab a single line.
 
-![System pulse and Quota pulse hidden tabs, docked to the bottom edge](images/hidden-tabs.png)
+![System, Quota, Launcher and Notes hidden tabs, docked to the bottom edge](images/hidden-tabs.png)
 
 ![Hidden tabs before and after the redesign, on four backgrounds](images/hidden-strips-before-after.png)
 
@@ -83,3 +115,11 @@ The Setup page walks through installing, signing in to, and updating the Claude 
 Each pulse's Strip page picks its monitor on a map of your displays. Hovering a monitor shows its number on that screen.
 
 ![Settings window, System pulse Strip page with the monitor map](images/settings-monitor.png)
+
+The Launcher's Entries page lists every tile with its target, takes drops from Explorer, and adds files, folders and links by browsing. A missing target shows in red.
+
+![Settings window, Launcher pulse Entries page](images/settings-launcher.png)
+
+The Notes page sets the hotkey that starts a new note from any app.
+
+![Settings window, Notes pulse page](images/settings-notes.png)

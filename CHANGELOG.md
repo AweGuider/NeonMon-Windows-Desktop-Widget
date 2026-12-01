@@ -2,6 +2,32 @@
 
 Release notes for each version. When a version tag is pushed, the Release workflow copies the matching section into the GitHub release. The [devlog](docs/devlog.md) has the longer story with screenshots.
 
+## v0.12.1
+
+### Fixes
+
+- **Notes:** Esc while typing closes only the note; the pulse stays open, and a second Esc hides it.
+- **Notes:** Opening the pulse with a click gives it the keyboard at once, so **N** starts a note without a second click. Opening it by hover still never takes focus.
+- **Notes:** A new note no longer says "saving" before anything is typed.
+- **Notes:** The key hints under a note you are typing fit narrow strips, and the pointer no longer flickers over the text.
+
+**Full Changelog**: https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/compare/v0.12.0...v0.12.1
+## v0.12.0
+
+### What's new
+
+- **Launcher pulse.** A grid of tiles for apps, shortcuts, files, folders, web links and app links, on its own edge tab. Drop files or links onto it to add them, drag tiles to reorder, right-click a tile to rename or remove it (with undo), and manage the list in **Settings → Launcher pulse → Entries**. Missing targets are marked instead of failing silently, and everything opens through Windows, never as a command line.
+- **Notes pulse.** Quick notes on the screen edge: type straight into the strip, pin, drag to reorder, sort, tag with colors, search, and archive with undo. **Ctrl+Alt+N** starts a new note from anywhere, and a resizable Custom size keeps the same share of each monitor.
+- **Both are optional.** Turn them on in **Settings → General → Pulses** or the tray menu's **Pulses**. Any number of pulses can share an edge without overlapping.
+
+### Improvements
+
+- The Settings page list scrolls with the mouse wheel when it no longer fits.
+- A pulse that is turned off no longer runs its hover check, and Launcher and Notes create their windows only once they are turned on.
+- The Launcher draws its highlights and icons once instead of every animation frame, and uses sharper icons above 200% scaling.
+- **Diagnostics snapshot.** If a pulse ever goes missing, **Ctrl+Alt+Shift+D** or **Save diagnostics snapshot** in the tray menu writes what Windows reports about each pulse to `%LOCALAPPDATA%\NeonMon\diagnostics.log`, so the problem can be traced.
+
+**Full Changelog**: https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/compare/v0.11.0...v0.12.0
 ## v0.11.0
 
 ### What's new

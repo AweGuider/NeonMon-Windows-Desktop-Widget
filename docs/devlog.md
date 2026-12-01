@@ -1,8 +1,30 @@
 # Devlog
 
-How NeonMon grew from a single system-monitor strip into a two-strip desktop widget. Every screenshot below is rendered by the build from that point in history. Newest changes come first.
+How NeonMon grew from a single system-monitor strip into a desktop widget with four pulses. Every screenshot below is rendered by the build from that point in history. Newest changes come first.
 
 [Back to the README](../README.md)
+
+## November 29, 2026: first Notes fixes (v0.12.1)
+
+The first day of using Notes found a few rough edges in typing. Esc used to close the whole pulse along with the note; now it leaves only the note, and the pulse takes the keyboard back so **N** starts the next one. Opening the pulse with a click now gives it the keyboard right away, while opening it by hover still never takes focus from what you are doing. A new note no longer claims to be saving before anything is in it, and the key hints under the note fit a narrow strip. The pointer also stopped flickering over the text: the pulse underneath kept resetting it to an arrow several times a second.
+
+## November 29, 2026: Launcher and Notes (v0.12.0)
+
+NeonMon was built around exactly two strips, and much of its code said so: which pulse moves aside for which, which one reveals when the other hides. Before adding anything, that was generalized to any number of pulses. Each pulse still keeps its own spot along any edge, and a pulse that lands on another moves aside to the nearest free place.
+
+The first new pulse is the Launcher, for the shortcuts that live on the desktop or deep in a folder and never earn a taskbar slot. It is a grid of tiles for apps, shortcuts, files, folders and links. Drop something on it to add it, drag tiles to reorder, and right-click to rename or remove. A target that no longer exists shows as missing instead of doing nothing when clicked. Tiles open through Windows the same way a double-click in Explorer does; NeonMon never runs typed command lines.
+
+![Launcher pulse, large layout](images/history-launcher.png)
+
+The second is Notes: quick notes on the screen edge, typed straight into the strip. The strips never take keyboard focus, so typing happens in a small text box laid over the note, which hands focus back when it closes. Notes can be pinned, reordered, sorted, color-tagged, searched and archived, and **Ctrl+Alt+N** starts one from anywhere.
+
+![Notes pulse, small layout](images/history-notes.png)
+
+Both are off until you turn them on in **Settings → General → Pulses**. With four pulses the hidden tabs line up along the edge:
+
+![System, Quota, Launcher and Notes hidden tabs, docked to the bottom edge](images/history-four-tabs.png)
+
+Two smaller things came with them. A pulse that is turned off now costs nothing while NeonMon runs. And because a pulse went missing a few times during testing, **Ctrl+Alt+Shift+D** now saves a diagnostics snapshot: where each pulse is, whether it is on a monitor, and which windows cover it.
 
 ## November 28, 2026: setup help, monitors, and fixes (v0.11.0)
 

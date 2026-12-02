@@ -798,6 +798,14 @@ internal static class Program
         var peek = Peek() == "a,b,c" && !sets.TogglePeek(Id("d")) && sets.Profiles[1].PeekChosen && Peek() == "a,b,c";
         sets.ReplacePeek(Id("b"), Id("d"));
         peek &= Peek() == "a,c,d" && sets.TogglePeek(Id("a")) && Peek() == "c,d";
+        // Undoing an add into Always puts the entry back where it was in its profiles; undoing a new one drops it.
+        var moved = sets.Add("x", "x", true, int.MaxValue, out var undoMove) == LauncherAdd.Added && sets.Always.SequenceEqual([Id("x")])
+            && sets.Profiles.All(profile => !profile.Entries.Contains(Id("x")));
+        undoMove?.Invoke();
+        moved &= sets.Always.Count == 0 && sets.Profiles[0].Entries.SequenceEqual([Id("x")]);
+        moved &= sets.Add("y", "y", false, int.MaxValue, out var undoNew) == LauncherAdd.Added && sets.Profiles[1].Entries.Contains(Id("y"));
+        undoNew?.Invoke();
+        moved &= sets.Entries.All(entry => entry.Target != "y") && Peek() == "c,d";
         var gone = sets.Entries.First(entry => entry.Target == "d");
         var removal = sets.Remove(gone.Id);
         var removed = removal is { Dropped: true } && sets.Find(gone.Id) is null;
@@ -808,7 +816,7 @@ internal static class Program
         undoDelete?.Invoke();
         var back = sets.Profiles.Count == 2 && sets.Entries.Count == 5 && sets.ActiveProfile == "g";
 
-        return migrated && roundTrip && repaired && listedAgain && exclusive && peek && removed && restored && deleted && back;
+        return migrated && roundTrip && repaired && listedAgain && exclusive && peek && moved && removed && restored && deleted && back;
     }
 
     private static bool SelfTestLauncherTargets()

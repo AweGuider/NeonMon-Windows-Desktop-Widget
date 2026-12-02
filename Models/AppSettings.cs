@@ -186,8 +186,12 @@ internal sealed class LauncherSettings : StripSettings
 
     // Adds a target to Always or the current profile. A target the launcher already has is listed again instead of
     // copied, and joining Always takes it out of every profile, since an entry is in Always or in profiles, never both.
-    public LauncherAdd Add(string target, string name, bool always, int at)
+    public LauncherAdd Add(string target, string name, bool always, int at) => Add(target, name, always, at, out _);
+
+    // The undo also puts an entry that joined Always back into the profiles it left.
+    public LauncherAdd Add(string target, string name, bool always, int at, out Action? undo)
     {
+        undo = null;
         if (CurrentProfile is not { } profile)
         {
             return LauncherAdd.Full;
@@ -211,16 +215,39 @@ internal sealed class LauncherSettings : StripSettings
             Entries.Add(entry);
         }
 
+        var left = new List<(LauncherProfile Profile, int Index, bool Picked)>();
         if (always)
         {
             foreach (var other in Profiles)
             {
+                var index = other.Entries.IndexOf(entry.Id);
                 other.Entries.Remove(entry.Id);
-                other.PeekPicks.Remove(entry.Id);
+                var picked = other.PeekPicks.Remove(entry.Id);
+                if (index >= 0)
+                {
+                    left.Add((other, index, picked));
+                }
             }
         }
 
         set.Insert(Math.Clamp(at, 0, set.Count), entry.Id);
+        undo = () =>
+        {
+            ShowIn(entry.Id, always ? null : profile.Id, false);
+            foreach (var (other, index, picked) in left)
+            {
+                other.Entries.Insert(Math.Min(index, other.Entries.Count), entry.Id);
+                if (picked && other.PeekPicks.Count < MaxPeekPicks)
+                {
+                    other.PeekPicks.Add(entry.Id);
+                }
+            }
+
+            if (Memberships(entry.Id) == 0)
+            {
+                Entries.Remove(entry);
+            }
+        };
         return LauncherAdd.Added;
     }
 

@@ -245,6 +245,7 @@ internal sealed class LauncherLinkDialog : Form
 
         Shown += (_, _) =>
         {
+            Activate();
             var first = (_address ?? _name).Box;
             first.Focus();
             first.SelectAll();

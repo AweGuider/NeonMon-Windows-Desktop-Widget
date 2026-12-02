@@ -468,6 +468,8 @@ internal sealed class NeonMonContext : ApplicationContext
                 menu.Items.Add(new ToolStripMenuItem(launcher.MenuTileInPeek ? "Remove from &Peek" : "Show in &Peek", null, (_, _) => launcher.ToggleMenuTilePeek()));
             }
             menu.Items.Add(new ToolStripSeparator());
+            menu.Items.AddRange([.. LauncherAddItems(launcher)]);
+            menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("Re&move" + launcher.MenuTileRemoveText["Remove".Length..], null, (_, _) => launcher.RemoveMenuTile())
             {
                 ShortcutKeys = Keys.Delete,
@@ -510,6 +512,8 @@ internal sealed class NeonMonContext : ApplicationContext
             }
 
             menu.Items.Add(colour);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.AddRange([.. LauncherAddItems(launcher)]);
             menu.Items.Add(new ToolStripSeparator());
             var left = new ToolStripMenuItem("Move &left") { Tag = MoveTag, ShortcutKeys = Keys.Control | Keys.Left, ShortcutKeyDisplayString = "Ctrl+Left" };
             var right = new ToolStripMenuItem("Move r&ight") { Tag = MoveTag, ShortcutKeys = Keys.Control | Keys.Right, ShortcutKeyDisplayString = "Ctrl+Right" };
@@ -562,6 +566,34 @@ internal sealed class NeonMonContext : ApplicationContext
             launcher.RestorePulseMenu();
         };
         return menu;
+    }
+
+    private IEnumerable<ToolStripItem> LauncherAddItems(LauncherPulseForm launcher)
+    {
+        foreach (var place in launcher.MenuPlaces)
+        {
+            var name = place.Name.Replace("&", "&&");
+            if (place.Full)
+            {
+                yield return new ToolStripMenuItem($"{name} is full ({place.Capacity})") { Enabled = false };
+                continue;
+            }
+
+            // Posted twice so it runs after the closing menu has handed the focus back, which would take it from the picker.
+            void Add(Func<(string Target, string Name)?> pick) =>
+                launcher.BeginInvoke(() => launcher.BeginInvoke(() => launcher.AddFromMenu(place, pick)));
+
+            var add = new ToolStripMenuItem($"&Add to {name}");
+            if (add.DropDown is ToolStripDropDownMenu kinds)
+            {
+                kinds.ShowImageMargin = false;
+            }
+
+            add.DropDownItems.Add("&File or app…", null, (_, _) => Add(() => PickLauncherFile(launcher, $"Add a file or app to {place.Name}")));
+            add.DropDownItems.Add("F&older…", null, (_, _) => Add(() => PickLauncherFolder(launcher, $"Add a folder to {place.Name}")));
+            add.DropDownItems.Add("&Web or app link…", null, (_, _) => Add(() => PickLauncherLink(launcher, $"Add a link to {place.Name}")));
+            yield return add;
+        }
     }
 
     private const string MoveTag = "move";
@@ -677,12 +709,19 @@ internal sealed class NeonMonContext : ApplicationContext
         ApplyMenuStyle(menu);
         menu.Items.Add(new ToolStripMenuItem(Pulses.First(pulse => ReferenceEquals(pulse.Form, target)).Name.ToUpperInvariant()) { Enabled = false });
 
-        var stripItems = new List<ToolStripItem>
+        var stripItems = new List<ToolStripItem>();
+        if (ReferenceEquals(target, LauncherForm) && LauncherForm.MenuPlaces.Count > 0)
         {
+            stripItems.AddRange(LauncherAddItems(LauncherForm));
+            stripItems.Add(new ToolStripSeparator());
+        }
+
+        stripItems.AddRange(
+        [
             new ToolStripMenuItem("Open", null, (_, _) => target.SetRevealState(RevealState.Open)),
             new ToolStripMenuItem("Hide", null, (_, _) => target.SetRevealState(RevealState.Hidden)),
             new ToolStripSeparator()
-        };
+        ]);
 
         var sizeMenu = new ToolStripMenuItem("Size");
         foreach (var size in target.SizeChoices)
@@ -1080,22 +1119,32 @@ internal sealed class NeonMonContext : ApplicationContext
             return;
         }
 
-        if (folder)
+        var picked = folder ? PickLauncherFolder(_settingsForm, "Add a folder to the launcher") : PickLauncherFile(_settingsForm, "Add to the launcher");
+        if (picked is var (target, name))
         {
-            using var picker = new FolderBrowserDialog { Description = "Add a folder to the launcher", UseDescriptionForTitle = true };
-            if (picker.ShowDialog(_settingsForm) == DialogResult.OK && LauncherTargets.TryNormalize(picker.SelectedPath, out var target))
-            {
-                AddLauncherEntry(target, LauncherTargets.DefaultName(target));
-            }
-
-            return;
+            AddLauncherEntry(target, name);
         }
+    }
 
-        using var dialog = new OpenFileDialog { Title = "Add to the launcher", DereferenceLinks = false, Filter = "All files|*.*" };
-        if (dialog.ShowDialog(_settingsForm) == DialogResult.OK && LauncherTargets.TryNormalize(dialog.FileName, out var file))
-        {
-            AddLauncherEntry(file, LauncherTargets.DefaultName(file));
-        }
+    private static (string Target, string Name)? PickLauncherFolder(IWin32Window? owner, string title)
+    {
+        using var picker = new FolderBrowserDialog { Description = title, UseDescriptionForTitle = true };
+        return picker.ShowDialog(owner) == DialogResult.OK && LauncherTargets.TryNormalize(picker.SelectedPath, out var target)
+            ? (target, LauncherTargets.DefaultName(target)) : null;
+    }
+
+    private static (string Target, string Name)? PickLauncherFile(IWin32Window? owner, string title)
+    {
+        using var dialog = new OpenFileDialog { Title = title, DereferenceLinks = false, Filter = "All files|*.*" };
+        return dialog.ShowDialog(owner) == DialogResult.OK && LauncherTargets.TryNormalize(dialog.FileName, out var file)
+            ? (file, LauncherTargets.DefaultName(file)) : null;
+    }
+
+    private (string Target, string Name)? PickLauncherLink(IWin32Window? owner, string title)
+    {
+        // WinForms sets the owner after creating the window, so a dialog over a topmost pulse would open below it.
+        using var dialog = new LauncherLinkDialog(title, "", "", _trayIcon) { TopMost = owner is WidgetForm };
+        return dialog.ShowDialog(owner) == DialogResult.OK ? (dialog.Target, dialog.EntryName) : null;
     }
 
     private void AddLauncherLink()
@@ -1105,10 +1154,9 @@ internal sealed class NeonMonContext : ApplicationContext
             return;
         }
 
-        using var dialog = new LauncherLinkDialog("Add a link", "", "", _trayIcon);
-        if (dialog.ShowDialog(_settingsForm) == DialogResult.OK)
+        if (PickLauncherLink(_settingsForm, "Add a link") is var (target, name))
         {
-            AddLauncherEntry(dialog.Target, dialog.EntryName);
+            AddLauncherEntry(target, name);
         }
     }
 

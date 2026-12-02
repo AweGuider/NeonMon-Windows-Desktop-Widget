@@ -69,6 +69,8 @@ internal sealed class LauncherPulseForm : WidgetForm
     private const int AddPill = -1;
     private Rectangle _undoHitArea;
     private OverlayTextBox? _renameBox;
+    private bool _adding;
+    private bool _holdUndo;
     private int _renameIndex = -1;
 
     private sealed record Resolved(Bitmap? Icon, bool Available, int Pixels);
@@ -94,6 +96,9 @@ internal sealed class LauncherPulseForm : WidgetForm
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal ContextMenuStrip? TileMenu { get; set; }
+
+    // Where the menus add entries: the section, pill or active profile under the right-click.
+    internal IReadOnlyList<LauncherPlace> MenuPlaces { get; private set; } = [];
 
     // The tile the tile menu was opened on.
     internal int MenuTileIndex { get; private set; } = -1;
@@ -209,7 +214,8 @@ internal sealed class LauncherPulseForm : WidgetForm
 
     private float DpiScale => DeviceDpi / 96f;
 
-    protected override bool HoldsOpen => _externalDrag || _dragIndex >= 0 || _pillDrag >= 0 || _renameBox is { IsDisposed: false };
+    protected override bool HoldsOpen => _externalDrag || _dragIndex >= 0 || _pillDrag >= 0 || _renameBox is { IsDisposed: false }
+        || _adding || _holdUndo;
 
     // Renders use Windows stock icons with fixed availability, so previews never touch real targets.
     internal void UseSample(IReadOnlyList<LauncherTile> tiles)
@@ -832,7 +838,7 @@ internal sealed class LauncherPulseForm : WidgetForm
             graphics.DrawPath(pen, path);
         }
 
-        var text = always ? "Drop here to keep it in every profile" : $"Drop apps, files or links here for {Profile?.Name}";
+        var text = always ? "Drop here to keep it in every profile" : $"Drop or right-click to add to {Profile?.Name}";
         DrawCenteredText(graphics, text, DetailFont, Muted, Rectangle.Round(row));
     }
 
@@ -1522,12 +1528,75 @@ internal sealed class LauncherPulseForm : WidgetForm
             var pill = open ? PillAt(PointToClient(screen)) : -1;
             MenuTileIndex = index;
             _menuPillId = pill >= 0 && _pills[pill].Profile >= 0 ? _settings.Profiles[_pills[pill].Profile].Id : null;
+            MenuPlaces = PlacesAt(PointToClient(screen), open, index);
             ContextMenuStrip = index >= 0 && TileMenu is not null ? TileMenu
                 : MenuPillIndex >= 0 && PillMenu is not null ? PillMenu
                 : PulseMenu;
         }
 
         base.WndProc(ref message);
+    }
+
+    // An empty Always has no row to right-click, so the pulse menu offers it beside the active profile.
+    private IReadOnlyList<LauncherPlace> PlacesAt(Point point, bool open, int tile) =>
+        MenuPill is { } pill ? [Place(pill)]
+        : open && point.Y >= HeaderHeight * DpiScale && SectionAt(point) ? [Place(null)]
+        : tile < 0 && _settings.Always.Count == 0 ? [Place(Profile), Place(null)]
+        : [Place(Profile)];
+
+    private LauncherPlace Place(LauncherProfile? profile)
+    {
+        var capacity = LauncherSettings.SetCapacity(profile is null);
+        return new LauncherPlace(profile?.Name ?? "Always", profile?.Id, (profile?.Entries ?? _settings.Always).Count >= capacity, capacity);
+    }
+
+    // Runs a picker over the pulse, which stays open behind it, and adds what was picked to the end of the place. Adding
+    // to another profile switches to it, so the new tile is in view beside its Undo.
+    internal void AddFromMenu(LauncherPlace place, Func<(string Target, string Name)?> pick)
+    {
+        (string Target, string Name)? picked;
+        _adding = true;
+        try
+        {
+            picked = pick();
+        }
+        finally
+        {
+            _adding = false;
+            ScheduleCollapse();
+        }
+
+        if (picked is not var (target, name))
+        {
+            return;
+        }
+
+        var always = place.Profile is null;
+        var previous = _settings.ActiveProfile;
+        if (!always)
+        {
+            _settings.ActiveProfile = place.Profile;
+        }
+
+        var outcome = _settings.Add(target, name, always, int.MaxValue, out var undo);
+        if (outcome != LauncherAdd.Added)
+        {
+            _settings.ActiveProfile = previous;
+            ShowNotice(outcome == LauncherAdd.Full ? $"{place.Name} is full: {place.Capacity} entries. Remove some to add more." : $"{name} is already here.");
+            return;
+        }
+
+        CancelReorder();
+        _hoverIndex = -1;
+        var shown = LauncherSettings.ShownCapacity(_settings.Size, always);
+        OfferUndo(_settings.SetOf(always).Count > shown ? $"Added \"{name}\". {_settings.Size} shows {shown} of {place.Name}" : $"Added \"{name}\" to {place.Name}", () =>
+        {
+            _settings.ActiveProfile = previous;
+            undo?.Invoke();
+        });
+        _holdUndo = true;
+        CommitEntries();
+        SetRevealState(RevealState.Open);
     }
 
     private LauncherEntry? MenuTileEntry => MenuTileIndex >= 0 && MenuTileIndex < _view.Count ? _view[MenuTileIndex] : null;
@@ -1736,6 +1805,7 @@ internal sealed class LauncherPulseForm : WidgetForm
     private void OfferUndo(string text, Action restore)
     {
         _undo = (text, restore);
+        _holdUndo = false;
         _undoTimer.Stop();
         _undoTimer.Interval = (int)UndoTime.TotalMilliseconds;
         _undoTimer.Start();
@@ -1762,6 +1832,12 @@ internal sealed class LauncherPulseForm : WidgetForm
         }
 
         _undo = null;
+        if (_holdUndo)
+        {
+            _holdUndo = false;
+            ScheduleCollapse();
+        }
+
         Invalidate();
     }
 
@@ -1949,6 +2025,9 @@ internal sealed class LauncherPulseForm : WidgetForm
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(nint window);
 }
+
+// Always when Profile is null.
+internal sealed record LauncherPlace(string Name, string? Profile, bool Full, int Capacity);
 
 internal sealed record LauncherTile(string Name, string Target, Bitmap? Icon, bool Available)
 {

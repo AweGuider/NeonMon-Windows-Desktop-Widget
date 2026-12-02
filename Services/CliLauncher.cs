@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 
 namespace NeonMon.Services;
 
@@ -10,7 +11,32 @@ internal static class CliLauncher
     // execution policy blocks. The full path to claude.exe or claude.cmd avoids it.
     public static string? ClaudeCommand() => CliLocator.FindClaude() is { } claude ? Invoke(claude.Path) : null;
 
-    public static string? CodexCommand() => CodexAppServerReader.FindCodexExecutable() is { } executable ? Invoke(executable) : null;
+    public static string? CodexCommand() =>
+        CodexAppServerReader.FindCodexExecutable() is { } executable ? Invoke(CodexEntrypoint(executable)) : null;
+
+    // winget's codex.exe can be a hardlink to a package file with another name, and Codex refuses to start its
+    // background server unless it runs under the name its package metadata gives.
+    internal static string CodexEntrypoint(string executable)
+    {
+        try
+        {
+            var target = File.ResolveLinkTarget(executable, returnFinalTarget: true)?.FullName ?? executable;
+            var directory = Path.GetDirectoryName(target)!;
+            using var metadata = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "codex-package.json")));
+            if (QuotaJson.ReadString(metadata.RootElement, "entrypoint") is { } name
+                && name == Path.GetFileName(name)
+                && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                && Path.Combine(directory, name) is var entrypoint && File.Exists(entrypoint))
+            {
+                return entrypoint;
+            }
+        }
+        catch
+        {
+        }
+
+        return executable;
+    }
 
     public static string Invoke(string executable, string? arguments = null) =>
         $"& '{executable.Replace("'", "''")}'" + (arguments is null ? "" : $" {arguments}");

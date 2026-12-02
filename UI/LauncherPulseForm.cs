@@ -265,6 +265,36 @@ internal sealed class LauncherPulseForm : WidgetForm
             _hoverIndex = -1;
             _hoverPill = -1;
             CancelReorder();
+            if (state == RevealState.Hidden)
+            {
+                ReturnFocus();
+            }
+        }
+    }
+
+    private nint _previousForeground;
+
+    // A click on a pill lends the Launcher the keyboard, so Ctrl+Left and Ctrl+Right reach it instead of the app
+    // behind; hiding gives the keyboard back to that app. Hovering never takes focus.
+    private void Engage()
+    {
+        var foreground = GetForegroundWindow();
+        if (foreground == Handle)
+        {
+            return;
+        }
+
+        _previousForeground = foreground;
+        SetForegroundWindow(Handle);
+    }
+
+    private void ReturnFocus()
+    {
+        var previous = _previousForeground;
+        _previousForeground = nint.Zero;
+        if (previous != nint.Zero && GetForegroundWindow() == Handle)
+        {
+            SetForegroundWindow(previous);
         }
     }
 
@@ -1261,6 +1291,7 @@ internal sealed class LauncherPulseForm : WidgetForm
                 SwitchProfile(_settings.Profiles[_pills[pill].Profile].Id);
             }
 
+            Engage();
             return true;
         }
 
@@ -1911,6 +1942,12 @@ internal sealed class LauncherPulseForm : WidgetForm
 
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int key);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(nint window);
 }
 
 internal sealed record LauncherTile(string Name, string Target, Bitmap? Icon, bool Available)

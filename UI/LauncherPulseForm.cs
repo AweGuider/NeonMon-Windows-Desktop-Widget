@@ -51,7 +51,8 @@ internal sealed class LauncherPulseForm : WidgetForm
     private Point _dragPoint;
     private bool _externalDrag;
     private bool _externalFull;
-    private LauncherRemoval? _undo;
+    // The last change that can be taken back: what the bar says and how to put it back.
+    private (string Text, Action Restore)? _undo;
 
     // What Open shows: the Always entries that fit one row, then the active profile's that fit two rows. Indexes into
     // it are what hover, press, drag and the tile menu refer to.
@@ -60,6 +61,8 @@ internal sealed class LauncherPulseForm : WidgetForm
     private List<LauncherEntry> _peek = [];
     private readonly List<(RectangleF Bounds, int Profile)> _pills = [];
     private int _hoverPill = -1;
+    private int _pillDrag = -1;
+    private int _pillSlot = -1;
     private const int AddPill = -1;
     private Rectangle _undoHitArea;
     private OverlayTextBox? _renameBox;
@@ -200,7 +203,7 @@ internal sealed class LauncherPulseForm : WidgetForm
 
     private float DpiScale => DeviceDpi / 96f;
 
-    protected override bool HoldsOpen => _externalDrag || _dragIndex >= 0 || _renameBox is { IsDisposed: false };
+    protected override bool HoldsOpen => _externalDrag || _dragIndex >= 0 || _pillDrag >= 0 || _renameBox is { IsDisposed: false };
 
     // Renders use Windows stock icons with fixed availability, so previews never touch real targets.
     internal void UseSample(IReadOnlyList<LauncherTile> tiles)
@@ -592,6 +595,7 @@ internal sealed class LauncherPulseForm : WidgetForm
 
         DrawPills(graphics);
         DrawSection(graphics, false);
+        DrawPillDrag(graphics);
 
         if (_dragIndex >= 0)
         {
@@ -613,7 +617,7 @@ internal sealed class LauncherPulseForm : WidgetForm
 
         if (_undo is { } undo)
         {
-            DrawUndo(graphics, undo.Entry.Name);
+            DrawUndo(graphics, undo.Text);
         }
     }
 
@@ -708,6 +712,14 @@ internal sealed class LauncherPulseForm : WidgetForm
 
             var profile = _settings.Profiles[index];
             var color = ProfileColor(profile);
+            if (index == _pillDrag)
+            {
+                using var ghost = RoundedRectangle(bounds, bounds.Height / 2f);
+                using var faint = new Pen(Color.FromArgb(70, color), Math.Max(1f, DpiScale)) { DashStyle = DashStyle.Dash };
+                graphics.DrawPath(faint, ghost);
+                continue;
+            }
+
             if (bounds.Width <= 10 * DpiScale + 0.5f)
             {
                 using var dot = new SolidBrush(hover ? color : Color.FromArgb(200, color));
@@ -736,6 +748,35 @@ internal sealed class LauncherPulseForm : WidgetForm
             var text = RectangleF.FromLTRB(bounds.Left + 19 * DpiScale, bounds.Top, bounds.Right, bounds.Bottom);
             DrawCenteredText(graphics, name, HeaderFont, hover ? Foreground : Muted, Rectangle.Round(text));
         }
+    }
+
+    // While a pill is dragged: a cyan bar where it will land, and the pill itself following the pointer.
+    private void DrawPillDrag(Graphics graphics)
+    {
+        if (_pillDrag < 0 || _pillDrag >= _settings.Profiles.Count)
+        {
+            return;
+        }
+
+        var profiles = _pills.Where(item => item.Profile >= 0).ToList();
+        var x = _pillSlot < profiles.Count ? profiles[_pillSlot].Bounds.Left - PillGap / 2f * DpiScale : profiles[^1].Bounds.Right + PillGap / 2f * DpiScale;
+        var top = (PillsTop + 1) * DpiScale;
+        using (var bar = new SolidBrush(Cyan))
+        {
+            graphics.FillRectangle(bar, x - DpiScale, top, 2 * DpiScale, 20 * DpiScale);
+        }
+
+        var profile = _settings.Profiles[_pillDrag];
+        var color = ProfileColor(profile);
+        var name = profile.Name.ToUpperInvariant();
+        var width = graphics.MeasureString(name, HeaderFont).Width + 16 * DpiScale;
+        var lifted = new RectangleF(_dragPoint.X - width / 2f, top - 4 * DpiScale, width, 20 * DpiScale);
+        using var path = RoundedRectangle(lifted, lifted.Height / 2f);
+        using var fill = new SolidBrush(Color.FromArgb(240, 12, 18, 26));
+        using var pen = new Pen(Color.FromArgb(200, color), Math.Max(1f, DpiScale));
+        graphics.FillPath(fill, path);
+        graphics.DrawPath(pen, path);
+        DrawCenteredText(graphics, name, HeaderFont, color, Rectangle.Round(lifted));
     }
 
     private int PillAt(Point point)
@@ -879,7 +920,7 @@ internal sealed class LauncherPulseForm : WidgetForm
         DrawCenteredText(graphics, lines[1], LabelFont, Foreground, Rectangle.Round(new RectangleF(pill.Left, top + lineHeight, pill.Width, lineHeight)));
     }
 
-    private void DrawUndo(Graphics graphics, string name)
+    private void DrawUndo(Graphics graphics, string text)
     {
         var height = 24 * DpiScale;
         var bar = new RectangleF(Inset * DpiScale, Height - Inset / 2f * DpiScale - height, Width - 2 * Inset * DpiScale, height);
@@ -891,7 +932,7 @@ internal sealed class LauncherPulseForm : WidgetForm
             graphics.DrawPath(border, path);
         }
 
-        DrawText(graphics, $"Removed \"{name}\"", LabelFont, Foreground,
+        DrawText(graphics, text, LabelFont, Foreground,
             new RectangleF(bar.Left + 10 * DpiScale, bar.Top + 5 * DpiScale, bar.Width - 80 * DpiScale, bar.Height));
         var undoWidth = 50 * DpiScale;
         _undoHitArea = Rectangle.Round(new RectangleF(bar.Right - undoWidth - 6 * DpiScale, bar.Top, undoWidth, bar.Height));
@@ -1129,6 +1170,16 @@ internal sealed class LauncherPulseForm : WidgetForm
 
     protected override bool BeginBodyDrag(Point start)
     {
+        if (PillAt(start) is var pill and >= 0 && _pills[pill].Profile >= 0)
+        {
+            _pillDrag = _pills[pill].Profile;
+            _pillSlot = _pillDrag;
+            _dragPoint = start;
+            _hoverPill = -1;
+            Invalidate();
+            return true;
+        }
+
         var index = TileAt(start);
         if (index < 0)
         {
@@ -1146,6 +1197,14 @@ internal sealed class LauncherPulseForm : WidgetForm
 
     protected override void MoveBodyDrag(Point point)
     {
+        if (_pillDrag >= 0)
+        {
+            _dragPoint = point;
+            _pillSlot = _pills.Count(item => item.Profile >= 0 && item.Bounds.Left + item.Bounds.Width / 2f < point.X);
+            Invalidate();
+            return;
+        }
+
         if (_dragIndex < 0)
         {
             return;
@@ -1166,6 +1225,22 @@ internal sealed class LauncherPulseForm : WidgetForm
 
     protected override void EndBodyDrag(Point point)
     {
+        if (_pillDrag >= 0)
+        {
+            var moved = _pillDrag;
+            var landing = _pillSlot > moved ? _pillSlot - 1 : _pillSlot;
+            _pillDrag = -1;
+            _pillSlot = -1;
+            if (landing >= 0 && landing != moved)
+            {
+                _settings.MoveProfile(moved, landing);
+                CommitEntries();
+            }
+
+            Invalidate();
+            return;
+        }
+
         if (_dragIndex < 0)
         {
             return;
@@ -1190,6 +1265,8 @@ internal sealed class LauncherPulseForm : WidgetForm
 
     private void CancelReorder()
     {
+        _pillDrag = -1;
+        _pillSlot = -1;
         if (_dragIndex < 0)
         {
             return;
@@ -1210,15 +1287,161 @@ internal sealed class LauncherPulseForm : WidgetForm
         {
             var packed = message.LParam.ToInt64();
             var screen = new Point((short)(packed & 0xFFFF), (short)((packed >> 16) & 0xFFFF));
-            var index = State == RevealState.Open && packed != -1 ? TileAt(PointToClient(screen)) : -1;
+            var open = State == RevealState.Open && packed != -1;
+            var index = open ? TileAt(PointToClient(screen)) : -1;
+            var pill = open ? PillAt(PointToClient(screen)) : -1;
             MenuTileIndex = index;
-            ContextMenuStrip = index >= 0 && TileMenu is not null ? TileMenu : PulseMenu;
+            MenuPillIndex = pill >= 0 ? _pills[pill].Profile : -1;
+            ContextMenuStrip = index >= 0 && TileMenu is not null ? TileMenu
+                : MenuPillIndex >= 0 && PillMenu is not null ? PillMenu
+                : PulseMenu;
         }
 
         base.WndProc(ref message);
     }
 
     private LauncherEntry? MenuTileEntry => MenuTileIndex >= 0 && MenuTileIndex < _view.Count ? _view[MenuTileIndex] : null;
+
+    // Remove only deletes an entry no other set lists; otherwise it says which set it leaves.
+    internal string MenuTileRemoveText => MenuTileEntry is { } entry && !_settings.Always.Contains(entry.Id) && _settings.Memberships(entry.Id) > 1
+        ? $"Remove from {Profile?.Name}" : "Remove";
+
+    internal IReadOnlyList<(string Name, Color Color, string? Profile, bool Shown)> MenuTileSets => MenuTileEntry is not { } entry ? []
+        : [("Always", Cyan, null, _settings.Always.Contains(entry.Id)),
+           .. _settings.Profiles.Select(profile => (profile.Name, ProfileColor(profile), (string?)profile.Id, profile.Entries.Contains(entry.Id)))];
+
+    internal void ShowMenuTileIn(string? profile, bool show)
+    {
+        if (MenuTileEntry is not { } entry)
+        {
+            return;
+        }
+
+        // Unticking the only set an entry is in removes it, with the same Undo as Remove.
+        if (!show && _settings.Memberships(entry.Id) <= 1)
+        {
+            RemoveMenuTile();
+            return;
+        }
+
+        if (!_settings.ShowIn(entry.Id, profile, show))
+        {
+            var name = profile is null ? "Always" : _settings.Profiles.First(other => other.Id == profile).Name;
+            ShowNotice($"{name} is full: {LauncherSettings.SetCapacity(profile is null)} entries. Remove some to add more.");
+            return;
+        }
+
+        CommitEntries();
+    }
+
+    internal bool MenuTileInPeek => MenuTileEntry is { } entry && Profile?.PeekPicks.Contains(entry.Id) == true;
+
+    internal void ToggleMenuTilePeek()
+    {
+        if (MenuTileEntry is not { } entry || Profile is not { } profile)
+        {
+            return;
+        }
+
+        var before = profile.PeekPicks.ToList();
+        var (_, replaced) = _settings.TogglePeek(entry.Id);
+        if (replaced is not null && _settings.Find(replaced) is { } old)
+        {
+            OfferUndo($"{entry.Name} replaced {old.Name} in Peek", () => profile.PeekPicks = before);
+        }
+
+        CommitEntries();
+    }
+
+    // ---- profile pill menu ----
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal ContextMenuStrip? PillMenu { get; set; }
+
+    // The profile the pill menu was opened on.
+    internal int MenuPillIndex { get; private set; } = -1;
+
+    private LauncherProfile? MenuPill => MenuPillIndex >= 0 && MenuPillIndex < _settings.Profiles.Count ? _settings.Profiles[MenuPillIndex] : null;
+
+    internal string MenuPillName => MenuPill?.Name ?? "";
+
+    internal bool CanMovePill(int delta) => MenuPill is not null && MenuPillIndex + delta >= 0 && MenuPillIndex + delta < _settings.Profiles.Count;
+
+    internal bool CanAddProfile => _settings.Profiles.Count < LauncherSettings.MaxProfiles;
+
+    internal bool CanDeletePill => MenuPill is not null && _settings.Profiles.Count > 1;
+
+    // Every profile colour, whether it is this profile's, and which other profile already uses it.
+    internal IReadOnlyList<(NoteColor Color, Color Shade, bool Current, string? UsedBy)> MenuPillColors => MenuPill is not { } pill ? []
+        : [.. LauncherSettings.ProfileColorOrder.Select(color => (color, NotesPulseForm.TagColor(color), pill.Color == color,
+            _settings.Profiles.FirstOrDefault(other => other != pill && other.Color == color)?.Name))];
+
+    internal void SetMenuPillColor(NoteColor color)
+    {
+        if (MenuPill is { } pill && _settings.Profiles.All(other => other == pill || other.Color != color))
+        {
+            pill.Color = color;
+            CommitEntries();
+        }
+    }
+
+    internal void MoveMenuPill(int delta)
+    {
+        if (CanMovePill(delta))
+        {
+            _settings.MoveProfile(MenuPillIndex, MenuPillIndex + delta);
+            CommitEntries();
+        }
+    }
+
+    internal void AddProfileFromMenu() => AddProfile();
+
+    internal void DeleteMenuPill()
+    {
+        if (MenuPill is not { } pill || _settings.DeleteProfile(pill.Id) is not { } restore)
+        {
+            return;
+        }
+
+        OfferUndo($"Deleted {pill.Name}", restore);
+        CommitEntries();
+    }
+
+    internal void RenameMenuPill()
+    {
+        var at = _pills.FindIndex(item => item.Profile == MenuPillIndex);
+        if (MenuPill is not { } pill || at < 0)
+        {
+            return;
+        }
+
+        _renameBox?.Close();
+        var bounds = _pills[at].Bounds;
+        var width = Math.Max(bounds.Width, 120 * DpiScale);
+        var box = new OverlayTextBox(pill.Name, RectangleToScreen(Rectangle.Round(new RectangleF(bounds.Left, bounds.Top, width, bounds.Height))), HeaderFont,
+            new OverlayTextOptions(Alignment: HorizontalAlignment.Left));
+        box.Finished += (name, end) =>
+        {
+            if (end == OverlayTextEnd.Commit && !string.IsNullOrWhiteSpace(name))
+            {
+                pill.Name = name.Trim()[..Math.Min(name.Trim().Length, 20)];
+                CommitEntries();
+            }
+        };
+        box.FormClosed += (_, _) =>
+        {
+            if (ReferenceEquals(_renameBox, box))
+            {
+                _renameBox = null;
+            }
+
+            Invalidate();
+            ScheduleCollapse();
+        };
+        _renameBox = box;
+        box.ShowOver();
+        Invalidate();
+    }
 
     internal bool MenuTileIsLink => MenuTileEntry is { } entry && LauncherTargets.IsLink(entry.Target, out _);
 
@@ -1245,11 +1468,16 @@ internal sealed class LauncherPulseForm : WidgetForm
             return;
         }
 
-        _undo = removal;
+        OfferUndo($"Removed \"{entry.Name}\"", () => _settings.Restore(removal));
+        CommitEntries();
+    }
+
+    private void OfferUndo(string text, Action restore)
+    {
+        _undo = (text, restore);
         _undoTimer.Stop();
         _undoTimer.Interval = (int)UndoTime.TotalMilliseconds;
         _undoTimer.Start();
-        CommitEntries();
     }
 
     private void RestoreUndo()
@@ -1259,8 +1487,8 @@ internal sealed class LauncherPulseForm : WidgetForm
             return;
         }
 
-        _settings.Restore(undo);
         ClearUndo();
+        undo.Restore();
         CommitEntries();
     }
 

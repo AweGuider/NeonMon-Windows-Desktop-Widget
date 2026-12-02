@@ -699,7 +699,31 @@ internal static class Program
             && broken.Profiles[1].Color == NoteColor.Amber && broken.Profiles[2].Color == NoteColor.Blue
             && broken.Profiles[1].Entries.SequenceEqual(["c", "d", "e"]) && broken.NextFreeColor() == NoteColor.Pink;
 
-        return migrated && roundTrip && repaired;
+        // Adding a known target lists it again; Always and profiles exclude each other; a fourth Peek pick replaces the
+        // oldest; removal and profile deletion both come back with their undo.
+        var sets = new LauncherSettings { Entries = [new() { Id = "x", Name = "x", Target = "x" }], Always = [], Profiles = [new() { Id = "w", Name = "Work", Entries = ["x"] }, new() { Id = "g", Name = "Gaming", Color = NoteColor.Violet }], ActiveProfile = "g" };
+        var listedAgain = sets.Add("X", "x", false, 0) == LauncherAdd.Added && sets.Entries.Count == 1 && sets.Profiles[1].Entries.SequenceEqual(["x"])
+            && sets.Add("x", "x", false, 0) == LauncherAdd.AlreadyShown;
+        var exclusive = sets.ShowIn("x", null, true) && sets.Always.SequenceEqual(["x"]) && sets.Profiles.All(profile => profile.Entries.Count == 0)
+            && sets.ShowIn("x", "w", true) && sets.Always.Count == 0 && sets.Profiles[0].Entries.SequenceEqual(["x"]);
+        foreach (var id in new[] { "a", "b", "c", "d" })
+        {
+            sets.Add(id, id, false, int.MaxValue);
+            sets.TogglePeek(sets.Entries.First(entry => entry.Target == id).Id);
+        }
+
+        var peek = sets.Profiles[1].PeekPicks.Select(id => sets.Find(id)!.Target).SequenceEqual(["b", "c", "d"]);
+        var gone = sets.Entries.First(entry => entry.Target == "d");
+        var removal = sets.Remove(gone.Id);
+        var removed = removal is { Dropped: true } && sets.Find(gone.Id) is null;
+        sets.Restore(removal!);
+        var restored = sets.Find(gone.Id) is not null && sets.Profiles[1].Entries[^1] == gone.Id && sets.Profiles[1].PeekPicks.Contains(gone.Id);
+        var undoDelete = sets.DeleteProfile("g");
+        var deleted = undoDelete is not null && sets.Profiles.Count == 1 && sets.Entries.Count == 1 && sets.ActiveProfile == "w";
+        undoDelete?.Invoke();
+        var back = sets.Profiles.Count == 2 && sets.Entries.Count == 5 && sets.ActiveProfile == "g";
+
+        return migrated && roundTrip && repaired && listedAgain && exclusive && peek && removed && restored && deleted && back;
     }
 
     private static bool SelfTestLauncherTargets()

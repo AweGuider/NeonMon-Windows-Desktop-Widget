@@ -25,6 +25,7 @@ internal sealed class NeonMonContext : ApplicationContext
     private readonly ContextMenuStrip _quotaMenu;
     private readonly ContextMenuStrip _launcherMenu;
     private readonly ContextMenuStrip _launcherTileMenu;
+    private readonly ContextMenuStrip _launcherPillMenu;
     private readonly LauncherSettings _launcherSettings;
     private readonly bool _launcherSettingsCreated;
     private readonly ContextMenuStrip _notesMenu;
@@ -118,9 +119,11 @@ internal sealed class NeonMonContext : ApplicationContext
         QuotaForm.ContextMenuStrip = _quotaMenu;
         _launcherMenu = CreateMenu(LauncherForm);
         _launcherTileMenu = CreateTileMenu(LauncherForm);
+        _launcherPillMenu = CreatePillMenu(LauncherForm);
         LauncherForm.ContextMenuStrip = _launcherMenu;
         LauncherForm.PulseMenu = _launcherMenu;
         LauncherForm.TileMenu = _launcherTileMenu;
+        LauncherForm.PillMenu = _launcherPillMenu;
         NotesForm.ContextMenuStrip = _notesMenu;
         _trayMenu = CreateTrayMenu();
 
@@ -413,8 +416,26 @@ internal sealed class NeonMonContext : ApplicationContext
                 ShortcutKeys = Keys.Control | Keys.C,
                 ShortcutKeyDisplayString = "Ctrl+C"
             });
+            var showIn = new ToolStripMenuItem("Show in");
+            if (showIn.DropDown is ToolStripDropDownMenu sets)
+            {
+                sets.ShowCheckMargin = true;
+                sets.ShowImageMargin = true;
+            }
+
+            foreach (var (name, color, profile, shown) in launcher.MenuTileSets)
+            {
+                showIn.DropDownItems.Add(new ToolStripMenuItem(name, ColorDot(color), (_, _) => launcher.ShowMenuTileIn(profile, !shown)) { Checked = shown });
+                if (profile is null)
+                {
+                    showIn.DropDownItems.Add(new ToolStripSeparator());
+                }
+            }
+
+            menu.Items.Add(showIn);
+            menu.Items.Add(new ToolStripMenuItem("Show in Peek", null, (_, _) => launcher.ToggleMenuTilePeek()) { Checked = launcher.MenuTileInPeek });
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(new ToolStripMenuItem("Remove", null, (_, _) => launcher.RemoveMenuTile())
+            menu.Items.Add(new ToolStripMenuItem(launcher.MenuTileRemoveText, null, (_, _) => launcher.RemoveMenuTile())
             {
                 ShortcutKeys = Keys.Delete,
                 ShortcutKeyDisplayString = "Del",
@@ -425,6 +446,69 @@ internal sealed class NeonMonContext : ApplicationContext
         menu.Opened += (_, _) => launcher.MenuOpened(menu);
         menu.Closed += (_, args) => launcher.MenuClosed(args.CloseReason);
         return menu;
+    }
+
+    // Right-click on a profile pill: rename, colour, order, a new profile, or delete this one.
+    private ContextMenuStrip CreatePillMenu(LauncherPulseForm launcher)
+    {
+        var menu = new ContextMenuStrip { ShowImageMargin = false };
+        menu.Opening += (_, _) =>
+        {
+            ClearMenu(menu);
+            ApplyMenuStyle(menu);
+            menu.Items.Add(new ToolStripMenuItem(launcher.MenuPillName.ToUpperInvariant()) { Enabled = false });
+            menu.Items.Add(new ToolStripMenuItem("Rename", null, (_, _) => launcher.RenameMenuPill()));
+            var colour = new ToolStripMenuItem("Colour");
+            if (colour.DropDown is ToolStripDropDownMenu colours)
+            {
+                colours.ShowCheckMargin = true;
+                colours.ShowImageMargin = true;
+            }
+
+            foreach (var (color, shade, current, usedBy) in launcher.MenuPillColors)
+            {
+                var picked = color;
+                colour.DropDownItems.Add(new ToolStripMenuItem(usedBy is null ? color.ToString() : $"{color} · {usedBy}", ColorDot(shade),
+                    (_, _) => launcher.SetMenuPillColor(picked)) { Checked = current, Enabled = current || usedBy is null });
+            }
+
+            menu.Items.Add(colour);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(new ToolStripMenuItem("Move left", null, (_, _) => launcher.MoveMenuPill(-1)) { Enabled = launcher.CanMovePill(-1) });
+            menu.Items.Add(new ToolStripMenuItem("Move right", null, (_, _) => launcher.MoveMenuPill(1)) { Enabled = launcher.CanMovePill(1) });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(new ToolStripMenuItem("New profile", null, (_, _) => launcher.AddProfileFromMenu()) { Enabled = launcher.CanAddProfile });
+            menu.Items.Add(new ToolStripMenuItem("Delete profile", null, (_, _) => launcher.DeleteMenuPill())
+            {
+                Enabled = launcher.CanDeletePill,
+                Tag = DarkMenuRenderer.DangerTag,
+                ForeColor = Color.FromArgb(255, 92, 122)
+            });
+        };
+        menu.Opened += (_, _) => launcher.MenuOpened(menu);
+        menu.Closed += (_, args) => launcher.MenuClosed(args.CloseReason);
+        return menu;
+    }
+
+    private static readonly Dictionary<Color, Bitmap> ColorDots = [];
+
+    private static Bitmap ColorDot(Color color)
+    {
+        if (ColorDots.TryGetValue(color, out var dot))
+        {
+            return dot;
+        }
+
+        dot = new Bitmap(16, 16);
+        using (var graphics = Graphics.FromImage(dot))
+        using (var brush = new SolidBrush(color))
+        {
+            graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            graphics.FillEllipse(brush, 4, 4, 8, 8);
+        }
+
+        ColorDots[color] = dot;
+        return dot;
     }
 
     // Windows 11 rounds a popup when asked; Windows 10 ignores the request and keeps square corners.
@@ -2184,6 +2268,7 @@ internal sealed class NeonMonContext : ApplicationContext
             LauncherForm.Dispose();
             _launcherMenu.Dispose();
             _launcherTileMenu.Dispose();
+            _launcherPillMenu.Dispose();
             _notesMenu.Dispose();
             _trayMenu.Dispose();
             _sounds.Dispose();

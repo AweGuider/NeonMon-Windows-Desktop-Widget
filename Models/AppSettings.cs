@@ -263,6 +263,124 @@ internal sealed class LauncherSettings : StripSettings
         }
     }
 
+    // Show in: Always (profile null) or one profile. Joining Always leaves every profile, and joining a profile leaves
+    // Always. Returns false when the set is full.
+    public bool ShowIn(string id, string? profileId, bool show)
+    {
+        var target = profileId is null ? Always : Profiles.FirstOrDefault(profile => profile.Id == profileId)?.Entries;
+        if (target is null || Find(id) is null)
+        {
+            return false;
+        }
+
+        if (!show)
+        {
+            target.Remove(id);
+            foreach (var profile in Profiles.Where(profile => profileId is null || profile.Id == profileId))
+            {
+                profile.PeekPicks.Remove(id);
+            }
+
+            return true;
+        }
+
+        if (target.Contains(id))
+        {
+            return true;
+        }
+
+        if (target.Count >= SetCapacity(profileId is null))
+        {
+            return false;
+        }
+
+        var leaving = profileId is null ? Profiles.Select(profile => profile.Entries) : [Always];
+        foreach (var set in leaving)
+        {
+            set.Remove(id);
+        }
+
+        // An Always entry can be picked for Peek in every profile; once it leaves Always, only its profiles keep the pick.
+        if (profileId is not null)
+        {
+            foreach (var profile in Profiles.Where(profile => profile.Id != profileId && !profile.Entries.Contains(id)))
+            {
+                profile.PeekPicks.Remove(id);
+            }
+        }
+
+        target.Add(id);
+        return true;
+    }
+
+    public int Memberships(string id) => (Always.Contains(id) ? 1 : 0) + Profiles.Count(profile => profile.Entries.Contains(id));
+
+    // Show in Peek for the current profile. A fourth pick replaces the oldest; the replaced id comes back for the notice.
+    public (bool Picked, string? Replaced) TogglePeek(string id)
+    {
+        if (CurrentProfile is not { } profile)
+        {
+            return (false, null);
+        }
+
+        if (profile.PeekPicks.Remove(id))
+        {
+            return (false, null);
+        }
+
+        string? replaced = null;
+        if (profile.PeekPicks.Count >= MaxPeekPicks)
+        {
+            replaced = profile.PeekPicks[0];
+            profile.PeekPicks.RemoveAt(0);
+        }
+
+        profile.PeekPicks.Add(id);
+        return (true, replaced);
+    }
+
+    public void MoveProfile(int from, int to)
+    {
+        if (from < 0 || from >= Profiles.Count)
+        {
+            return;
+        }
+
+        var profile = Profiles[from];
+        Profiles.RemoveAt(from);
+        Profiles.Insert(Math.Clamp(to, 0, Profiles.Count), profile);
+    }
+
+    // Deleting a profile also deletes the entries only it listed; the returned action puts everything back.
+    public Action? DeleteProfile(string id)
+    {
+        var index = Profiles.FindIndex(profile => profile.Id == id);
+        if (index < 0 || Profiles.Count < 2)
+        {
+            return null;
+        }
+
+        var profile = Profiles[index];
+        var wasActive = CurrentProfile == profile;
+        Profiles.RemoveAt(index);
+        var orphans = Entries.Where(entry => profile.Entries.Contains(entry.Id) && Memberships(entry.Id) == 0).ToList();
+        Entries.RemoveAll(orphans.Contains);
+        if (wasActive)
+        {
+            ActiveProfile = Profiles[Math.Min(index, Profiles.Count - 1)].Id;
+        }
+
+        return () =>
+        {
+            Entries.AddRange(orphans.Where(entry => Find(entry.Id) is null));
+            Profiles.Insert(Math.Min(index, Profiles.Count), profile);
+            if (wasActive)
+            {
+                ActiveProfile = profile.Id;
+            }
+        };
+    }
+
     // A new profile takes the next free colour and becomes the active one.
     public LauncherProfile? AddProfile()
     {

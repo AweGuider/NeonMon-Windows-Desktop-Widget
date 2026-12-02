@@ -261,6 +261,11 @@ internal static class Program
                     return 17;
                 }
 
+                if (!SelfTestLauncherProfiles())
+                {
+                    return 18;
+                }
+
                 if (!(CliVersions.IsNewer("2.1.323", "2.1.310") && CliVersions.IsNewer("0.169.0", "0.130.0-alpha.5")
                       && CliVersions.IsNewer("1.0.0", "1.0.0-beta") && !CliVersions.IsNewer("1.0.0", "1.0.0")
                       && !CliVersions.IsNewer("0.167.2", "0.169.0") && !CliVersions.IsNewer("unknown", "1.0.0")
@@ -661,6 +666,42 @@ internal static class Program
     }
 
     // Only full paths and links become targets; names come from the target.
+    // Launcher entries saved before profiles move into Always and a first profile; the sets survive a save and load,
+    // and broken sets (shared colours, cyan, an entry in Always and a profile, unknown or unlisted ids) are repaired.
+    private static bool SelfTestLauncherProfiles()
+    {
+        var options = new System.Text.Json.JsonSerializerOptions { Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } };
+        var old = System.Text.Json.JsonSerializer.Deserialize<LauncherSettings>(
+            "{ \"Entries\": [" + string.Join(",", Enumerable.Range(1, 10).Select(i => $"{{ \"Name\": \"e{i}\", \"Target\": \"C:\\\\e{i}\" }}")) + "] }", options)!;
+        var migrated = old.Normalize() && old.Always.Count == LauncherSettings.MaxAlways && old.Profiles is [{ Name: LauncherSettings.FirstProfileName, Color: NoteColor.Amber, Entries.Count: 2 }]
+            && old.ActiveProfile == old.Profiles[0].Id && old.Entries.Select(entry => entry.Id).Distinct().Count() == 10
+            && old.Always[0] == old.Entries[0].Id && old.Profiles[0].Entries[1] == old.Entries[9].Id;
+
+        var again = System.Text.Json.JsonSerializer.Deserialize<LauncherSettings>(System.Text.Json.JsonSerializer.Serialize(old, options), options)!;
+        var roundTrip = !again.Normalize() && again.Always.SequenceEqual(old.Always) && again.Profiles[0].Entries.SequenceEqual(old.Profiles[0].Entries)
+            && again.ActiveProfile == old.ActiveProfile;
+
+        string[] ids = ["a", "b", "c", "d", "e"];
+        var broken = new LauncherSettings
+        {
+            Entries = [.. ids.Select(id => new LauncherEntry { Id = id, Name = id, Target = id })],
+            Always = ["a", "gone"],
+            Profiles =
+            [
+                new() { Id = "w", Name = "Work", Color = NoteColor.Violet, Entries = ["a", "b", "gone"], PeekPicks = ["a", "b", "c", "gone"] },
+                new() { Id = "g", Name = "Gaming", Color = NoteColor.Violet, Entries = ["c"] },
+                new() { Id = "h", Name = "Home", Color = NoteColor.Cyan }
+            ],
+            ActiveProfile = "g"
+        };
+        var repaired = !broken.Normalize() && broken.Always.SequenceEqual(["a"])
+            && broken.Profiles[0].Entries.SequenceEqual(["b"]) && broken.Profiles[0].PeekPicks.SequenceEqual(["a", "b"])
+            && broken.Profiles[1].Color == NoteColor.Amber && broken.Profiles[2].Color == NoteColor.Blue
+            && broken.Profiles[1].Entries.SequenceEqual(["c", "d", "e"]) && broken.NextFreeColor() == NoteColor.Pink;
+
+        return migrated && roundTrip && repaired;
+    }
+
     private static bool SelfTestLauncherTargets()
     {
         static string? Normalized(string text) => LauncherTargets.TryNormalize(text, out var target) ? target : null;

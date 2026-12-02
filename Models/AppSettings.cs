@@ -97,8 +97,19 @@ internal sealed class AudioSettings
 // Each entry is only a name and a saved target (a path or a link); its kind and icon come from the target when shown.
 internal sealed class LauncherEntry
 {
+    public string Id { get; set; } = LauncherSettings.NewId();
     public string Name { get; set; } = "";
     public string Target { get; set; } = "";
+}
+
+// A named set of entries, listed by id in its own order. PeekPicks are ids from Always or this profile.
+internal sealed class LauncherProfile
+{
+    public string Id { get; set; } = LauncherSettings.NewId();
+    public string Name { get; set; } = "";
+    public NoteColor Color { get; set; } = NoteColor.Amber;
+    public List<string> Entries { get; set; } = [];
+    public List<string> PeekPicks { get; set; } = [];
 }
 
 internal sealed class LauncherSettings : StripSettings
@@ -109,8 +120,101 @@ internal sealed class LauncherSettings : StripSettings
         Enabled = false;
     }
 
+    // Entries stays the store of every entry, so a version without profiles still shows them all.
     public List<LauncherEntry> Entries { get; set; } = [];
+    public List<string> Always { get; set; } = [];
+    public List<LauncherProfile> Profiles { get; set; } = [];
+    public string? ActiveProfile { get; set; }
     public bool TileLabels { get; set; } = true;
+
+    public const int MaxProfiles = 5;
+    public const int MaxPeekPicks = 3;
+    public const string FirstProfileName = "Main";
+
+    // Cyan belongs to Always; the most distinct colours come first.
+    public static NoteColor[] ProfileColorOrder { get; } =
+        [NoteColor.Amber, NoteColor.Violet, NoteColor.Blue, NoteColor.Pink, NoteColor.Yellow, NoteColor.White, NoteColor.Ice, NoteColor.Red];
+
+    public static int MaxAlways => Columns(WidgetSize.Large);
+    public static int MaxProfileEntries => Columns(WidgetSize.Large) * 2;
+
+    public static string NewId() => Guid.NewGuid().ToString("N")[..12];
+
+    public LauncherProfile? CurrentProfile => Profiles.FirstOrDefault(profile => profile.Id == ActiveProfile) ?? Profiles.FirstOrDefault();
+
+    public NoteColor? NextFreeColor() => ProfileColorOrder.Cast<NoteColor?>().FirstOrDefault(color => Profiles.All(profile => profile.Color != color));
+
+    // Repairs the sets after loading: gives settings saved before profiles an Always set and a first profile, drops ids
+    // that no longer exist, and adopts entries no set lists (added by a version without profiles) into the active
+    // profile. Returns true when entries were sorted into sets for the first time.
+    public bool Normalize()
+    {
+        var known = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in Entries)
+        {
+            if (string.IsNullOrWhiteSpace(entry.Id) || !known.Add(entry.Id))
+            {
+                entry.Id = NewId();
+                known.Add(entry.Id);
+            }
+        }
+
+        var migrated = Profiles.Count == 0;
+        if (migrated)
+        {
+            Always = [.. Entries.Take(MaxAlways).Select(entry => entry.Id)];
+            Profiles = [new LauncherProfile { Name = FirstProfileName, Color = ProfileColorOrder[0], Entries = [.. Entries.Skip(MaxAlways).Select(entry => entry.Id)] }];
+        }
+
+        if (Profiles.Count > MaxProfiles)
+        {
+            Profiles.RemoveRange(MaxProfiles, Profiles.Count - MaxProfiles);
+        }
+
+        Always = [.. Always.Where(known.Contains).Distinct().Take(MaxAlways)];
+        var always = Always.ToHashSet();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var colors = new HashSet<NoteColor>();
+        foreach (var profile in Profiles)
+        {
+            if (string.IsNullOrWhiteSpace(profile.Id) || !ids.Add(profile.Id))
+            {
+                profile.Id = NewId();
+                ids.Add(profile.Id);
+            }
+
+            profile.Name = string.IsNullOrWhiteSpace(profile.Name) ? FirstProfileName : profile.Name.Trim();
+            if (profile.Color is NoteColor.None or NoteColor.Cyan || !colors.Add(profile.Color))
+            {
+                profile.Color = ProfileColorOrder.First(color => !colors.Contains(color));
+                colors.Add(profile.Color);
+            }
+
+            profile.Entries = [.. profile.Entries.Where(id => known.Contains(id) && !always.Contains(id)).Distinct().Take(MaxProfileEntries)];
+            profile.PeekPicks = [.. profile.PeekPicks.Where(id => always.Contains(id) || profile.Entries.Contains(id)).Distinct().Take(MaxPeekPicks)];
+        }
+
+        if (CurrentProfile is not { } current)
+        {
+            return migrated;
+        }
+
+        ActiveProfile = current.Id;
+        var listed = Always.Concat(Profiles.SelectMany(profile => profile.Entries)).ToHashSet();
+        foreach (var entry in Entries.Where(entry => !listed.Contains(entry.Id)))
+        {
+            if (current.Entries.Count < MaxProfileEntries)
+            {
+                current.Entries.Add(entry.Id);
+            }
+            else if (Always.Count < MaxAlways)
+            {
+                Always.Add(entry.Id);
+            }
+        }
+
+        return migrated;
+    }
 
     public const int MaxRows = 3;
 

@@ -76,6 +76,7 @@ internal sealed class NeonMonContext : ApplicationContext
         _quotaSettings = settings.Quota ??= CreateDefaultQuotaSettings(settings);
         _launcherSettingsCreated = settings.Launcher is null;
         _launcherSettings = settings.Launcher ??= new LauncherSettings { DockEdge = settings.DockEdge, DockOffset = 0.2 };
+        _launcherSettings.Normalize();
         _notesSettings = settings.Notes ??= new NotesSettings();
         _sounds = new InteractionSounds(() => Audio);
         WidgetForm.TooltipSize = settings.TooltipSize;

@@ -48,7 +48,12 @@ internal sealed record LauncherAddRow(string Label, string Button, Action Click,
 // One launcher entry. Rows drag to reorder; Rename and Remove show on hover. Note marks an entry the current size hides.
 // SizeLine marks the first entry the current size does not show: an orange line above it carries that text.
 internal sealed record LauncherEntryRow(string Name, string Target, Image? Icon, bool InPeek, bool Missing, string? Note, Action Rename,
-    Action Remove, Action<int> MoveTo, string? SizeLine = null) : SettingsRow(Name);
+    Action Remove, Action<int> MoveTo, string? SizeLine = null, Action? ShowIn = null) : SettingsRow(Name);
+
+// Picks which set the list below shows: Always or one profile, each with its entry count, and + for a new profile.
+internal sealed record LauncherSetPill(string Name, Color Color, int Count, bool Selected, Action Select);
+
+internal sealed record LauncherSetsRow(IReadOnlyList<LauncherSetPill> Sets, Action? AddProfile) : SettingsRow("Sets");
 
 internal sealed class SettingsForm : Form
 {
@@ -512,6 +517,12 @@ internal sealed class SettingsForm : Form
             return;
         }
 
+        if (row is LauncherSetsRow sets)
+        {
+            DrawSetPills(graphics, sets, left, right, y);
+            return;
+        }
+
         if (row is LauncherHeaderRow header)
         {
             var headerLine = new RectangleF(left, y, right - left, Px(RowHeight));
@@ -624,7 +635,7 @@ internal sealed class SettingsForm : Form
         var dim = row.Missing || row.Note is not null;
         var nameLeft = left + Px(28);
         DrawText(graphics, row.Name, _labelFont, dim ? Muted : Foreground, line with { X = nameLeft, Width = Px(130) }, StringAlignment.Center);
-        var actions = hovered ? Px(118) : Px(16);
+        var actions = hovered ? Px(row.ShowIn is null ? 118 : 178) : Px(16);
         var target = row.Missing ? $"Missing · {row.Target}" : row.Note is not null ? $"{row.Note} · {row.Target}" : row.Target;
         var targetLeft = nameLeft + Px(140);
         DrawText(graphics, target, _valueFont, row.Missing ? Color.FromArgb(255, 92, 122) : Muted,
@@ -639,11 +650,66 @@ internal sealed class SettingsForm : Form
             DrawText(graphics, "Remove", _hintFont, Color.FromArgb(255, 92, 122), remove, StringAlignment.Center, centered: true);
             _hitAreas.Add((Rectangle.Round(rename), row.Rename));
             _hitAreas.Add((Rectangle.Round(remove), row.Remove));
+            if (row.ShowIn is { } showIn)
+            {
+                var showWidth = MeasureText(graphics, "Show in…", _hintFont) + Px(8);
+                var show = new RectangleF(rename.X - Px(6) - showWidth, y, showWidth, Px(RowHeight));
+                DrawText(graphics, "Show in…", _hintFont, Ice, show, StringAlignment.Center, centered: true);
+                _hitAreas.Add((Rectangle.Round(show), showIn));
+            }
         }
 
         if (row.InPeek)
         {
             LitCorner.Draw(graphics, area, Px(6), DpiScale, Cyan, topRight: true, downArm: 20);
+        }
+    }
+
+    // The same pills as the Launcher: the selected set outlined and tinted in its colour, the others a dot and a muted name.
+    private void DrawSetPills(Graphics graphics, LauncherSetsRow row, float left, float right, float y)
+    {
+        var height = Px(22);
+        var top = y + (Px(RowHeight) - height) / 2f;
+        var x = left;
+        foreach (var set in row.Sets)
+        {
+            var text = $"{set.Name.ToUpperInvariant()} {set.Count}";
+            var textWidth = MeasureText(graphics, text, _hintFont);
+            var dot = set.Selected ? 0 : Px(11);
+            var width = textWidth + dot + Px(20);
+            var bounds = new RectangleF(x, top, width, height);
+            using (var path = RoundedRectangle(bounds, height / 2f))
+            {
+                using var fill = new SolidBrush(Color.FromArgb(set.Selected ? 30 : 0, set.Color));
+                using var pen = new Pen(set.Selected ? Color.FromArgb(180, set.Color) : Color.FromArgb(255, 36, 56, 62));
+                graphics.FillPath(fill, path);
+                graphics.DrawPath(pen, path);
+            }
+
+            // The dot and the text are centred together inside the pill, with the same padding on both sides.
+            if (!set.Selected)
+            {
+                using var brush = new SolidBrush(set.Color);
+                graphics.FillEllipse(brush, bounds.Left + Px(10), bounds.Top + (height - Px(6)) / 2f, Px(6), Px(6));
+            }
+
+            DrawGlyphsCentered(graphics, text, _hintFont, set.Selected ? set.Color : Muted,
+                RectangleF.FromLTRB(bounds.Left + Px(10) + dot, top, bounds.Right - Px(10), top + height));
+            _hitAreas.Add((Rectangle.Round(bounds), set.Select));
+            x += width + Px(6);
+        }
+
+        if (row.AddProfile is { } add)
+        {
+            var bounds = new RectangleF(x, top, Px(26), height);
+            using var path = RoundedRectangle(bounds, height / 2f);
+            using var pen = new Pen(Color.FromArgb(255, 36, 56, 62));
+            graphics.DrawPath(pen, path);
+            var center = new PointF(bounds.Left + bounds.Width / 2f, bounds.Top + bounds.Height / 2f);
+            using var stroke = new Pen(Muted, Px(1.3f));
+            graphics.DrawLine(stroke, center.X - Px(4), center.Y, center.X + Px(4), center.Y);
+            graphics.DrawLine(stroke, center.X, center.Y - Px(4), center.X, center.Y + Px(4));
+            _hitAreas.Add((Rectangle.Round(bounds), add));
         }
     }
 
@@ -980,6 +1046,63 @@ internal sealed class SettingsForm : Form
         };
         var pad = font.Size / 6f;
         graphics.DrawString(text, font, brush, new RectangleF(bounds.X - pad, bounds.Y, bounds.Width + 2 * pad, bounds.Height), format);
+    }
+
+    // Line-box centring leaves capitals and digits sitting high, since the box reserves room for descenders; this
+    // centres the drawn letters themselves, which is what a pill label needs.
+    // The vertical centre comes from where capitals actually land once drawn: at small sizes grid fitting moves them a
+    // pixel or two away from where the outlines say, so the outline bounds alone leave the text sitting high.
+    private static void DrawGlyphsCentered(Graphics graphics, string text, Font font, Color color, RectangleF box)
+    {
+        using var format = (StringFormat)StringFormat.GenericTypographic.Clone();
+        using var path = new GraphicsPath();
+        path.AddString(text, font.FontFamily, (int)font.Style, graphics.DpiY * font.SizeInPoints / 72f, PointF.Empty, format);
+        var glyphs = path.GetBounds();
+        var (inkTop, inkBottom) = CapitalInk(graphics, font, format);
+        var origin = new PointF(box.Left + (box.Width - glyphs.Width) / 2f - glyphs.Left,
+            (float)Math.Ceiling(box.Top + box.Height / 2f - (inkTop + inkBottom) / 2f));
+        using var brush = new SolidBrush(color);
+        graphics.DrawString(text, font, brush, origin, format);
+    }
+
+    private static readonly Dictionary<(string Family, float Size, FontStyle Style, TextRenderingHint Hint), (float Top, float Bottom)> CapitalInkCache = [];
+
+    // Rows that capitals and digits cover when drawn at y = 0, found by drawing them once and looking at the pixels.
+    private static (float Top, float Bottom) CapitalInk(Graphics graphics, Font font, StringFormat format)
+    {
+        var key = (font.FontFamily.Name, font.Size, font.Style, graphics.TextRenderingHint);
+        if (CapitalInkCache.TryGetValue(key, out var ink))
+        {
+            return ink;
+        }
+
+        const int pad = 8;
+        var height = (int)Math.Ceiling(font.GetHeight(graphics)) + 2 * pad;
+        using var probe = new Bitmap(200, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using (var draw = Graphics.FromImage(probe))
+        {
+            draw.Clear(Color.Black);
+            draw.TextRenderingHint = graphics.TextRenderingHint;
+            draw.DrawString("AHMW0458", font, Brushes.White, new PointF(2, pad), format);
+        }
+
+        int top = -1, bottom = -1;
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < probe.Width; x++)
+            {
+                if (probe.GetPixel(x, y).G > 96)
+                {
+                    top = top < 0 ? y : top;
+                    bottom = y;
+                    break;
+                }
+            }
+        }
+
+        ink = top < 0 ? (0f, font.GetHeight(graphics)) : (top - pad, bottom + 1 - pad);
+        CapitalInkCache[key] = ink;
+        return ink;
     }
 
     private static GraphicsPath RoundedRectangle(RectangleF rectangle, float radius)

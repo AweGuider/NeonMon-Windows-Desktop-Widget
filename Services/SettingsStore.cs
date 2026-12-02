@@ -26,12 +26,29 @@ internal sealed class SettingsStore : IDisposable
                 return new AppSettings();
             }
 
-            return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsPath), JsonOptions)
-                ?? new AppSettings();
+            var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsPath), JsonOptions) ?? new AppSettings();
+            if (settings.Launcher?.Normalize() == true && settings.Launcher.Entries.Count > 0)
+            {
+                BackUp(".pre-profiles");
+            }
+
+            return settings;
         }
         catch
         {
             return new AppSettings();
+        }
+    }
+
+    // Keeps the first copy only, so a later start never replaces the settings from before the change.
+    private void BackUp(string suffix)
+    {
+        try
+        {
+            File.Copy(SettingsPath, SettingsPath + suffix, false);
+        }
+        catch
+        {
         }
     }
 

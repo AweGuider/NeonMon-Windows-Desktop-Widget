@@ -88,7 +88,7 @@ internal static class Program
             var pageName = settingsPreviewIndex + 2 < args.Length ? args[settingsPreviewIndex + 2] : "General";
             if (useSample && pageName.StartsWith("Launcher", StringComparison.OrdinalIgnoreCase))
             {
-                context.UseLauncherSample(int.TryParse(ArgumentValue(args, "--entries"), out var sampleEntries) ? Math.Clamp(sampleEntries, 0, 24) : 10);
+                context.UseLauncherSample(int.TryParse(ArgumentValue(args, "--entries"), out var sampleEntries) ? Math.Clamp(sampleEntries, 0, 24) : 10, ArgumentValue(args, "--profile"));
             }
 
             context.SaveSettingsPreview(args[settingsPreviewIndex + 1], pageName, useSample ? "updated 12 min ago" : null);
@@ -118,7 +118,7 @@ internal static class Program
                     : context.SystemForm;
         if (ReferenceEquals(previewTarget, context.LauncherForm))
         {
-            context.UseLauncherSample(int.TryParse(ArgumentValue(args, "--entries"), out var previewEntries) ? Math.Clamp(previewEntries, 0, 24) : 10);
+            context.UseLauncherSample(int.TryParse(ArgumentValue(args, "--entries"), out var previewEntries) ? Math.Clamp(previewEntries, 0, 24) : 10, ArgumentValue(args, "--profile"));
         }
 
         if (rendering && ReferenceEquals(previewTarget, context.NotesForm))
@@ -259,6 +259,11 @@ internal static class Program
                 if (!SelfTestNoteMarkdown())
                 {
                     return 17;
+                }
+
+                if (!SelfTestLauncherProfiles())
+                {
+                    return 18;
                 }
 
                 if (!(CliVersions.IsNewer("2.1.323", "2.1.310") && CliVersions.IsNewer("0.169.0", "0.130.0-alpha.5")
@@ -661,6 +666,70 @@ internal static class Program
     }
 
     // Only full paths and links become targets; names come from the target.
+    // Launcher entries saved before profiles move into Always and a first profile; the sets survive a save and load,
+    // and broken sets (shared colours, cyan, an entry in Always and a profile, unknown or unlisted ids) are repaired.
+    private static bool SelfTestLauncherProfiles()
+    {
+        var options = new System.Text.Json.JsonSerializerOptions { Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } };
+        var old = System.Text.Json.JsonSerializer.Deserialize<LauncherSettings>(
+            "{ \"Entries\": [" + string.Join(",", Enumerable.Range(1, 10).Select(i => $"{{ \"Name\": \"e{i}\", \"Target\": \"C:\\\\e{i}\" }}")) + "] }", options)!;
+        var migrated = old.Normalize() && old.Always.Count == LauncherSettings.MaxAlways && old.Profiles is [{ Name: LauncherSettings.FirstProfileName, Color: NoteColor.Amber, Entries.Count: 2 }]
+            && old.ActiveProfile == old.Profiles[0].Id && old.Entries.Select(entry => entry.Id).Distinct().Count() == 10
+            && old.Always[0] == old.Entries[0].Id && old.Profiles[0].Entries[1] == old.Entries[9].Id;
+
+        var again = System.Text.Json.JsonSerializer.Deserialize<LauncherSettings>(System.Text.Json.JsonSerializer.Serialize(old, options), options)!;
+        var roundTrip = !again.Normalize() && again.Always.SequenceEqual(old.Always) && again.Profiles[0].Entries.SequenceEqual(old.Profiles[0].Entries)
+            && again.ActiveProfile == old.ActiveProfile;
+
+        string[] ids = ["a", "b", "c", "d", "e"];
+        var broken = new LauncherSettings
+        {
+            Entries = [.. ids.Select(id => new LauncherEntry { Id = id, Name = id, Target = id })],
+            Always = ["a", "gone"],
+            Profiles =
+            [
+                new() { Id = "w", Name = "Work", Color = NoteColor.Violet, Entries = ["a", "b", "gone"], PeekPicks = ["a", "b", "c", "gone"] },
+                new() { Id = "g", Name = "Gaming", Color = NoteColor.Violet, Entries = ["c"] },
+                new() { Id = "h", Name = "Home", Color = NoteColor.Cyan }
+            ],
+            ActiveProfile = "g"
+        };
+        var repaired = !broken.Normalize() && broken.Always.SequenceEqual(["a"])
+            && broken.Profiles[0].Entries.SequenceEqual(["b"]) && broken.Profiles[0].PeekPicks.SequenceEqual(["a", "b"])
+            && broken.Profiles[1].Color == NoteColor.Amber && broken.Profiles[2].Color == NoteColor.Blue
+            && broken.Profiles[1].Entries.SequenceEqual(["c", "d", "e"]) && broken.NextFreeColor() == NoteColor.Pink;
+
+        // Adding a known target lists it again; Always and profiles exclude each other; a fourth Peek pick replaces the
+        // oldest; removal and profile deletion both come back with their undo.
+        var sets = new LauncherSettings { Entries = [new() { Id = "x", Name = "x", Target = "x" }], Always = [], Profiles = [new() { Id = "w", Name = "Work", Entries = ["x"] }, new() { Id = "g", Name = "Gaming", Color = NoteColor.Violet }], ActiveProfile = "g" };
+        var listedAgain = sets.Add("X", "x", false, 0) == LauncherAdd.Added && sets.Entries.Count == 1 && sets.Profiles[1].Entries.SequenceEqual(["x"])
+            && sets.Add("x", "x", false, 0) == LauncherAdd.AlreadyShown;
+        var exclusive = sets.ShowIn("x", null, true) && sets.Always.SequenceEqual(["x"]) && sets.Profiles.All(profile => profile.Entries.Count == 0)
+            && sets.ShowIn("x", "w", true) && sets.Always.Count == 0 && sets.Profiles[0].Entries.SequenceEqual(["x"]);
+        foreach (var id in new[] { "a", "b", "c", "d" })
+        {
+            sets.Add(id, id, false, int.MaxValue);
+        }
+
+        // Peek starts as the first three; a fourth is refused until it replaces one; taking a tile out leaves a gap.
+        string Id(string target) => sets.Entries.First(entry => entry.Target == target).Id;
+        string Peek() => string.Join(",", sets.PeekEntries().Select(entry => entry.Target));
+        var peek = Peek() == "a,b,c" && !sets.TogglePeek(Id("d")) && sets.Profiles[1].PeekChosen && Peek() == "a,b,c";
+        sets.ReplacePeek(Id("b"), Id("d"));
+        peek &= Peek() == "a,c,d" && sets.TogglePeek(Id("a")) && Peek() == "c,d";
+        var gone = sets.Entries.First(entry => entry.Target == "d");
+        var removal = sets.Remove(gone.Id);
+        var removed = removal is { Dropped: true } && sets.Find(gone.Id) is null;
+        sets.Restore(removal!);
+        var restored = sets.Find(gone.Id) is not null && sets.Profiles[1].Entries[^1] == gone.Id && sets.Profiles[1].PeekPicks.Contains(gone.Id);
+        var undoDelete = sets.DeleteProfile("g");
+        var deleted = undoDelete is not null && sets.Profiles.Count == 1 && sets.Entries.Count == 1 && sets.ActiveProfile == "w";
+        undoDelete?.Invoke();
+        var back = sets.Profiles.Count == 2 && sets.Entries.Count == 5 && sets.ActiveProfile == "g";
+
+        return migrated && roundTrip && repaired && listedAgain && exclusive && peek && removed && restored && deleted && back;
+    }
+
     private static bool SelfTestLauncherTargets()
     {
         static string? Normalized(string text) => LauncherTargets.TryNormalize(text, out var target) ? target : null;

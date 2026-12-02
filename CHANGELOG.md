@@ -2,6 +2,18 @@
 
 Release notes for each version. When a version tag is pushed, the Release workflow copies the matching section into the GitHub release. The [devlog](docs/devlog.md) has the longer story with screenshots.
 
+## Unreleased
+
+### What's new
+
+- **Launcher profiles.** Up to five profiles, such as Work and Gaming, each with its own color and tiles, under an **Always** row that stays in every profile. Switch with the pills in the Launcher, add one with **+**, and right-click a pill to rename, recolor, move or delete it (with undo). One tile can be in several profiles. Your existing tiles move into Always (the first 8) and a profile named Main, and `settings.json` is backed up first.
+- **Ctrl+Alt+L** switches to the next profile from any app and briefly peeks the Launcher with its name. It can be changed in **Settings → Launcher pulse → Entries**.
+- **Choose your Peek tiles.** Right-click a tile for **Show in Peek** or **Remove from Peek**, or Ctrl+click it. With Peek full, the menu asks which tile the new one replaces.
+- **Show in.** A tile's menu puts it in Always or in any profiles, and dragging a tile between the Always row and the profile does the same.
+- **Ctrl+Left / Ctrl+Right** move the selected profile once you've clicked a pill.
+- The hidden tab shows Always tiles in cyan and the profile's tiles in its color, and the Settings Entries page shows one set at a time.
+- Menu items show their keys, such as **F2** for Rename and **Del** for Remove.
+
 ## v0.13.0
 
 ### What's new

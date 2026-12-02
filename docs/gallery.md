@@ -44,7 +44,7 @@ The Daily quest column is min-max mode: what's left of the weekly limit, divided
 
 ## Launcher pulse
 
-Tiles for apps, shortcuts, files, folders, web links and app links. Each size shows more tiles: Small, Medium and Large hold up to 12, 18 and 24 in three rows. A tile whose target is gone is outlined in red and marked, and the first tiles carry a lit corner so the Peek's order is easy to match. Drop files or links onto the pulse to add them, drag to reorder, and right-click a tile to rename or remove it. The Launcher is off until you turn it on in **Settings → General → Pulses**.
+Tiles for apps, shortcuts, files, folders, web links and app links. The **Always** row stays the same in every profile; below it, the profile pills switch the rest. Up to five profiles each have their own color and tiles, and one tile can be in several profiles. Small, Medium and Large show 4, 6 or 8 tiles per row: one row of Always and up to two of the profile, and the pulse fits each profile's height. Click a pill or press **Ctrl+Alt+L** to switch, **+** to add a profile, and right-click a pill to rename, recolor, move or delete it; with the Launcher clicked, **Ctrl+Left** and **Ctrl+Right** move the selected profile. Drop files or links onto the Always row or the profile area to add them there, and drag tiles to reorder or between the two. Right-click a tile for **Show in** (Always or which profiles) and **Show in Peek**, or Ctrl+click it to put it in Peek or take it out. A tile whose target is gone is outlined in red and marked, and tiles in Peek carry a lit corner in their row's color. The Launcher is off until you turn it on in **Settings → General → Pulses**.
 
 **Large**
 
@@ -94,7 +94,7 @@ Hovering over a tab shows the headline numbers without opening the panel. Quota 
 
 ![Quota pulse peek](images/quota-peek.png) &nbsp; ![System pulse peek](images/system-peek.png)
 
-The Launcher's peek shows its first tiles and opens the full grid from its last button; the Notes peek shows the first notes, pinned ones first.
+The Launcher's peek shows the profile's Peek tiles, the first three until you pick your own, and opens the full grid from its last button; after **Ctrl+Alt+L** it briefly shows the new profile's name; the Notes peek shows the first notes, pinned ones first.
 
 ![Launcher pulse peek](images/launcher-peek.png) &nbsp; ![Notes pulse peek](images/notes-peek.png)
 
@@ -106,7 +106,7 @@ Without the Claude Code or Codex CLI, Quota pulse shows a Set up prompt instead 
 
 ## Hidden tabs
 
-The hidden state is a small tab hanging off the screen edge: a dark body with bright bars, inside a light outer ring. The system tab shows CPU load on the inner line and GPU load on the line nearest the screen edge, averaged over 15 seconds; **Settings → System pulse → Hidden tab** picks up to two metrics, or none for a plain bar. The quota tab shows two lines, split into a Claude half and a Codex half with brand-colored circles at the ends: the weekly limit on the line nearest the screen edge, outlined in amber, and the 5-hour limit inside it. **Hidden tab → One line** in the Quota pulse menu switches back to a single line showing whichever limit is tighter. The Launcher tab shows one dot per tile, and the Notes tab one block per note in its color, longer for longer notes, with pinned notes first.
+The hidden state is a small tab hanging off the screen edge: a dark body with bright bars, inside a light outer ring. The system tab shows CPU load on the inner line and GPU load on the line nearest the screen edge, averaged over 15 seconds; **Settings → System pulse → Hidden tab** picks up to two metrics, or none for a plain bar. The quota tab shows two lines, split into a Claude half and a Codex half with brand-colored circles at the ends: the weekly limit on the line nearest the screen edge, outlined in amber, and the 5-hour limit inside it. **Hidden tab → One line** in the Quota pulse menu switches back to a single line showing whichever limit is tighter. The Launcher tab shows a cyan square per Always tile, a tick, then a square per tile of the active profile in its color, and the Notes tab one block per note in its color, longer for longer notes, with pinned notes first.
 
 ![System, Quota, Launcher and Notes hidden tabs, docked to the bottom edge](images/hidden-tabs.png)
 
@@ -134,7 +134,7 @@ Each pulse's Strip page picks its monitor on a map of your displays. Hovering a 
 
 ![Settings window, System pulse Strip page with the monitor map](images/settings-monitor.png)
 
-The Launcher's Entries page lists every tile with its target, takes drops from Explorer, and adds files, folders and links by browsing. A missing target shows in red.
+The Launcher's Entries page shows one set at a time, picked by the Always and profile pills at the top, in that set's own order. It lists each tile with its target, takes drops from Explorer, adds files, folders and links by browsing, and offers **Show in…** on each row. A missing target shows in red. The switch-profile hotkey is set at the bottom of the page.
 
 ![Settings window, Launcher pulse Entries page](images/settings-launcher.png)
 

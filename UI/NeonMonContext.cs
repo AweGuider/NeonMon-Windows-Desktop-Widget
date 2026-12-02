@@ -25,6 +25,7 @@ internal sealed class NeonMonContext : ApplicationContext
     private readonly ContextMenuStrip _quotaMenu;
     private readonly ContextMenuStrip _launcherMenu;
     private readonly ContextMenuStrip _launcherTileMenu;
+    private readonly ContextMenuStrip _launcherPillMenu;
     private readonly LauncherSettings _launcherSettings;
     private readonly bool _launcherSettingsCreated;
     private readonly ContextMenuStrip _notesMenu;
@@ -33,12 +34,21 @@ internal sealed class NeonMonContext : ApplicationContext
     private readonly GroupReveal _groupReveal;
     private HotkeyWindow? _hotkeyWindow;
     private HotkeyWindow? _notesHotkeyWindow;
+    private HotkeyWindow? _launcherHotkeyWindow;
     private HotkeyWindow? _diagnosticsHotkeyWindow;
     private string? _trayDiagnostics;
     private bool _recordingHotkey;
-    private bool _recordingNotesHotkey;
+    private HotkeyTarget _recordingTarget;
     private bool _hotkeyTaken;
     private bool _notesHotkeyTaken;
+    private bool _launcherHotkeyTaken;
+
+    private enum HotkeyTarget
+    {
+        Peek,
+        Notes,
+        Launcher
+    }
     private string? _hotkeyRecordingHint;
     private SettingsForm? _settingsForm;
     private string? _sampleStatusLine;
@@ -76,6 +86,7 @@ internal sealed class NeonMonContext : ApplicationContext
         _quotaSettings = settings.Quota ??= CreateDefaultQuotaSettings(settings);
         _launcherSettingsCreated = settings.Launcher is null;
         _launcherSettings = settings.Launcher ??= new LauncherSettings { DockEdge = settings.DockEdge, DockOffset = 0.2 };
+        _launcherSettings.Normalize();
         _notesSettings = settings.Notes ??= new NotesSettings();
         _sounds = new InteractionSounds(() => Audio);
         WidgetForm.TooltipSize = settings.TooltipSize;
@@ -87,6 +98,7 @@ internal sealed class NeonMonContext : ApplicationContext
         LauncherForm.EntriesChanged += () =>
         {
             ArrangePulses();
+            ApplyLauncherHotkey();
             _settingsForm?.Invalidate();
         };
         NotesForm = new NotesPulseForm(_notesSettings, SaveSettings) { Data = NotesStore.Load(), Store = NotesStore.Save, StyleMenu = ApplyMenuStyle };
@@ -117,9 +129,11 @@ internal sealed class NeonMonContext : ApplicationContext
         QuotaForm.ContextMenuStrip = _quotaMenu;
         _launcherMenu = CreateMenu(LauncherForm);
         _launcherTileMenu = CreateTileMenu(LauncherForm);
+        _launcherPillMenu = CreatePillMenu(LauncherForm);
         LauncherForm.ContextMenuStrip = _launcherMenu;
         LauncherForm.PulseMenu = _launcherMenu;
         LauncherForm.TileMenu = _launcherTileMenu;
+        LauncherForm.PillMenu = _launcherPillMenu;
         NotesForm.ContextMenuStrip = _notesMenu;
         _trayMenu = CreateTrayMenu();
 
@@ -234,6 +248,9 @@ internal sealed class NeonMonContext : ApplicationContext
         _notesHotkeyWindow = new HotkeyWindow();
         _notesHotkeyWindow.Pressed += OnNotesHotkey;
         ApplyNotesHotkey();
+        _launcherHotkeyWindow = new HotkeyWindow();
+        _launcherHotkeyWindow.Pressed += OnLauncherHotkey;
+        ApplyLauncherHotkey();
         _diagnosticsHotkeyWindow = new HotkeyWindow();
         _diagnosticsHotkeyWindow.Pressed += () => SaveDiagnostics(CaptureDiagnostics("hotkey"));
         _diagnosticsHotkeyWindow.Register(DiagnosticsHotkeyModifiers, DiagnosticsHotkeyKey);
@@ -401,19 +418,57 @@ internal sealed class NeonMonContext : ApplicationContext
             ClearMenu(menu);
             ApplyMenuStyle(menu);
             var link = launcher.MenuTileIsLink;
-            menu.Items.Add(new ToolStripMenuItem("Rename", null, (_, _) => launcher.RenameMenuTile()));
+            // Rename runs once the menu has closed, so closing it cannot take the focus from the text box it opens.
+            menu.Items.Add(new ToolStripMenuItem("&Rename", null, (_, _) => launcher.BeginInvoke(launcher.RenameMenuTile)) { ShortcutKeys = Keys.F2, ShortcutKeyDisplayString = "F2" });
             if (!link)
             {
-                menu.Items.Add(new ToolStripMenuItem("Open file location", null, (_, _) => launcher.ShowMenuTileLocation()));
+                menu.Items.Add(new ToolStripMenuItem("Open file &location", null, (_, _) => launcher.ShowMenuTileLocation())
+                {
+                    ShortcutKeys = Keys.Shift | Keys.Alt | Keys.R,
+                    ShortcutKeyDisplayString = "Shift+Alt+R"
+                });
             }
 
-            menu.Items.Add(new ToolStripMenuItem(link ? "Copy link" : "Copy path", null, (_, _) => launcher.CopyMenuTile())
+            menu.Items.Add(new ToolStripMenuItem(link ? "&Copy link" : "&Copy path", null, (_, _) => launcher.CopyMenuTile())
             {
                 ShortcutKeys = Keys.Control | Keys.C,
                 ShortcutKeyDisplayString = "Ctrl+C"
             });
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(new ToolStripMenuItem("Remove", null, (_, _) => launcher.RemoveMenuTile())
+            var showIn = new ToolStripMenuItem("&Show in");
+            if (showIn.DropDown is ToolStripDropDownMenu sets)
+            {
+                sets.ShowCheckMargin = true;
+                sets.ShowImageMargin = true;
+            }
+
+            foreach (var (name, color, profile, shown) in launcher.MenuTileSets)
+            {
+                showIn.DropDownItems.Add(new ToolStripMenuItem(name, ColorDot(color), (_, _) => launcher.ShowMenuTileIn(profile, !shown)) { Checked = shown });
+                if (profile is null)
+                {
+                    showIn.DropDownItems.Add(new ToolStripSeparator());
+                }
+            }
+
+            menu.Items.Add(showIn);
+            if (launcher.MenuTilePeekReplacements is { Count: > 0 } replacements)
+            {
+                var peek = new ToolStripMenuItem("Show in &Peek");
+                foreach (var (name, id) in replacements)
+                {
+                    peek.DropDownItems.Add(new ToolStripMenuItem($"Replace {name}", null, (_, _) => launcher.ReplaceMenuTilePeek(id)));
+                }
+
+                menu.Items.Add(peek);
+            }
+            else
+            {
+                // The tile menu has no check column, so the label itself says which way it goes.
+                menu.Items.Add(new ToolStripMenuItem(launcher.MenuTileInPeek ? "Remove from &Peek" : "Show in &Peek", null, (_, _) => launcher.ToggleMenuTilePeek()));
+            }
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(new ToolStripMenuItem("Re&move" + launcher.MenuTileRemoveText["Remove".Length..], null, (_, _) => launcher.RemoveMenuTile())
             {
                 ShortcutKeys = Keys.Delete,
                 ShortcutKeyDisplayString = "Del",
@@ -422,8 +477,114 @@ internal sealed class NeonMonContext : ApplicationContext
             });
         };
         menu.Opened += (_, _) => launcher.MenuOpened(menu);
-        menu.Closed += (_, args) => launcher.MenuClosed(args.CloseReason);
+        menu.Closed += (_, args) =>
+        {
+            launcher.MenuClosed(args.CloseReason);
+            launcher.RestorePulseMenu();
+        };
         return menu;
+    }
+
+    // Right-click on a profile pill: rename, colour, order, a new profile, or delete this one.
+    private ContextMenuStrip CreatePillMenu(LauncherPulseForm launcher)
+    {
+        var menu = new ContextMenuStrip { ShowImageMargin = false };
+        menu.Opening += (_, _) =>
+        {
+            ClearMenu(menu);
+            ApplyMenuStyle(menu);
+            menu.Items.Add(new ToolStripMenuItem(launcher.MenuPillName.ToUpperInvariant()) { Enabled = false });
+            menu.Items.Add(new ToolStripMenuItem("&Rename", null, (_, _) => launcher.BeginInvoke(launcher.RenameMenuPill)) { ShortcutKeys = Keys.F2, ShortcutKeyDisplayString = "F2" });
+            var colour = new ToolStripMenuItem("C&olour");
+            if (colour.DropDown is ToolStripDropDownMenu colours)
+            {
+                colours.ShowCheckMargin = true;
+                colours.ShowImageMargin = true;
+            }
+
+            foreach (var (color, shade, current, usedBy) in launcher.MenuPillColors)
+            {
+                var picked = color;
+                colour.DropDownItems.Add(new ToolStripMenuItem(usedBy is null ? color.ToString() : $"{color} · {usedBy}", ColorDot(shade),
+                    (_, _) => launcher.SetMenuPillColor(picked)) { Checked = current, Enabled = current || usedBy is null });
+            }
+
+            menu.Items.Add(colour);
+            menu.Items.Add(new ToolStripSeparator());
+            var left = new ToolStripMenuItem("Move &left") { Tag = MoveTag, ShortcutKeys = Keys.Control | Keys.Left, ShortcutKeyDisplayString = "Ctrl+Left" };
+            var right = new ToolStripMenuItem("Move r&ight") { Tag = MoveTag, ShortcutKeys = Keys.Control | Keys.Right, ShortcutKeyDisplayString = "Ctrl+Right" };
+            void Move(int delta)
+            {
+                launcher.MoveMenuPill(delta);
+                left.Enabled = launcher.CanMovePill(-1);
+                right.Enabled = launcher.CanMovePill(1);
+            }
+
+            left.Click += (_, _) => Move(-1);
+            right.Click += (_, _) => Move(1);
+            left.Enabled = launcher.CanMovePill(-1);
+            right.Enabled = launcher.CanMovePill(1);
+            menu.Items.Add(left);
+            menu.Items.Add(right);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(new ToolStripMenuItem("&New profile", null, (_, _) => launcher.AddProfileFromMenu())
+            {
+                Enabled = launcher.CanAddProfile,
+                ShortcutKeys = Keys.Control | Keys.N,
+                ShortcutKeyDisplayString = "Ctrl+N"
+            });
+            menu.Items.Add(new ToolStripMenuItem("&Delete profile", null, (_, _) => launcher.DeleteMenuPill())
+            {
+                ShortcutKeys = Keys.Delete,
+                ShortcutKeyDisplayString = "Del",
+                Enabled = launcher.CanDeletePill,
+                Tag = DarkMenuRenderer.DangerTag,
+                ForeColor = Color.FromArgb(255, 92, 122)
+            });
+        };
+
+        // Moving keeps the menu open, so Ctrl+Left or Ctrl+Right can be pressed again for the same profile.
+        var keepOpen = false;
+        menu.ItemClicked += (_, args) => keepOpen = Equals(args.ClickedItem?.Tag, MoveTag);
+        menu.Closing += (_, args) =>
+        {
+            if (keepOpen && args.CloseReason == ToolStripDropDownCloseReason.ItemClicked)
+            {
+                args.Cancel = true;
+            }
+
+            keepOpen = false;
+        };
+        menu.Opened += (_, _) => launcher.MenuOpened(menu);
+        menu.Closed += (_, args) =>
+        {
+            launcher.MenuClosed(args.CloseReason);
+            launcher.RestorePulseMenu();
+        };
+        return menu;
+    }
+
+    private const string MoveTag = "move";
+
+    private static readonly Dictionary<Color, Bitmap> ColorDots = [];
+
+    private static Bitmap ColorDot(Color color)
+    {
+        if (ColorDots.TryGetValue(color, out var dot))
+        {
+            return dot;
+        }
+
+        dot = new Bitmap(16, 16);
+        using (var graphics = Graphics.FromImage(dot))
+        using (var brush = new SolidBrush(color))
+        {
+            graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            graphics.FillEllipse(brush, 4, 4, 8, 8);
+        }
+
+        ColorDots[color] = dot;
+        return dot;
     }
 
     // Windows 11 rounds a popup when asked; Windows 10 ignores the request and keeps square corners.
@@ -745,7 +906,7 @@ internal sealed class NeonMonContext : ApplicationContext
             new SectionRow("Hold to peek", "Hold the keys to show every pulse in Peek. Let go to hide them again."),
             new ToggleRow("Use the hotkey", () => _settings.PeekHotkeyEnabled, SetPeekHotkeyEnabled),
             new ActionRow("Hotkey", () => RecordingPeekHotkey ? "Press the keys…" : PeekHotkeyText, RecordingPeekHotkey ? "Cancel" : "Change",
-                () => ToggleHotkeyRecording(notes: false), PeekHotkeyHint()),
+                () => ToggleHotkeyRecording(HotkeyTarget.Peek), PeekHotkeyHint()),
             .. IsDefaultPeekHotkey
                 ? Array.Empty<SettingsRow>()
                 : [new ActionRow("Default", () => HotkeyWindow.Describe(AppSettings.DefaultPeekHotkeyModifiers, AppSettings.DefaultPeekHotkeyKey),
@@ -776,22 +937,51 @@ internal sealed class NeonMonContext : ApplicationContext
         ];
     }
 
+    // The set the Entries page lists: Always, or a profile's id. Until one is picked it follows the active profile.
+    private string? _launcherSettingsSet;
+    private bool _launcherSettingsSetChosen;
+
+    private bool LauncherSetIsAlways => _launcherSettingsSetChosen && _launcherSettingsSet is null;
+
+    private LauncherProfile? LauncherSetProfile => LauncherSetIsAlways ? null
+        : _launcherSettings.Profiles.FirstOrDefault(profile => profile.Id == _launcherSettingsSet) ?? _launcherSettings.CurrentProfile;
+
+    private string LauncherSetName => LauncherSetIsAlways ? "Always" : LauncherSetProfile?.Name ?? "";
+
+    private List<LauncherEntry> LauncherSetEntries => LauncherSetIsAlways ? _launcherSettings.AlwaysEntries() : _launcherSettings.ProfileEntries(LauncherSetProfile);
+
+    private List<string> LauncherSetIds => LauncherSetIsAlways ? _launcherSettings.Always : LauncherSetProfile?.Entries ?? [];
+
+    private void SelectLauncherSet(string? profile)
+    {
+        _launcherSettingsSet = profile;
+        _launcherSettingsSetChosen = true;
+        _settingsForm?.Invalidate();
+    }
+
     private List<SettingsRow> LauncherRows()
     {
-        var entries = _launcherSettings.Entries;
         var size = _launcherSettings.Size;
-        var capacity = LauncherSettings.Capacity(size);
+        var always = LauncherSetIsAlways;
+        var entries = LauncherSetEntries;
+        var shown = LauncherSettings.ShownCapacity(size, always);
+        var capacity = LauncherSettings.SetCapacity(always);
+        var peek = _launcherSettings.PeekEntries(LauncherSetProfile);
+        var sets = new List<LauncherSetPill> { new("Always", LauncherProfileColor(null), _launcherSettings.Always.Count, always, () => SelectLauncherSet(null)) };
+        sets.AddRange(_launcherSettings.Profiles.Select(profile => new LauncherSetPill(profile.Name, LauncherProfileColor(profile), profile.Entries.Count,
+            !always && profile == LauncherSetProfile, () => SelectLauncherSet(profile.Id))));
         var rows = new List<SettingsRow>
         {
-            new LauncherHeaderRow(size.ToString(), $"{Math.Min(entries.Count, capacity)}/{capacity}",
-                entries.Count > capacity ? $"+{entries.Count - capacity}" : null)
+            new LauncherSetsRow(sets, _launcherSettings.Profiles.Count < LauncherSettings.MaxProfiles ? AddLauncherProfile : null),
+            new LauncherHeaderRow(LauncherSetName, $"{entries.Count}/{capacity}", entries.Count > shown ? $"{size} shows {shown}" : null)
         };
         for (var i = 0; i < entries.Count; i++)
         {
-            var index = i;
-            rows.Add(new LauncherEntryRow(entries[i].Name, entries[i].Target, LauncherForm.IconAt(i), i < 3, LauncherForm.IsMissingAt(i),
-                i >= capacity ? $"Not shown on {size}" : null, () => RenameLauncherEntry(index), () => RemoveLauncherEntry(index),
-                to => MoveLauncherEntry(index, to), i == capacity ? $"{size} shows {capacity} · switch to {LauncherSettings.SizeToShow(entries.Count)} to see all" : null));
+            var entry = entries[i];
+            rows.Add(new LauncherEntryRow(entry.Name, entry.Target, LauncherForm.IconOf(entry), peek.Contains(entry), LauncherForm.IsMissing(entry),
+                i >= shown ? $"Not shown on {size}" : null, () => RenameLauncherEntry(entry), () => RemoveLauncherEntry(entry),
+                to => MoveLauncherEntry(entry, to), i == shown ? $"{size} shows {shown} · switch to {LauncherSizeToShow(entries.Count, always)} to see all" : null,
+                () => ShowLauncherEntryIn(entry)));
         }
 
         rows.AddRange(
@@ -801,72 +991,90 @@ internal sealed class NeonMonContext : ApplicationContext
             new LauncherAddRow("Add a web or app link", "Add link…", AddLauncherLink),
             new SectionRow("Look"),
             new ChoiceRow("Tile labels", ["Always", "Tooltip only"], () => _launcherSettings.TileLabels ? 0 : 1,
-                index => UpdateLauncher(() => _launcherSettings.TileLabels = index == 0), "Tooltip only uses smaller tiles.")
+                index => UpdateLauncher(() => _launcherSettings.TileLabels = index == 0), "Tooltip only uses smaller tiles."),
+            .. LauncherHotkeyRows()
         ]);
         return rows;
     }
 
+    private static Color LauncherProfileColor(LauncherProfile? profile) => profile is null ? Color.FromArgb(49, 247, 210) : NotesPulseForm.TagColor(profile.Color);
+
+    private static WidgetSize LauncherSizeToShow(int count, bool always) =>
+        new[] { WidgetSize.Small, WidgetSize.Medium, WidgetSize.Large }.First(size => LauncherSettings.ShownCapacity(size, always) >= count || size == WidgetSize.Large);
+
+    private void AddLauncherProfile()
+    {
+        if (_launcherSettings.AddProfile() is { } added)
+        {
+            UpdateLauncher(() => SelectLauncherSet(added.Id));
+        }
+    }
+
+    // Settings, the pulse and the hotkey change the same sets, so every change saves and redraws the pulse and the page.
     private void UpdateLauncher(Action change)
     {
         change();
+        _launcherSettings.Normalize();
         SaveSettings();
         LauncherForm.RefreshEntries();
         LauncherForm.AnimateToLayout();
         ArrangePulses();
+        ApplyLauncherHotkey();
         LauncherForm.Invalidate();
+        _settingsForm?.Invalidate();
     }
 
-    // The list holds up to Large's capacity whatever the size; the size only decides how many show.
+    private int LauncherRoom => LauncherSettings.SetCapacity(LauncherSetIsAlways) - LauncherSetIds.Count;
+
     private bool LauncherHasRoom()
     {
-        if (_launcherSettings.Entries.Count < LauncherSettings.MaxEntries)
+        if (LauncherRoom > 0)
         {
             return true;
         }
 
-        ShowNotice($"The launcher is full: {LauncherSettings.MaxEntries} entries. Remove some to add more.");
+        ShowNotice($"{LauncherSetName} is full: {LauncherSettings.SetCapacity(LauncherSetIsAlways)} entries. Remove some to add more.");
         return false;
     }
 
     private void AddLauncherEntry(string target, string name) => AddLauncherEntries([(target, name)], int.MaxValue);
 
-    // Skips targets already in the list and stops at the size's capacity, saying why when something was left out.
+    // Adds to the set the page shows. A target the launcher already has elsewhere is listed again rather than copied.
+    // Add works on the active profile, so the page's profile stands in for it during the call.
     private void AddLauncherEntries(IReadOnlyList<(string Target, string Name)> items, int at)
     {
-        var entries = _launcherSettings.Entries;
-        var fresh = items.Where(item => !entries.Any(entry => entry.Target.Equals(item.Target, StringComparison.OrdinalIgnoreCase)))
-            .DistinctBy(item => item.Target, StringComparer.OrdinalIgnoreCase).ToList();
-        if (fresh.Count == 0)
-        {
-            ShowNotice(items.Count == 1 ? $"{items[0].Name} is already in the launcher." : "These are already in the launcher.");
-            return;
-        }
-
-        if (!LauncherHasRoom())
-        {
-            return;
-        }
-
-        var added = fresh.Take(LauncherSettings.MaxEntries - entries.Count).ToList();
+        var always = LauncherSetIsAlways;
+        var setProfile = LauncherSetProfile;
+        var active = _launcherSettings.ActiveProfile;
+        var outcomes = new List<LauncherAdd>();
         UpdateLauncher(() =>
         {
-            var index = Math.Clamp(at, 0, entries.Count);
-            foreach (var (target, name) in added)
+            if (!always && setProfile is not null)
             {
-                entries.Insert(index++, new LauncherEntry { Name = name, Target = target });
+                _launcherSettings.ActiveProfile = setProfile.Id;
             }
+
+            foreach (var (path, name) in items)
+            {
+                outcomes.Add(_launcherSettings.Add(path, name, always, at == int.MaxValue ? int.MaxValue : at++));
+            }
+
+            _launcherSettings.ActiveProfile = active;
         });
-        if (added.Count < fresh.Count)
+        var added = outcomes.Count(outcome => outcome == LauncherAdd.Added);
+        var full = outcomes.Count(outcome => outcome == LauncherAdd.Full);
+        if (added == 0)
         {
-            ShowNotice($"Added {added.Count} of {fresh.Count}; the launcher holds {LauncherSettings.MaxEntries} at most.");
+            ShowNotice(full > 0 ? $"{LauncherSetName} is full: {LauncherSettings.SetCapacity(always)} entries. Remove some to add more."
+                : items.Count == 1 ? $"{items[0].Name} is already here." : "These are already here.");
         }
-        else if (fresh.Count < items.Count)
+        else if (full > 0)
         {
-            ShowNotice($"Added {fresh.Count}; {items.Count - fresh.Count} already in the launcher.");
+            ShowNotice($"Added {added} of {items.Count}; {LauncherSetName} holds {LauncherSettings.SetCapacity(always)} at most.");
         }
-        else if (LauncherSettings.OverflowNotice(_launcherSettings.Size, entries.Count) is { } overflow)
+        else if (added < items.Count)
         {
-            ShowNotice(overflow);
+            ShowNotice($"Added {added}; {items.Count - added} already here.");
         }
     }
 
@@ -909,51 +1117,102 @@ internal sealed class NeonMonContext : ApplicationContext
         }
     }
 
-    private void RenameLauncherEntry(int index)
+    private void RenameLauncherEntry(LauncherEntry entry)
     {
-        if (index >= _launcherSettings.Entries.Count)
+        using var dialog = new LauncherLinkDialog("Rename", null, entry.Name, _trayIcon);
+        if (dialog.ShowDialog(_settingsForm) == DialogResult.OK)
         {
-            return;
-        }
-
-        using var dialog = new LauncherLinkDialog("Rename", null, _launcherSettings.Entries[index].Name, _trayIcon);
-        if (dialog.ShowDialog(_settingsForm) == DialogResult.OK && index < _launcherSettings.Entries.Count)
-        {
-            UpdateLauncher(() => _launcherSettings.Entries[index].Name = dialog.EntryName);
+            UpdateLauncher(() => entry.Name = dialog.EntryName);
         }
     }
 
-    private void RemoveLauncherEntry(int index)
+    // Takes the entry out of the page's set; it leaves the launcher only when no other set lists it.
+    private void RemoveLauncherEntry(LauncherEntry entry) => UpdateLauncher(() =>
     {
-        if (index < _launcherSettings.Entries.Count)
+        var last = _launcherSettings.Memberships(entry.Id) <= 1;
+        _launcherSettings.ShowIn(entry.Id, LauncherSetIsAlways ? null : LauncherSetProfile?.Id, false);
+        if (last)
         {
-            UpdateLauncher(() => _launcherSettings.Entries.RemoveAt(index));
+            _launcherSettings.Entries.Remove(entry);
         }
-    }
+    });
 
-    private void MoveLauncherEntry(int from, int to)
+    private void MoveLauncherEntry(LauncherEntry entry, int to)
     {
-        var entries = _launcherSettings.Entries;
-        if (from == to || from >= entries.Count)
+        var ids = LauncherSetIds;
+        var from = ids.IndexOf(entry.Id);
+        if (from < 0 || from == to)
         {
             return;
         }
 
         UpdateLauncher(() =>
         {
-            var entry = entries[from];
-            entries.RemoveAt(from);
-            entries.Insert(Math.Clamp(to, 0, entries.Count), entry);
+            ids.RemoveAt(from);
+            ids.Insert(Math.Clamp(to, 0, ids.Count), entry.Id);
         });
     }
 
+    // Show in… on a row: the same checklist as the tile menu, at the pointer.
+    private void ShowLauncherEntryIn(LauncherEntry entry)
+    {
+        var menu = new ContextMenuStrip { ShowImageMargin = true, ShowCheckMargin = true };
+        ApplyMenuStyle(menu);
+        var sets = new List<(string Name, Color Color, string? Profile, bool Shown)> { ("Always", LauncherProfileColor(null), null, _launcherSettings.Always.Contains(entry.Id)) };
+        sets.AddRange(_launcherSettings.Profiles.Select(profile => (profile.Name, LauncherProfileColor(profile), (string?)profile.Id, profile.Entries.Contains(entry.Id))));
+        foreach (var (name, color, profile, shown) in sets)
+        {
+            menu.Items.Add(new ToolStripMenuItem(name, ColorDot(color), (_, _) => SetLauncherEntryShownIn(entry, profile, !shown)) { Checked = shown });
+            if (profile is null)
+            {
+                menu.Items.Add(new ToolStripSeparator());
+            }
+        }
+
+        menu.Closed += (_, _) => _settingsForm?.BeginInvoke(menu.Dispose);
+        menu.Show(Cursor.Position);
+    }
+
+    private void SetLauncherEntryShownIn(LauncherEntry entry, string? profile, bool show)
+    {
+        if (!show && _launcherSettings.Memberships(entry.Id) <= 1)
+        {
+            RemoveLauncherEntry(entry);
+            return;
+        }
+
+        var ok = true;
+        UpdateLauncher(() => ok = _launcherSettings.ShowIn(entry.Id, profile, show));
+        if (!ok)
+        {
+            var name = profile is null ? "Always" : _launcherSettings.Profiles.First(other => other.Id == profile).Name;
+            ShowNotice($"{name} is full: {LauncherSettings.SetCapacity(profile is null)} entries. Remove some to add more.");
+        }
+    }
+
     // count repeats the sample tiles under new targets, so renders can show an empty, short or overflowing launcher.
-    internal void UseLauncherSample(int count = 10)
+    // The ten default tiles become four Always entries and the Work, Gaming, Home and Travel profiles of the mockup;
+    // other counts put four in Always and the rest in Work.
+    internal void UseLauncherSample(int count = 10, string? profile = null)
     {
         _launcherSettings.Enabled = true;
         var sample = LauncherTile.Sample();
         LauncherForm.UseSample([.. Enumerable.Range(0, count).Select(i => i < sample.Count ? sample[i]
             : sample[i % sample.Count] with { Target = $"{sample[i % sample.Count].Target}#{i}" })]);
+        var ids = _launcherSettings.Entries.Select(entry => entry.Id).ToList();
+        List<string> Pick(params int[] indexes) => [.. indexes.Where(index => index < ids.Count).Select(index => ids[index])];
+        var tenTiles = count == sample.Count;
+        _launcherSettings.Always = tenTiles ? Pick(0, 1, 5, 4) : [.. ids.Take(4)];
+        _launcherSettings.Profiles =
+        [
+            new() { Name = "Work", Color = NoteColor.Amber, Entries = tenTiles ? Pick(2, 3, 8, 9, 6) : [.. ids.Skip(4)] },
+            new() { Name = "Gaming", Color = NoteColor.Violet, Entries = tenTiles ? Pick(7) : [] },
+            new() { Name = "Home", Color = NoteColor.Blue, Entries = tenTiles ? Pick(7, 9) : [] },
+            new() { Name = "Travel", Color = NoteColor.Yellow }
+        ];
+        _launcherSettings.ActiveProfile = (_launcherSettings.Profiles.FirstOrDefault(p => p.Name.Equals(profile, StringComparison.OrdinalIgnoreCase))
+            ?? _launcherSettings.Profiles[0]).Id;
+        LauncherForm.RefreshEntries();
     }
 
     private List<SettingsRow> AudioRows() =>
@@ -1264,9 +1523,11 @@ internal sealed class NeonMonContext : ApplicationContext
     private bool IsDefaultPeekHotkey => _settings.PeekHotkeyModifiers == AppSettings.DefaultPeekHotkeyModifiers
         && _settings.PeekHotkeyKey == AppSettings.DefaultPeekHotkeyKey;
 
-    private bool RecordingPeekHotkey => _recordingHotkey && !_recordingNotesHotkey;
+    private bool RecordingPeekHotkey => _recordingHotkey && _recordingTarget == HotkeyTarget.Peek;
 
-    private bool RecordingNotesHotkey => _recordingHotkey && _recordingNotesHotkey;
+    private bool RecordingNotesHotkey => _recordingHotkey && _recordingTarget == HotkeyTarget.Notes;
+
+    private bool RecordingLauncherHotkey => _recordingHotkey && _recordingTarget == HotkeyTarget.Launcher;
 
     private static int IndexOf(IReadOnlyList<WidgetSize> sizes, WidgetSize size)
     {
@@ -1321,11 +1582,11 @@ internal sealed class NeonMonContext : ApplicationContext
         }
     }
 
-    private void ToggleHotkeyRecording(bool notes)
+    private void ToggleHotkeyRecording(HotkeyTarget target)
     {
         if (_recordingHotkey)
         {
-            var same = _recordingNotesHotkey == notes;
+            var same = _recordingTarget == target;
             StopHotkeyRecording();
             if (same)
             {
@@ -1334,10 +1595,11 @@ internal sealed class NeonMonContext : ApplicationContext
         }
 
         _recordingHotkey = true;
-        _recordingNotesHotkey = notes;
+        _recordingTarget = target;
         _hotkeyRecordingHint = null;
         ApplyPeekHotkey();
         ApplyNotesHotkey();
+        ApplyLauncherHotkey();
         if (_settingsForm is not null)
         {
             _settingsForm.KeyCapture = CaptureHotkey;
@@ -1359,6 +1621,7 @@ internal sealed class NeonMonContext : ApplicationContext
 
         ApplyPeekHotkey();
         ApplyNotesHotkey();
+        ApplyLauncherHotkey();
         _settingsForm?.Invalidate();
     }
 
@@ -1391,15 +1654,20 @@ internal sealed class NeonMonContext : ApplicationContext
             return true;
         }
 
-        if (_recordingNotesHotkey)
+        switch (_recordingTarget)
         {
-            _notesSettings.HotkeyModifiers = modifiers;
-            _notesSettings.HotkeyKey = key;
-        }
-        else
-        {
-            _settings.PeekHotkeyModifiers = modifiers;
-            _settings.PeekHotkeyKey = key;
+            case HotkeyTarget.Notes:
+                _notesSettings.HotkeyModifiers = modifiers;
+                _notesSettings.HotkeyKey = key;
+                break;
+            case HotkeyTarget.Launcher:
+                _launcherSettings.HotkeyModifiers = modifiers;
+                _launcherSettings.HotkeyKey = key;
+                break;
+            default:
+                _settings.PeekHotkeyModifiers = modifiers;
+                _settings.PeekHotkeyKey = key;
+                break;
         }
 
         SaveSettings();
@@ -1417,7 +1685,7 @@ internal sealed class NeonMonContext : ApplicationContext
         new SectionRow("New note hotkey", "Opens the Notes pulse with a new note, from any app."),
         new ToggleRow("Use the hotkey", () => _notesSettings.HotkeyEnabled, SetNotesHotkeyEnabled),
         new ActionRow("Hotkey", () => RecordingNotesHotkey ? "Press the keys…" : NotesHotkeyText, RecordingNotesHotkey ? "Cancel" : "Change",
-            () => ToggleHotkeyRecording(notes: true), NotesHotkeyHint()),
+            () => ToggleHotkeyRecording(HotkeyTarget.Notes), NotesHotkeyHint()),
         .. IsDefaultNotesHotkey
             ? Array.Empty<SettingsRow>()
             : [new ActionRow("Default", () => HotkeyWindow.Describe(NotesSettings.DefaultHotkeyModifiers, NotesSettings.DefaultHotkeyKey),
@@ -1469,6 +1737,66 @@ internal sealed class NeonMonContext : ApplicationContext
         _notesSettings.HotkeyKey = NotesSettings.DefaultHotkeyKey;
         SaveSettings();
         ApplyNotesHotkey();
+    }
+
+    private string LauncherHotkeyText => HotkeyWindow.Describe(_launcherSettings.HotkeyModifiers, _launcherSettings.HotkeyKey);
+
+    private bool IsDefaultLauncherHotkey => _launcherSettings.HotkeyModifiers == LauncherSettings.DefaultHotkeyModifiers
+        && _launcherSettings.HotkeyKey == LauncherSettings.DefaultHotkeyKey;
+
+    private IEnumerable<SettingsRow> LauncherHotkeyRows() =>
+    [
+        new SectionRow("Switch profile hotkey", "Next profile from any app, with a short peek. Needs two profiles or more."),
+        new ToggleRow("Use the hotkey", () => _launcherSettings.HotkeyEnabled, SetLauncherHotkeyEnabled),
+        new ActionRow("Hotkey", () => RecordingLauncherHotkey ? "Press the keys…" : LauncherHotkeyText, RecordingLauncherHotkey ? "Cancel" : "Change",
+            () => ToggleHotkeyRecording(HotkeyTarget.Launcher), LauncherHotkeyHint()),
+        .. IsDefaultLauncherHotkey
+            ? Array.Empty<SettingsRow>()
+            : [new ActionRow("Default", () => HotkeyWindow.Describe(LauncherSettings.DefaultHotkeyModifiers, LauncherSettings.DefaultHotkeyKey),
+                "Reset", ResetLauncherHotkey)]
+    ];
+
+    private string? LauncherHotkeyHint() => RecordingLauncherHotkey
+        ? _hotkeyRecordingHint ?? "Hold Ctrl, Alt, Shift or Win and press a key. Esc cancels."
+        : _launcherHotkeyTaken ? "Another app already uses these keys. Pick others." : null;
+
+    // Registered only while the Launcher is on and has a profile to switch to, so the keys stay free otherwise.
+    private void ApplyLauncherHotkey()
+    {
+        _launcherHotkeyWindow?.Unregister();
+        _launcherHotkeyTaken = false;
+        if (_launcherHotkeyWindow is not null && _launcherSettings.Enabled && _launcherSettings.HotkeyEnabled
+            && _launcherSettings.Profiles.Count > 1 && !_recordingHotkey)
+        {
+            _launcherHotkeyTaken = !_launcherHotkeyWindow.Register(_launcherSettings.HotkeyModifiers, _launcherSettings.HotkeyKey);
+        }
+    }
+
+    private void OnLauncherHotkey()
+    {
+        if (!HideForFullscreen)
+        {
+            LauncherForm.NextProfileFromHotkey();
+        }
+    }
+
+    private void SetLauncherHotkeyEnabled(bool on)
+    {
+        _launcherSettings.HotkeyEnabled = on;
+        SaveSettings();
+        ApplyLauncherHotkey();
+        if (_launcherHotkeyTaken)
+        {
+            ShowNotice($"{LauncherHotkeyText} is already used by another app.");
+        }
+    }
+
+    private void ResetLauncherHotkey()
+    {
+        _launcherSettings.HotkeyModifiers = LauncherSettings.DefaultHotkeyModifiers;
+        _launcherSettings.HotkeyKey = LauncherSettings.DefaultHotkeyKey;
+        SaveSettings();
+        ApplyLauncherHotkey();
     }
 
     private void ResetPeekHotkey()
@@ -1638,6 +1966,7 @@ internal sealed class NeonMonContext : ApplicationContext
         SaveSettings();
         UpdateQuotaWork();
         ApplyNotesHotkey();
+        ApplyLauncherHotkey();
         if (!enabled)
         {
             form.SetRevealState(RevealState.Hidden);
@@ -2147,6 +2476,7 @@ internal sealed class NeonMonContext : ApplicationContext
             _foregroundWatcher?.Dispose();
             _hotkeyWindow?.Dispose();
             _notesHotkeyWindow?.Dispose();
+            _launcherHotkeyWindow?.Dispose();
             _diagnosticsHotkeyWindow?.Dispose();
             _groupReveal.Dispose();
             _updates.Checked -= OnUpdateChecked;
@@ -2162,6 +2492,7 @@ internal sealed class NeonMonContext : ApplicationContext
             LauncherForm.Dispose();
             _launcherMenu.Dispose();
             _launcherTileMenu.Dispose();
+            _launcherPillMenu.Dispose();
             _notesMenu.Dispose();
             _trayMenu.Dispose();
             _sounds.Dispose();

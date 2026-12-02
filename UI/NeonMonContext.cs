@@ -418,10 +418,14 @@ internal sealed class NeonMonContext : ApplicationContext
             ClearMenu(menu);
             ApplyMenuStyle(menu);
             var link = launcher.MenuTileIsLink;
-            menu.Items.Add(new ToolStripMenuItem("Rename", null, (_, _) => launcher.RenameMenuTile()));
+            menu.Items.Add(new ToolStripMenuItem("Rename", null, (_, _) => launcher.RenameMenuTile()) { ShortcutKeys = Keys.F2, ShortcutKeyDisplayString = "F2" });
             if (!link)
             {
-                menu.Items.Add(new ToolStripMenuItem("Open file location", null, (_, _) => launcher.ShowMenuTileLocation()));
+                menu.Items.Add(new ToolStripMenuItem("Open file location", null, (_, _) => launcher.ShowMenuTileLocation())
+                {
+                    ShortcutKeys = Keys.Shift | Keys.Alt | Keys.R,
+                    ShortcutKeyDisplayString = "Shift+Alt+R"
+                });
             }
 
             menu.Items.Add(new ToolStripMenuItem(link ? "Copy link" : "Copy path", null, (_, _) => launcher.CopyMenuTile())
@@ -429,6 +433,7 @@ internal sealed class NeonMonContext : ApplicationContext
                 ShortcutKeys = Keys.Control | Keys.C,
                 ShortcutKeyDisplayString = "Ctrl+C"
             });
+            menu.Items.Add(new ToolStripSeparator());
             var showIn = new ToolStripMenuItem("Show in");
             if (showIn.DropDown is ToolStripDropDownMenu sets)
             {
@@ -484,7 +489,7 @@ internal sealed class NeonMonContext : ApplicationContext
             ClearMenu(menu);
             ApplyMenuStyle(menu);
             menu.Items.Add(new ToolStripMenuItem(launcher.MenuPillName.ToUpperInvariant()) { Enabled = false });
-            menu.Items.Add(new ToolStripMenuItem("Rename", null, (_, _) => launcher.RenameMenuPill()));
+            menu.Items.Add(new ToolStripMenuItem("Rename", null, (_, _) => launcher.RenameMenuPill()) { ShortcutKeys = Keys.F2, ShortcutKeyDisplayString = "F2" });
             var colour = new ToolStripMenuItem("Colour");
             if (colour.DropDown is ToolStripDropDownMenu colours)
             {
@@ -501,12 +506,29 @@ internal sealed class NeonMonContext : ApplicationContext
 
             menu.Items.Add(colour);
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(new ToolStripMenuItem("Move left", null, (_, _) => launcher.MoveMenuPill(-1)) { Enabled = launcher.CanMovePill(-1) });
-            menu.Items.Add(new ToolStripMenuItem("Move right", null, (_, _) => launcher.MoveMenuPill(1)) { Enabled = launcher.CanMovePill(1) });
+            menu.Items.Add(new ToolStripMenuItem("Move left", null, (_, _) => launcher.MoveMenuPill(-1))
+            {
+                Enabled = launcher.CanMovePill(-1),
+                ShortcutKeys = Keys.Control | Keys.Left,
+                ShortcutKeyDisplayString = "Ctrl+Left"
+            });
+            menu.Items.Add(new ToolStripMenuItem("Move right", null, (_, _) => launcher.MoveMenuPill(1))
+            {
+                Enabled = launcher.CanMovePill(1),
+                ShortcutKeys = Keys.Control | Keys.Right,
+                ShortcutKeyDisplayString = "Ctrl+Right"
+            });
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(new ToolStripMenuItem("New profile", null, (_, _) => launcher.AddProfileFromMenu()) { Enabled = launcher.CanAddProfile });
+            menu.Items.Add(new ToolStripMenuItem("New profile", null, (_, _) => launcher.AddProfileFromMenu())
+            {
+                Enabled = launcher.CanAddProfile,
+                ShortcutKeys = Keys.Control | Keys.N,
+                ShortcutKeyDisplayString = "Ctrl+N"
+            });
             menu.Items.Add(new ToolStripMenuItem("Delete profile", null, (_, _) => launcher.DeleteMenuPill())
             {
+                ShortcutKeys = Keys.Delete,
+                ShortcutKeyDisplayString = "Del",
                 Enabled = launcher.CanDeletePill,
                 Tag = DarkMenuRenderer.DangerTag,
                 ForeColor = Color.FromArgb(255, 92, 122)

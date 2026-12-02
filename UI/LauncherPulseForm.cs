@@ -599,7 +599,7 @@ internal sealed class LauncherPulseForm : WidgetForm
             if (split && i == always)
             {
                 var mid = along - gap / 2f + tick / 2f;
-                using var tickPen = new Pen(Color.FromArgb(190, 205, 224, 226), Math.Max(1.5f, 1.6f * DpiScale));
+                using var tickPen = new Pen(Color.FromArgb(190, 205, 224, 226), Math.Max(2f, 2.2f * DpiScale));
                 if (IsHorizontal)
                 {
                     graphics.DrawLine(tickPen, mid, across - 4.5f * DpiScale, mid, across + 4.5f * DpiScale);

@@ -693,8 +693,8 @@ internal sealed class SettingsForm : Form
                 graphics.FillEllipse(brush, bounds.Left + Px(10), bounds.Top + (height - Px(6)) / 2f, Px(6), Px(6));
             }
 
-            DrawText(graphics, text, _hintFont, set.Selected ? set.Color : Muted,
-                RectangleF.FromLTRB(bounds.Left + Px(10) + dot, top, bounds.Right - Px(10), top + height), StringAlignment.Center, centered: true);
+            DrawGlyphsCentered(graphics, text, _hintFont, set.Selected ? set.Color : Muted,
+                RectangleF.FromLTRB(bounds.Left + Px(10) + dot, top, bounds.Right - Px(10), top + height));
             _hitAreas.Add((Rectangle.Round(bounds), set.Select));
             x += width + Px(6);
         }
@@ -1046,6 +1046,19 @@ internal sealed class SettingsForm : Form
         };
         var pad = font.Size / 6f;
         graphics.DrawString(text, font, brush, new RectangleF(bounds.X - pad, bounds.Y, bounds.Width + 2 * pad, bounds.Height), format);
+    }
+
+    // Line-box centring leaves capitals and digits sitting high, since the box reserves room for descenders; this
+    // centres the drawn letters themselves, which is what a pill label needs.
+    private static void DrawGlyphsCentered(Graphics graphics, string text, Font font, Color color, RectangleF box)
+    {
+        using var format = (StringFormat)StringFormat.GenericTypographic.Clone();
+        using var path = new GraphicsPath();
+        path.AddString(text, font.FontFamily, (int)font.Style, graphics.DpiY * font.SizeInPoints / 72f, PointF.Empty, format);
+        var glyphs = path.GetBounds();
+        var origin = new PointF(box.Left + (box.Width - glyphs.Width) / 2f - glyphs.Left, box.Top + (box.Height - glyphs.Height) / 2f - glyphs.Top);
+        using var brush = new SolidBrush(color);
+        graphics.DrawString(text, font, brush, origin, format);
     }
 
     private static GraphicsPath RoundedRectangle(RectangleF rectangle, float radius)

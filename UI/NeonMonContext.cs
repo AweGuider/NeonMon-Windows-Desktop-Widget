@@ -477,7 +477,11 @@ internal sealed class NeonMonContext : ApplicationContext
             });
         };
         menu.Opened += (_, _) => launcher.MenuOpened(menu);
-        menu.Closed += (_, args) => launcher.MenuClosed(args.CloseReason);
+        menu.Closed += (_, args) =>
+        {
+            launcher.MenuClosed(args.CloseReason);
+            launcher.RestorePulseMenu();
+        };
         return menu;
     }
 
@@ -552,7 +556,11 @@ internal sealed class NeonMonContext : ApplicationContext
             keepOpen = false;
         };
         menu.Opened += (_, _) => launcher.MenuOpened(menu);
-        menu.Closed += (_, args) => launcher.MenuClosed(args.CloseReason);
+        menu.Closed += (_, args) =>
+        {
+            launcher.MenuClosed(args.CloseReason);
+            launcher.RestorePulseMenu();
+        };
         return menu;
     }
 

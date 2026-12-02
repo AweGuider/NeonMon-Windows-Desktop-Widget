@@ -975,7 +975,7 @@ internal sealed class LauncherPulseForm : WidgetForm
 
         if (inPeek)
         {
-            LitCorner.Draw(graphics, bounds, 8 * DpiScale, DpiScale, missing ? Critical : Cyan, topRight: false);
+            LitCorner.Draw(graphics, bounds, 8 * DpiScale, DpiScale, missing ? Critical : accent, topRight: false);
         }
 
         var icon = TileIcon * DpiScale;
@@ -1602,6 +1602,29 @@ internal sealed class LauncherPulseForm : WidgetForm
     }
 
     internal void AddProfileFromMenu() => AddProfile();
+
+    // With the Launcher focused (opened by a click), Ctrl+Left and Ctrl+Right move the selected profile's pill. The
+    // pill menu handles the same keys itself, for the pill it was opened on.
+    protected override bool ProcessCmdKey(ref Message message, Keys keyData)
+    {
+        if (State == RevealState.Open && keyData is (Keys.Control | Keys.Left) or (Keys.Control | Keys.Right) && Profile is { } profile)
+        {
+            var from = _settings.Profiles.IndexOf(profile);
+            var to = from + (keyData == (Keys.Control | Keys.Left) ? -1 : 1);
+            if (to >= 0 && to < _settings.Profiles.Count)
+            {
+                _settings.MoveProfile(from, to);
+                CommitEntries();
+            }
+
+            return true;
+        }
+
+        return base.ProcessCmdKey(ref message, keyData);
+    }
+
+    // After a tile or pill menu closes, its shortcuts must not keep acting on the tile or pill it was opened on.
+    internal void RestorePulseMenu() => ContextMenuStrip = PulseMenu;
 
     internal void DeleteMenuPill()
     {

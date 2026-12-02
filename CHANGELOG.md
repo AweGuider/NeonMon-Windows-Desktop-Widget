@@ -2,7 +2,7 @@
 
 Release notes for each version. When a version tag is pushed, the Release workflow copies the matching section into the GitHub release. The [devlog](docs/devlog.md) has the longer story with screenshots.
 
-## Unreleased
+## v0.14.0
 
 ### What's new
 
@@ -14,6 +14,7 @@ Release notes for each version. When a version tag is pushed, the Release workfl
 - The hidden tab shows Always tiles in cyan and the profile's tiles in its color, and the Settings Entries page shows one set at a time.
 - Menu items show their keys, such as **F2** for Rename and **Del** for Remove.
 
+**Full Changelog**: https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/compare/v0.13.0...v0.14.0
 ## v0.13.0
 
 ### What's new

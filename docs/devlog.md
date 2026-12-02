@@ -4,7 +4,7 @@ How NeonMon grew from a single system-monitor strip into a desktop widget with f
 
 [Back to the README](../README.md)
 
-## December 2, 2026: Launcher profiles
+## December 2, 2026: Launcher profiles (v0.14.0)
 
 The Launcher held one list of up to 24 tiles, and the tiles that matter at work are not the ones that matter for a game night. Rather than more room, it got profiles: an **Always** row that never changes, and up to five profiles below it, each with its own color and tiles. A tile can sit in several profiles without being copied, and the pills between the two rows switch profiles with one click. Ctrl+Alt+L does the same from any app and briefly peeks the Launcher with the new profile's name, so a switch never happens out of sight.
 

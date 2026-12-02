@@ -1050,15 +1050,59 @@ internal sealed class SettingsForm : Form
 
     // Line-box centring leaves capitals and digits sitting high, since the box reserves room for descenders; this
     // centres the drawn letters themselves, which is what a pill label needs.
+    // The vertical centre comes from where capitals actually land once drawn: at small sizes grid fitting moves them a
+    // pixel or two away from where the outlines say, so the outline bounds alone leave the text sitting high.
     private static void DrawGlyphsCentered(Graphics graphics, string text, Font font, Color color, RectangleF box)
     {
         using var format = (StringFormat)StringFormat.GenericTypographic.Clone();
         using var path = new GraphicsPath();
         path.AddString(text, font.FontFamily, (int)font.Style, graphics.DpiY * font.SizeInPoints / 72f, PointF.Empty, format);
         var glyphs = path.GetBounds();
-        var origin = new PointF(box.Left + (box.Width - glyphs.Width) / 2f - glyphs.Left, box.Top + (box.Height - glyphs.Height) / 2f - glyphs.Top);
+        var (inkTop, inkBottom) = CapitalInk(graphics, font, format);
+        var origin = new PointF(box.Left + (box.Width - glyphs.Width) / 2f - glyphs.Left,
+            (float)Math.Ceiling(box.Top + box.Height / 2f - (inkTop + inkBottom) / 2f));
         using var brush = new SolidBrush(color);
         graphics.DrawString(text, font, brush, origin, format);
+    }
+
+    private static readonly Dictionary<(string Family, float Size, FontStyle Style, TextRenderingHint Hint), (float Top, float Bottom)> CapitalInkCache = [];
+
+    // Rows that capitals and digits cover when drawn at y = 0, found by drawing them once and looking at the pixels.
+    private static (float Top, float Bottom) CapitalInk(Graphics graphics, Font font, StringFormat format)
+    {
+        var key = (font.FontFamily.Name, font.Size, font.Style, graphics.TextRenderingHint);
+        if (CapitalInkCache.TryGetValue(key, out var ink))
+        {
+            return ink;
+        }
+
+        const int pad = 8;
+        var height = (int)Math.Ceiling(font.GetHeight(graphics)) + 2 * pad;
+        using var probe = new Bitmap(200, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using (var draw = Graphics.FromImage(probe))
+        {
+            draw.Clear(Color.Black);
+            draw.TextRenderingHint = graphics.TextRenderingHint;
+            draw.DrawString("AHMW0458", font, Brushes.White, new PointF(2, pad), format);
+        }
+
+        int top = -1, bottom = -1;
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < probe.Width; x++)
+            {
+                if (probe.GetPixel(x, y).G > 96)
+                {
+                    top = top < 0 ? y : top;
+                    bottom = y;
+                    break;
+                }
+            }
+        }
+
+        ink = top < 0 ? (0f, font.GetHeight(graphics)) : (top - pad, bottom + 1 - pad);
+        CapitalInkCache[key] = ink;
+        return ink;
     }
 
     private static GraphicsPath RoundedRectangle(RectangleF rectangle, float radius)

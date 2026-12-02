@@ -418,23 +418,24 @@ internal sealed class NeonMonContext : ApplicationContext
             ClearMenu(menu);
             ApplyMenuStyle(menu);
             var link = launcher.MenuTileIsLink;
-            menu.Items.Add(new ToolStripMenuItem("Rename", null, (_, _) => launcher.RenameMenuTile()) { ShortcutKeys = Keys.F2, ShortcutKeyDisplayString = "F2" });
+            // Rename runs once the menu has closed, so closing it cannot take the focus from the text box it opens.
+            menu.Items.Add(new ToolStripMenuItem("&Rename", null, (_, _) => launcher.BeginInvoke(launcher.RenameMenuTile)) { ShortcutKeys = Keys.F2, ShortcutKeyDisplayString = "F2" });
             if (!link)
             {
-                menu.Items.Add(new ToolStripMenuItem("Open file location", null, (_, _) => launcher.ShowMenuTileLocation())
+                menu.Items.Add(new ToolStripMenuItem("Open file &location", null, (_, _) => launcher.ShowMenuTileLocation())
                 {
                     ShortcutKeys = Keys.Shift | Keys.Alt | Keys.R,
                     ShortcutKeyDisplayString = "Shift+Alt+R"
                 });
             }
 
-            menu.Items.Add(new ToolStripMenuItem(link ? "Copy link" : "Copy path", null, (_, _) => launcher.CopyMenuTile())
+            menu.Items.Add(new ToolStripMenuItem(link ? "&Copy link" : "&Copy path", null, (_, _) => launcher.CopyMenuTile())
             {
                 ShortcutKeys = Keys.Control | Keys.C,
                 ShortcutKeyDisplayString = "Ctrl+C"
             });
             menu.Items.Add(new ToolStripSeparator());
-            var showIn = new ToolStripMenuItem("Show in");
+            var showIn = new ToolStripMenuItem("&Show in");
             if (showIn.DropDown is ToolStripDropDownMenu sets)
             {
                 sets.ShowCheckMargin = true;
@@ -453,7 +454,7 @@ internal sealed class NeonMonContext : ApplicationContext
             menu.Items.Add(showIn);
             if (launcher.MenuTilePeekReplacements is { Count: > 0 } replacements)
             {
-                var peek = new ToolStripMenuItem("Show in Peek");
+                var peek = new ToolStripMenuItem("Show in &Peek");
                 foreach (var (name, id) in replacements)
                 {
                     peek.DropDownItems.Add(new ToolStripMenuItem($"Replace {name}", null, (_, _) => launcher.ReplaceMenuTilePeek(id)));
@@ -464,10 +465,10 @@ internal sealed class NeonMonContext : ApplicationContext
             else
             {
                 // The tile menu has no check column, so the label itself says which way it goes.
-                menu.Items.Add(new ToolStripMenuItem(launcher.MenuTileInPeek ? "Remove from Peek" : "Show in Peek", null, (_, _) => launcher.ToggleMenuTilePeek()));
+                menu.Items.Add(new ToolStripMenuItem(launcher.MenuTileInPeek ? "Remove from &Peek" : "Show in &Peek", null, (_, _) => launcher.ToggleMenuTilePeek()));
             }
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(new ToolStripMenuItem(launcher.MenuTileRemoveText, null, (_, _) => launcher.RemoveMenuTile())
+            menu.Items.Add(new ToolStripMenuItem("Re&move" + launcher.MenuTileRemoveText["Remove".Length..], null, (_, _) => launcher.RemoveMenuTile())
             {
                 ShortcutKeys = Keys.Delete,
                 ShortcutKeyDisplayString = "Del",
@@ -489,8 +490,8 @@ internal sealed class NeonMonContext : ApplicationContext
             ClearMenu(menu);
             ApplyMenuStyle(menu);
             menu.Items.Add(new ToolStripMenuItem(launcher.MenuPillName.ToUpperInvariant()) { Enabled = false });
-            menu.Items.Add(new ToolStripMenuItem("Rename", null, (_, _) => launcher.RenameMenuPill()) { ShortcutKeys = Keys.F2, ShortcutKeyDisplayString = "F2" });
-            var colour = new ToolStripMenuItem("Colour");
+            menu.Items.Add(new ToolStripMenuItem("&Rename", null, (_, _) => launcher.BeginInvoke(launcher.RenameMenuPill)) { ShortcutKeys = Keys.F2, ShortcutKeyDisplayString = "F2" });
+            var colour = new ToolStripMenuItem("C&olour");
             if (colour.DropDown is ToolStripDropDownMenu colours)
             {
                 colours.ShowCheckMargin = true;
@@ -506,26 +507,29 @@ internal sealed class NeonMonContext : ApplicationContext
 
             menu.Items.Add(colour);
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(new ToolStripMenuItem("Move left", null, (_, _) => launcher.MoveMenuPill(-1))
+            var left = new ToolStripMenuItem("Move &left") { Tag = MoveTag, ShortcutKeys = Keys.Control | Keys.Left, ShortcutKeyDisplayString = "Ctrl+Left" };
+            var right = new ToolStripMenuItem("Move r&ight") { Tag = MoveTag, ShortcutKeys = Keys.Control | Keys.Right, ShortcutKeyDisplayString = "Ctrl+Right" };
+            void Move(int delta)
             {
-                Enabled = launcher.CanMovePill(-1),
-                ShortcutKeys = Keys.Control | Keys.Left,
-                ShortcutKeyDisplayString = "Ctrl+Left"
-            });
-            menu.Items.Add(new ToolStripMenuItem("Move right", null, (_, _) => launcher.MoveMenuPill(1))
-            {
-                Enabled = launcher.CanMovePill(1),
-                ShortcutKeys = Keys.Control | Keys.Right,
-                ShortcutKeyDisplayString = "Ctrl+Right"
-            });
+                launcher.MoveMenuPill(delta);
+                left.Enabled = launcher.CanMovePill(-1);
+                right.Enabled = launcher.CanMovePill(1);
+            }
+
+            left.Click += (_, _) => Move(-1);
+            right.Click += (_, _) => Move(1);
+            left.Enabled = launcher.CanMovePill(-1);
+            right.Enabled = launcher.CanMovePill(1);
+            menu.Items.Add(left);
+            menu.Items.Add(right);
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(new ToolStripMenuItem("New profile", null, (_, _) => launcher.AddProfileFromMenu())
+            menu.Items.Add(new ToolStripMenuItem("&New profile", null, (_, _) => launcher.AddProfileFromMenu())
             {
                 Enabled = launcher.CanAddProfile,
                 ShortcutKeys = Keys.Control | Keys.N,
                 ShortcutKeyDisplayString = "Ctrl+N"
             });
-            menu.Items.Add(new ToolStripMenuItem("Delete profile", null, (_, _) => launcher.DeleteMenuPill())
+            menu.Items.Add(new ToolStripMenuItem("&Delete profile", null, (_, _) => launcher.DeleteMenuPill())
             {
                 ShortcutKeys = Keys.Delete,
                 ShortcutKeyDisplayString = "Del",
@@ -534,10 +538,25 @@ internal sealed class NeonMonContext : ApplicationContext
                 ForeColor = Color.FromArgb(255, 92, 122)
             });
         };
+
+        // Moving keeps the menu open, so Ctrl+Left or Ctrl+Right can be pressed again for the same profile.
+        var keepOpen = false;
+        menu.ItemClicked += (_, args) => keepOpen = Equals(args.ClickedItem?.Tag, MoveTag);
+        menu.Closing += (_, args) =>
+        {
+            if (keepOpen && args.CloseReason == ToolStripDropDownCloseReason.ItemClicked)
+            {
+                args.Cancel = true;
+            }
+
+            keepOpen = false;
+        };
         menu.Opened += (_, _) => launcher.MenuOpened(menu);
         menu.Closed += (_, args) => launcher.MenuClosed(args.CloseReason);
         return menu;
     }
+
+    private const string MoveTag = "move";
 
     private static readonly Dictionary<Color, Bitmap> ColorDots = [];
 

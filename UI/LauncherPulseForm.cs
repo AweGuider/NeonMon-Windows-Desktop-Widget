@@ -1270,6 +1270,22 @@ internal sealed class LauncherPulseForm : WidgetForm
             return false;
         }
 
+        // Ctrl+click is the quick Show in Peek / Remove from Peek; a full Peek still needs the menu to say which tile goes.
+        if ((ModifierKeys & Keys.Control) != 0)
+        {
+            if (_settings.TogglePeek(_view[index].Id))
+            {
+                PlaySound(SoundCue.Click);
+                CommitEntries();
+            }
+            else
+            {
+                ShowNotice("Peek holds 3. Right-click the tile and pick which one it replaces.");
+            }
+
+            return true;
+        }
+
         Launch(_view[index]);
         return true;
     }
@@ -1474,7 +1490,7 @@ internal sealed class LauncherPulseForm : WidgetForm
             var index = open ? TileAt(PointToClient(screen)) : -1;
             var pill = open ? PillAt(PointToClient(screen)) : -1;
             MenuTileIndex = index;
-            MenuPillIndex = pill >= 0 ? _pills[pill].Profile : -1;
+            _menuPillId = pill >= 0 && _pills[pill].Profile >= 0 ? _settings.Profiles[_pills[pill].Profile].Id : null;
             ContextMenuStrip = index >= 0 && TileMenu is not null ? TileMenu
                 : MenuPillIndex >= 0 && PillMenu is not null ? PillMenu
                 : PulseMenu;
@@ -1547,9 +1563,12 @@ internal sealed class LauncherPulseForm : WidgetForm
     internal ContextMenuStrip? PillMenu { get; set; }
 
     // The profile the pill menu was opened on.
-    internal int MenuPillIndex { get; private set; } = -1;
+    // Held by id, not position: moving profiles changes positions while the menu is still open.
+    private string? _menuPillId;
 
-    private LauncherProfile? MenuPill => MenuPillIndex >= 0 && MenuPillIndex < _settings.Profiles.Count ? _settings.Profiles[MenuPillIndex] : null;
+    internal int MenuPillIndex => MenuPill is { } pill ? _settings.Profiles.IndexOf(pill) : -1;
+
+    private LauncherProfile? MenuPill => _settings.Profiles.FirstOrDefault(profile => profile.Id == _menuPillId);
 
     internal string MenuPillName => MenuPill?.Name ?? "";
 

@@ -110,6 +110,9 @@ internal sealed class LauncherProfile
     public NoteColor Color { get; set; } = NoteColor.Amber;
     public List<string> Entries { get; set; } = [];
     public List<string> PeekPicks { get; set; } = [];
+
+    // False until the user first changes this profile's Peek; until then Peek shows the first three tiles.
+    public bool PeekChosen { get; set; }
 }
 
 internal enum LauncherAdd
@@ -173,14 +176,12 @@ internal sealed class LauncherSettings : StripSettings
     // How many of a set the size shows: one row of Always, up to two rows of the profile.
     public static int ShownCapacity(WidgetSize size, bool always) => Columns(size) * (always ? 1 : 2);
 
-    // Peek's tiles in their Open order: the profile's picks first, then Always and the profile's other entries fill free slots.
+    // Peek's tiles in their Open order: exactly the profile's picks once it has chosen, the first three until then.
     public List<LauncherEntry> PeekEntries(LauncherProfile? of = null)
     {
         var profile = of ?? CurrentProfile;
         var all = AlwaysEntries().Concat(ProfileEntries(profile)).ToList();
-        var picks = profile?.PeekPicks ?? [];
-        var chosen = all.Where(entry => picks.Contains(entry.Id)).Concat(all.Where(entry => !picks.Contains(entry.Id))).Take(MaxPeekPicks).ToHashSet();
-        return [.. all.Where(chosen.Contains)];
+        return profile is { PeekChosen: true } ? [.. all.Where(entry => profile.PeekPicks.Contains(entry.Id))] : [.. all.Take(MaxPeekPicks)];
     }
 
     // Adds a target to Always or the current profile. A target the launcher already has is listed again instead of
@@ -321,28 +322,53 @@ internal sealed class LauncherSettings : StripSettings
 
     public int Memberships(string id) => (Always.Contains(id) ? 1 : 0) + Profiles.Count(profile => profile.Entries.Contains(id));
 
-    // Show in Peek for the current profile. A fourth pick replaces the oldest; the replaced id comes back for the notice.
-    public (bool Picked, string? Replaced) TogglePeek(string id)
+    // The first change to a profile's Peek turns the default three into its own picks, so nothing shifts when it does.
+    private void ChoosePeek(LauncherProfile profile)
+    {
+        if (!profile.PeekChosen)
+        {
+            profile.PeekPicks = [.. PeekEntries(profile).Select(entry => entry.Id)];
+            profile.PeekChosen = true;
+        }
+    }
+
+    // Show in Peek for the current profile: adds or takes out. Returns false when Peek already holds three.
+    public bool TogglePeek(string id)
     {
         if (CurrentProfile is not { } profile)
         {
-            return (false, null);
+            return false;
         }
 
+        ChoosePeek(profile);
         if (profile.PeekPicks.Remove(id))
         {
-            return (false, null);
+            return true;
         }
 
-        string? replaced = null;
         if (profile.PeekPicks.Count >= MaxPeekPicks)
         {
-            replaced = profile.PeekPicks[0];
-            profile.PeekPicks.RemoveAt(0);
+            return false;
         }
 
         profile.PeekPicks.Add(id);
-        return (true, replaced);
+        return true;
+    }
+
+    // With Peek full, the user names which tile the new one replaces.
+    public void ReplacePeek(string old, string id)
+    {
+        if (CurrentProfile is not { } profile)
+        {
+            return;
+        }
+
+        ChoosePeek(profile);
+        var index = profile.PeekPicks.IndexOf(old);
+        if (index >= 0 && !profile.PeekPicks.Contains(id))
+        {
+            profile.PeekPicks[index] = id;
+        }
     }
 
     public void MoveProfile(int from, int to)

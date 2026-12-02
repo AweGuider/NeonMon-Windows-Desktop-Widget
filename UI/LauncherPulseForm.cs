@@ -1517,23 +1517,28 @@ internal sealed class LauncherPulseForm : WidgetForm
         CommitEntries();
     }
 
-    internal bool MenuTileInPeek => MenuTileEntry is { } entry && Profile?.PeekPicks.Contains(entry.Id) == true;
+    // Ticked for every tile Peek shows, whether picked or one of the first three before any choice.
+    internal bool MenuTileInPeek => MenuTileEntry is { } entry && _peek.Contains(entry);
+
+    // Peek is full and this tile isn't in it: the menu offers to replace one of Peek's tiles instead.
+    internal IReadOnlyList<(string Name, string Id)> MenuTilePeekReplacements =>
+        MenuTileEntry is { } entry && !_peek.Contains(entry) && _peek.Count >= PeekTiles ? [.. _peek.Select(other => (other.Name, other.Id))] : [];
 
     internal void ToggleMenuTilePeek()
     {
-        if (MenuTileEntry is not { } entry || Profile is not { } profile)
+        if (MenuTileEntry is { } entry && _settings.TogglePeek(entry.Id))
         {
-            return;
+            CommitEntries();
         }
+    }
 
-        var before = profile.PeekPicks.ToList();
-        var (_, replaced) = _settings.TogglePeek(entry.Id);
-        if (replaced is not null && _settings.Find(replaced) is { } old)
+    internal void ReplaceMenuTilePeek(string old)
+    {
+        if (MenuTileEntry is { } entry)
         {
-            OfferUndo($"{entry.Name} replaced {old.Name} in Peek", () => profile.PeekPicks = before);
+            _settings.ReplacePeek(old, entry.Id);
+            CommitEntries();
         }
-
-        CommitEntries();
     }
 
     // ---- profile pill menu ----

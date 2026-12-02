@@ -446,7 +446,21 @@ internal sealed class NeonMonContext : ApplicationContext
             }
 
             menu.Items.Add(showIn);
-            menu.Items.Add(new ToolStripMenuItem("Show in Peek", null, (_, _) => launcher.ToggleMenuTilePeek()) { Checked = launcher.MenuTileInPeek });
+            if (launcher.MenuTilePeekReplacements is { Count: > 0 } replacements)
+            {
+                var peek = new ToolStripMenuItem("Show in Peek");
+                foreach (var (name, id) in replacements)
+                {
+                    peek.DropDownItems.Add(new ToolStripMenuItem($"Replace {name}", null, (_, _) => launcher.ReplaceMenuTilePeek(id)));
+                }
+
+                menu.Items.Add(peek);
+            }
+            else
+            {
+                // The tile menu has no check column, so the label itself says which way it goes.
+                menu.Items.Add(new ToolStripMenuItem(launcher.MenuTileInPeek ? "Remove from Peek" : "Show in Peek", null, (_, _) => launcher.ToggleMenuTilePeek()));
+            }
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem(launcher.MenuTileRemoveText, null, (_, _) => launcher.RemoveMenuTile())
             {

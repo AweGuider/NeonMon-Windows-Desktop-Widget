@@ -709,10 +709,14 @@ internal static class Program
         foreach (var id in new[] { "a", "b", "c", "d" })
         {
             sets.Add(id, id, false, int.MaxValue);
-            sets.TogglePeek(sets.Entries.First(entry => entry.Target == id).Id);
         }
 
-        var peek = sets.Profiles[1].PeekPicks.Select(id => sets.Find(id)!.Target).SequenceEqual(["b", "c", "d"]);
+        // Peek starts as the first three; a fourth is refused until it replaces one; taking a tile out leaves a gap.
+        string Id(string target) => sets.Entries.First(entry => entry.Target == target).Id;
+        string Peek() => string.Join(",", sets.PeekEntries().Select(entry => entry.Target));
+        var peek = Peek() == "a,b,c" && !sets.TogglePeek(Id("d")) && sets.Profiles[1].PeekChosen && Peek() == "a,b,c";
+        sets.ReplacePeek(Id("b"), Id("d"));
+        peek &= Peek() == "a,c,d" && sets.TogglePeek(Id("a")) && Peek() == "c,d";
         var gone = sets.Entries.First(entry => entry.Target == "d");
         var removal = sets.Remove(gone.Id);
         var removed = removal is { Dropped: true } && sets.Find(gone.Id) is null;

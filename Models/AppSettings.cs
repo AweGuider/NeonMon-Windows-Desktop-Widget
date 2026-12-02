@@ -136,6 +136,12 @@ internal sealed class LauncherSettings : StripSettings
     public List<LauncherProfile> Profiles { get; set; } = [];
     public string? ActiveProfile { get; set; }
     public bool TileLabels { get; set; } = true;
+    public bool HotkeyEnabled { get; set; } = true;
+    public HotkeyModifiers HotkeyModifiers { get; set; } = DefaultHotkeyModifiers;
+    public Keys HotkeyKey { get; set; } = DefaultHotkeyKey;
+
+    public const HotkeyModifiers DefaultHotkeyModifiers = HotkeyModifiers.Control | HotkeyModifiers.Alt;
+    public const Keys DefaultHotkeyKey = Keys.L;
 
     public const int MaxProfiles = 5;
     public const int MaxPeekPicks = 3;

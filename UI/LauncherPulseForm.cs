@@ -42,6 +42,9 @@ internal sealed class LauncherPulseForm : WidgetForm
     private readonly Dictionary<(Bitmap Icon, Size Size), Bitmap> _scaledIcons = [];
     private readonly System.Windows.Forms.Timer _dragOpenTimer = new() { Interval = 450 };
     private readonly System.Windows.Forms.Timer _undoTimer = new();
+    private readonly System.Windows.Forms.Timer _switchTimer = new() { Interval = 1500 };
+    private bool _switchShown;
+    private bool _switchPeeked;
     private bool _sample;
     private int _hoverIndex = -1;
     private int _pressIndex = -1;
@@ -83,6 +86,7 @@ internal sealed class LauncherPulseForm : WidgetForm
             }
         };
         _undoTimer.Tick += (_, _) => ClearUndo();
+        _switchTimer.Tick += (_, _) => EndSwitchPeek();
     }
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -393,7 +397,7 @@ internal sealed class LauncherPulseForm : WidgetForm
     protected override Size GetLogicalPeekSize(bool horizontal)
     {
         var icon = horizontal ? 24 : 36;
-        var length = 2 * 10 + (PeekTiles + 1) * icon + PeekTiles * PeekGap;
+        var length = 2 * 10 + (PeekTiles + 1) * icon + PeekTiles * PeekGap + (_switchShown ? SwitchBadgeLength(horizontal) + PeekGap : 0);
         return horizontal ? new Size(length, 38) : new Size(54, length);
     }
 
@@ -421,6 +425,74 @@ internal sealed class LauncherPulseForm : WidgetForm
     private bool SectionAt(Point point) => ShowsAlways && point.Y < (PillsTop - AlwaysToPills / 2f) * DpiScale;
 
     private int SectionCount(bool always) => always ? _alwaysShown : _view.Count - _alwaysShown;
+
+    // After a hotkey switch, Peek briefly ends in the new profile's pill (its initial on a side edge).
+    private int SwitchBadgeLength(bool horizontal) => horizontal
+        ? (int)Math.Ceiling(TextRenderer.MeasureText(Profile?.Name.ToUpperInvariant() ?? "", HeaderFont).Width / DpiScale) + 16
+        : 22;
+
+    private RectangleF SwitchBadgeRect()
+    {
+        var after = PeekIconRect(PeekTiles);
+        var thickness = PeekThickness * DpiScale;
+        var length = SwitchBadgeLength(IsHorizontal) * DpiScale;
+        var height = 20 * DpiScale;
+        return IsHorizontal
+            ? new RectangleF(after.Right + PeekGap * DpiScale, (thickness - height) / 2f, length, height)
+            : new RectangleF((thickness - 22 * DpiScale) / 2f, after.Bottom + PeekGap * DpiScale, 22 * DpiScale, length);
+    }
+
+    internal void NextProfileFromHotkey()
+    {
+        var profiles = _settings.Profiles;
+        if (profiles.Count < 2 || Profile is not { } current)
+        {
+            return;
+        }
+
+        SwitchProfile(profiles[(profiles.IndexOf(current) + 1) % profiles.Count].Id);
+        PlaySound(SoundCue.Click);
+        if (State == RevealState.Open)
+        {
+            return;
+        }
+
+        _switchShown = true;
+        if (State == RevealState.Hidden)
+        {
+            _switchPeeked = true;
+            PeekHeld = true;
+            SetRevealState(RevealState.Peek);
+        }
+
+        ContentSizeChanged();
+        _switchTimer.Stop();
+        _switchTimer.Start();
+        Invalidate();
+    }
+
+    private void EndSwitchPeek()
+    {
+        _switchTimer.Stop();
+        if (!_switchShown)
+        {
+            return;
+        }
+
+        _switchShown = false;
+        ContentSizeChanged();
+        if (_switchPeeked)
+        {
+            _switchPeeked = false;
+            PeekHeld = false;
+            if (State == RevealState.Peek && !HoldsPointer(Cursor.Position))
+            {
+                SetRevealState(RevealState.Hidden);
+            }
+        }
+
+        Invalidate();
+    }
 
     private RectangleF PeekIconRect(int index)
     {
@@ -486,14 +558,19 @@ internal sealed class LauncherPulseForm : WidgetForm
     protected override void DrawHidden(Graphics graphics)
     {
         var core = ShiftTowardEdge(DrawHiddenTab(graphics, 5), 0.5f * DpiScale);
-        var total = _settings.Always.Count + (Profile?.Entries.Count ?? 0);
+        // Cyan squares for Always, a thin tick, then squares in the active profile's colour.
+        var always = _settings.Always.Count;
+        var total = always + (Profile?.Entries.Count ?? 0);
         var empty = total == 0;
         var count = empty ? 3 : Math.Min(total, MaxMarks);
         var square = 5 * DpiScale;
         var gap = 5 * DpiScale;
         var plus = 7 * DpiScale;
         var overflow = total > MaxMarks;
-        var length = count * square + (count - 1) * gap + (overflow ? plus - square : 0);
+        var split = always > 0 && always < count;
+        var tick = split ? 4 * DpiScale : 0;
+        var length = count * square + (count - 1) * gap + (overflow ? plus - square : 0) + tick;
+        using var profileBrush = new SolidBrush(ProfileColor(Profile));
         var along = (IsHorizontal ? core.Left + core.Width / 2f : core.Top + core.Height / 2f) - length / 2f;
         var across = IsHorizontal ? core.Top + core.Height / 2f : core.Left + core.Width / 2f;
         using var brush = new SolidBrush(empty ? Color.FromArgb(70, Cyan) : Cyan);
@@ -508,18 +585,36 @@ internal sealed class LauncherPulseForm : WidgetForm
                 break;
             }
 
+            if (split && i == always)
+            {
+                var mid = along - gap / 2f + tick / 2f;
+                using var tickPen = new Pen(Color.FromArgb(130, 205, 224, 226), Math.Max(1f, DpiScale));
+                if (IsHorizontal)
+                {
+                    graphics.DrawLine(tickPen, mid, across - 4.5f * DpiScale, mid, across + 4.5f * DpiScale);
+                }
+                else
+                {
+                    graphics.DrawLine(tickPen, across - 4.5f * DpiScale, mid, across + 4.5f * DpiScale, mid);
+                }
+
+                along += tick;
+            }
+
             var rect = IsHorizontal
                 ? new RectangleF(along, across - square / 2f, square, square)
                 : new RectangleF(across - square / 2f, along, square, square);
             using var path = RoundedRectangle(rect, 1.5f * DpiScale);
-            graphics.FillPath(brush, path);
+            graphics.FillPath(empty || i < always ? brush : profileBrush, path);
             along += square + gap;
         }
     }
 
     protected override void DrawPeek(Graphics graphics)
     {
+        Rebuild();
         DrawPeekOutline(graphics);
+        DrawSwitchBadge(graphics);
         var thickness = PeekThickness * DpiScale;
         var inset = 8 * DpiScale;
         using var separator = new Pen(Color.FromArgb(77, Cyan), Math.Max(1f, DpiScale));
@@ -563,6 +658,24 @@ internal sealed class LauncherPulseForm : WidgetForm
                 graphics.DrawLine(separator, inset, middle, thickness - inset, middle);
             }
         }
+    }
+
+    private void DrawSwitchBadge(Graphics graphics)
+    {
+        if (!_switchShown || Profile is not { } profile)
+        {
+            return;
+        }
+
+        var bounds = SwitchBadgeRect();
+        var color = ProfileColor(profile);
+        using var path = RoundedRectangle(bounds, Math.Min(bounds.Width, bounds.Height) / 2f);
+        using var fill = new SolidBrush(Color.FromArgb(30, color));
+        using var pen = new Pen(Color.FromArgb(180, color), Math.Max(1f, DpiScale));
+        graphics.FillPath(fill, path);
+        graphics.DrawPath(pen, path);
+        var name = profile.Name.ToUpperInvariant();
+        DrawCenteredText(graphics, IsHorizontal ? name : name[..1], HeaderFont, color, Rectangle.Round(bounds));
     }
 
     // A small 3 x 3 grid of squares: the whole launcher.
@@ -1663,6 +1776,7 @@ internal sealed class LauncherPulseForm : WidgetForm
         {
             _dragOpenTimer.Dispose();
             _undoTimer.Dispose();
+            _switchTimer.Dispose();
             _renameBox?.Dispose();
             foreach (var resolved in _resolved.Values)
             {

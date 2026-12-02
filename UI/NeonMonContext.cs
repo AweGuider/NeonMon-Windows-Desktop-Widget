@@ -34,12 +34,21 @@ internal sealed class NeonMonContext : ApplicationContext
     private readonly GroupReveal _groupReveal;
     private HotkeyWindow? _hotkeyWindow;
     private HotkeyWindow? _notesHotkeyWindow;
+    private HotkeyWindow? _launcherHotkeyWindow;
     private HotkeyWindow? _diagnosticsHotkeyWindow;
     private string? _trayDiagnostics;
     private bool _recordingHotkey;
-    private bool _recordingNotesHotkey;
+    private HotkeyTarget _recordingTarget;
     private bool _hotkeyTaken;
     private bool _notesHotkeyTaken;
+    private bool _launcherHotkeyTaken;
+
+    private enum HotkeyTarget
+    {
+        Peek,
+        Notes,
+        Launcher
+    }
     private string? _hotkeyRecordingHint;
     private SettingsForm? _settingsForm;
     private string? _sampleStatusLine;
@@ -89,6 +98,7 @@ internal sealed class NeonMonContext : ApplicationContext
         LauncherForm.EntriesChanged += () =>
         {
             ArrangePulses();
+            ApplyLauncherHotkey();
             _settingsForm?.Invalidate();
         };
         NotesForm = new NotesPulseForm(_notesSettings, SaveSettings) { Data = NotesStore.Load(), Store = NotesStore.Save, StyleMenu = ApplyMenuStyle };
@@ -238,6 +248,9 @@ internal sealed class NeonMonContext : ApplicationContext
         _notesHotkeyWindow = new HotkeyWindow();
         _notesHotkeyWindow.Pressed += OnNotesHotkey;
         ApplyNotesHotkey();
+        _launcherHotkeyWindow = new HotkeyWindow();
+        _launcherHotkeyWindow.Pressed += OnLauncherHotkey;
+        ApplyLauncherHotkey();
         _diagnosticsHotkeyWindow = new HotkeyWindow();
         _diagnosticsHotkeyWindow.Pressed += () => SaveDiagnostics(CaptureDiagnostics("hotkey"));
         _diagnosticsHotkeyWindow.Register(DiagnosticsHotkeyModifiers, DiagnosticsHotkeyKey);
@@ -830,7 +843,7 @@ internal sealed class NeonMonContext : ApplicationContext
             new SectionRow("Hold to peek", "Hold the keys to show every pulse in Peek. Let go to hide them again."),
             new ToggleRow("Use the hotkey", () => _settings.PeekHotkeyEnabled, SetPeekHotkeyEnabled),
             new ActionRow("Hotkey", () => RecordingPeekHotkey ? "Press the keys…" : PeekHotkeyText, RecordingPeekHotkey ? "Cancel" : "Change",
-                () => ToggleHotkeyRecording(notes: false), PeekHotkeyHint()),
+                () => ToggleHotkeyRecording(HotkeyTarget.Peek), PeekHotkeyHint()),
             .. IsDefaultPeekHotkey
                 ? Array.Empty<SettingsRow>()
                 : [new ActionRow("Default", () => HotkeyWindow.Describe(AppSettings.DefaultPeekHotkeyModifiers, AppSettings.DefaultPeekHotkeyKey),
@@ -886,7 +899,8 @@ internal sealed class NeonMonContext : ApplicationContext
             new LauncherAddRow("Add a web or app link", "Add link…", AddLauncherLink),
             new SectionRow("Look"),
             new ChoiceRow("Tile labels", ["Always", "Tooltip only"], () => _launcherSettings.TileLabels ? 0 : 1,
-                index => UpdateLauncher(() => _launcherSettings.TileLabels = index == 0), "Tooltip only uses smaller tiles.")
+                index => UpdateLauncher(() => _launcherSettings.TileLabels = index == 0), "Tooltip only uses smaller tiles."),
+            .. LauncherHotkeyRows()
         ]);
         return rows;
     }
@@ -1370,9 +1384,11 @@ internal sealed class NeonMonContext : ApplicationContext
     private bool IsDefaultPeekHotkey => _settings.PeekHotkeyModifiers == AppSettings.DefaultPeekHotkeyModifiers
         && _settings.PeekHotkeyKey == AppSettings.DefaultPeekHotkeyKey;
 
-    private bool RecordingPeekHotkey => _recordingHotkey && !_recordingNotesHotkey;
+    private bool RecordingPeekHotkey => _recordingHotkey && _recordingTarget == HotkeyTarget.Peek;
 
-    private bool RecordingNotesHotkey => _recordingHotkey && _recordingNotesHotkey;
+    private bool RecordingNotesHotkey => _recordingHotkey && _recordingTarget == HotkeyTarget.Notes;
+
+    private bool RecordingLauncherHotkey => _recordingHotkey && _recordingTarget == HotkeyTarget.Launcher;
 
     private static int IndexOf(IReadOnlyList<WidgetSize> sizes, WidgetSize size)
     {
@@ -1427,11 +1443,11 @@ internal sealed class NeonMonContext : ApplicationContext
         }
     }
 
-    private void ToggleHotkeyRecording(bool notes)
+    private void ToggleHotkeyRecording(HotkeyTarget target)
     {
         if (_recordingHotkey)
         {
-            var same = _recordingNotesHotkey == notes;
+            var same = _recordingTarget == target;
             StopHotkeyRecording();
             if (same)
             {
@@ -1440,10 +1456,11 @@ internal sealed class NeonMonContext : ApplicationContext
         }
 
         _recordingHotkey = true;
-        _recordingNotesHotkey = notes;
+        _recordingTarget = target;
         _hotkeyRecordingHint = null;
         ApplyPeekHotkey();
         ApplyNotesHotkey();
+        ApplyLauncherHotkey();
         if (_settingsForm is not null)
         {
             _settingsForm.KeyCapture = CaptureHotkey;
@@ -1465,6 +1482,7 @@ internal sealed class NeonMonContext : ApplicationContext
 
         ApplyPeekHotkey();
         ApplyNotesHotkey();
+        ApplyLauncherHotkey();
         _settingsForm?.Invalidate();
     }
 
@@ -1497,15 +1515,20 @@ internal sealed class NeonMonContext : ApplicationContext
             return true;
         }
 
-        if (_recordingNotesHotkey)
+        switch (_recordingTarget)
         {
-            _notesSettings.HotkeyModifiers = modifiers;
-            _notesSettings.HotkeyKey = key;
-        }
-        else
-        {
-            _settings.PeekHotkeyModifiers = modifiers;
-            _settings.PeekHotkeyKey = key;
+            case HotkeyTarget.Notes:
+                _notesSettings.HotkeyModifiers = modifiers;
+                _notesSettings.HotkeyKey = key;
+                break;
+            case HotkeyTarget.Launcher:
+                _launcherSettings.HotkeyModifiers = modifiers;
+                _launcherSettings.HotkeyKey = key;
+                break;
+            default:
+                _settings.PeekHotkeyModifiers = modifiers;
+                _settings.PeekHotkeyKey = key;
+                break;
         }
 
         SaveSettings();
@@ -1523,7 +1546,7 @@ internal sealed class NeonMonContext : ApplicationContext
         new SectionRow("New note hotkey", "Opens the Notes pulse with a new note, from any app."),
         new ToggleRow("Use the hotkey", () => _notesSettings.HotkeyEnabled, SetNotesHotkeyEnabled),
         new ActionRow("Hotkey", () => RecordingNotesHotkey ? "Press the keys…" : NotesHotkeyText, RecordingNotesHotkey ? "Cancel" : "Change",
-            () => ToggleHotkeyRecording(notes: true), NotesHotkeyHint()),
+            () => ToggleHotkeyRecording(HotkeyTarget.Notes), NotesHotkeyHint()),
         .. IsDefaultNotesHotkey
             ? Array.Empty<SettingsRow>()
             : [new ActionRow("Default", () => HotkeyWindow.Describe(NotesSettings.DefaultHotkeyModifiers, NotesSettings.DefaultHotkeyKey),
@@ -1575,6 +1598,66 @@ internal sealed class NeonMonContext : ApplicationContext
         _notesSettings.HotkeyKey = NotesSettings.DefaultHotkeyKey;
         SaveSettings();
         ApplyNotesHotkey();
+    }
+
+    private string LauncherHotkeyText => HotkeyWindow.Describe(_launcherSettings.HotkeyModifiers, _launcherSettings.HotkeyKey);
+
+    private bool IsDefaultLauncherHotkey => _launcherSettings.HotkeyModifiers == LauncherSettings.DefaultHotkeyModifiers
+        && _launcherSettings.HotkeyKey == LauncherSettings.DefaultHotkeyKey;
+
+    private IEnumerable<SettingsRow> LauncherHotkeyRows() =>
+    [
+        new SectionRow("Switch profile hotkey", "Goes to the next profile from any app and peeks the Launcher with its name. Works with two or more profiles."),
+        new ToggleRow("Use the hotkey", () => _launcherSettings.HotkeyEnabled, SetLauncherHotkeyEnabled),
+        new ActionRow("Hotkey", () => RecordingLauncherHotkey ? "Press the keys…" : LauncherHotkeyText, RecordingLauncherHotkey ? "Cancel" : "Change",
+            () => ToggleHotkeyRecording(HotkeyTarget.Launcher), LauncherHotkeyHint()),
+        .. IsDefaultLauncherHotkey
+            ? Array.Empty<SettingsRow>()
+            : [new ActionRow("Default", () => HotkeyWindow.Describe(LauncherSettings.DefaultHotkeyModifiers, LauncherSettings.DefaultHotkeyKey),
+                "Reset", ResetLauncherHotkey)]
+    ];
+
+    private string? LauncherHotkeyHint() => RecordingLauncherHotkey
+        ? _hotkeyRecordingHint ?? "Hold Ctrl, Alt, Shift or Win and press a key. Esc cancels."
+        : _launcherHotkeyTaken ? "Another app already uses these keys. Pick others." : null;
+
+    // Registered only while the Launcher is on and has a profile to switch to, so the keys stay free otherwise.
+    private void ApplyLauncherHotkey()
+    {
+        _launcherHotkeyWindow?.Unregister();
+        _launcherHotkeyTaken = false;
+        if (_launcherHotkeyWindow is not null && _launcherSettings.Enabled && _launcherSettings.HotkeyEnabled
+            && _launcherSettings.Profiles.Count > 1 && !_recordingHotkey)
+        {
+            _launcherHotkeyTaken = !_launcherHotkeyWindow.Register(_launcherSettings.HotkeyModifiers, _launcherSettings.HotkeyKey);
+        }
+    }
+
+    private void OnLauncherHotkey()
+    {
+        if (!HideForFullscreen)
+        {
+            LauncherForm.NextProfileFromHotkey();
+        }
+    }
+
+    private void SetLauncherHotkeyEnabled(bool on)
+    {
+        _launcherSettings.HotkeyEnabled = on;
+        SaveSettings();
+        ApplyLauncherHotkey();
+        if (_launcherHotkeyTaken)
+        {
+            ShowNotice($"{LauncherHotkeyText} is already used by another app.");
+        }
+    }
+
+    private void ResetLauncherHotkey()
+    {
+        _launcherSettings.HotkeyModifiers = LauncherSettings.DefaultHotkeyModifiers;
+        _launcherSettings.HotkeyKey = LauncherSettings.DefaultHotkeyKey;
+        SaveSettings();
+        ApplyLauncherHotkey();
     }
 
     private void ResetPeekHotkey()
@@ -1744,6 +1827,7 @@ internal sealed class NeonMonContext : ApplicationContext
         SaveSettings();
         UpdateQuotaWork();
         ApplyNotesHotkey();
+        ApplyLauncherHotkey();
         if (!enabled)
         {
             form.SetRevealState(RevealState.Hidden);
@@ -2253,6 +2337,7 @@ internal sealed class NeonMonContext : ApplicationContext
             _foregroundWatcher?.Dispose();
             _hotkeyWindow?.Dispose();
             _notesHotkeyWindow?.Dispose();
+            _launcherHotkeyWindow?.Dispose();
             _diagnosticsHotkeyWindow?.Dispose();
             _groupReveal.Dispose();
             _updates.Checked -= OnUpdateChecked;

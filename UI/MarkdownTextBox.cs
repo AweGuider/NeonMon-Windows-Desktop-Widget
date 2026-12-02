@@ -12,8 +12,16 @@ internal sealed class MarkdownTextBox : RichTextBox
     private const string HeadingFamily = "Segoe UI Semibold";
     private const int TomUndefined = -9999999;
     private static readonly int MarkColor = ColorTranslator.ToWin32(Color.FromArgb(63, 100, 112));
+    private static readonly int MarkerColor = ColorTranslator.ToWin32(Color.FromArgb(49, 247, 210));
 
     private readonly List<int> _levels = [];
+    private readonly Dictionary<string, float> _markerWidths = [];
+    private readonly List<bool> _lists = [];
+    // Lines starting in this range become list items if they read as one. Others stay as they are: a line is an item
+    // only once Space is typed after its marker, or it was opened, pasted or continued as one.
+    private (int From, int To)? _makeLists;
+    private readonly HashSet<int> _keepPlain = [];
+    private bool _caretStale;
     private string _markdown;
     private dynamic? _document;
     private string _bodyFamily = "Segoe UI";
@@ -22,7 +30,8 @@ internal sealed class MarkdownTextBox : RichTextBox
     private int _updating;
     private bool _typedMark;
     private int _previewStart = -1;
-    // The paragraph the last Space made a heading, and its marks, so Ctrl+Z right after can give them back as text.
+    // The paragraph the last Space made a heading, and its marks, so Ctrl+Z right after can give them back as text. With
+    // no marks, Space made it a list item, and Ctrl+Z makes it plain text.
     private (int Start, string Marks)? _converted;
 
     public MarkdownTextBox(string markdown)
@@ -78,7 +87,7 @@ internal sealed class MarkdownTextBox : RichTextBox
         return menu;
     }
 
-    private void UndoEdit()
+    internal void UndoEdit()
     {
         var converted = _converted;
         _converted = null;
@@ -190,16 +199,25 @@ internal sealed class MarkdownTextBox : RichTextBox
     private void Load(string markdown)
     {
         var lines = NoteMarkdown.Parse(markdown);
+        var raw = markdown.Split('\n');
         Batch(() =>
         {
             Text = string.Join("\n", lines.Select(line => line.Text));
             _bodySize = _document is null ? Font.SizeInPoints : (float)_document.Range(0, 0).Font.Size;
             var start = 0;
-            foreach (var (level, text) in lines)
+            for (var i = 0; i < lines.Count; i++)
             {
+                var (level, text) = lines[i];
                 SetFormat(start, start + text.Length, level, false);
+                if (NoteMarkdown.IsEscapedItem(raw[i]))
+                {
+                    _keepPlain.Add(start);
+                }
+
                 start += text.Length + 1;
             }
+
+            _makeLists = (0, int.MaxValue);
         }, raise: false);
         ClearUndo();
     }
@@ -246,7 +264,7 @@ internal sealed class MarkdownTextBox : RichTextBox
         }
 
         return string.Join("\r\n", paragraphs.Select((paragraph, i) =>
-            NoteMarkdown.Line(i < _levels.Count ? _levels[i] : 0, text[paragraph.Start..paragraph.End])));
+            NoteMarkdown.Line(i < _levels.Count ? _levels[i] : 0, text[paragraph.Start..paragraph.End], i < _lists.Count && _lists[i])));
     }
 
     private int LevelOf(string? family, float size)
@@ -297,6 +315,7 @@ internal sealed class MarkdownTextBox : RichTextBox
     private void Normalize()
     {
         _levels.Clear();
+        _lists.Clear();
         _previewStart = -1;
         if (_document is null)
         {
@@ -315,6 +334,19 @@ internal sealed class MarkdownTextBox : RichTextBox
                 float size = font.Size;
                 int color = font.ForeColor;
                 var uniform = !string.IsNullOrEmpty(family) && size != TomUndefined && color != TomUndefined;
+                float indent = _document.Range(start, end + 1).Para.LeftIndent;
+                var marker = indent > 0.3f || (_makeLists is { } make && start >= make.From && start <= make.To && !_keepPlain.Contains(start))
+                    ? NoteMarkdown.ListItem(text[start..end])?.Marker
+                    : null;
+                if (marker is not null && !uniform && family == _bodyFamily && Math.Abs(size - _bodySize) < 0.06f
+                    && IsStyledItem(start, end, marker))
+                {
+                    Indent(indent, marker, start, end);
+                    _levels.Add(0);
+                    _lists.Add(true);
+                    continue;
+                }
+
                 if (!uniform)
                 {
                     var first = _document.Range(start, start + 1).Font;
@@ -333,23 +365,124 @@ internal sealed class MarkdownTextBox : RichTextBox
                         SetFormat(start, end, length, true);
                     }
 
+                    Indent(indent, null, start, end);
                     _levels.Add(0);
+                    _lists.Add(false);
                     continue;
                 }
 
                 var level = color == MarkColor ? 0 : LevelOf(family, size);
-                if (!uniform || color != _inkColor || level != LevelOf(family, size) || Math.Abs(size - _bodySize * NoteMarkdown.Scale(level)) > 0.06f)
+                marker = level == 0 ? marker : null;
+                Indent(indent, marker, start, end);
+                if (marker is not null)
+                {
+                    WithoutUndo(() => StyleListItem(start, end, marker));
+                }
+                else if (indent > 0.3f && level == 0)
+                {
+                    WithoutUndo(() => SetFormat(start, end, level, false));
+                }
+                else if (!uniform || color != _inkColor || level != LevelOf(family, size) || Math.Abs(size - _bodySize * NoteMarkdown.Scale(level)) > 0.06f)
                 {
                     SetFormat(start, end, level, false);
                 }
 
                 _levels.Add(level);
+                _lists.Add(marker is not null);
             }
         }
         finally
         {
             _updating--;
             _typedMark = false;
+            _makeLists = null;
+            _keepPlain.Clear();
+        }
+    }
+
+    // A list line gets a hanging indent: it starts further in, and its wrapped lines start under its text.
+    private void Indent(float indent, string? marker, int start, int end)
+    {
+        float left = 0;
+        float first = 0;
+        if (marker is not null)
+        {
+            if (!_markerWidths.TryGetValue(marker, out var width))
+            {
+                width = TextRenderer.MeasureText(marker, Font, Size.Empty, TextFormatFlags.NoPadding).Width * _bodySize / Font.Size;
+                _markerWidths[marker] = width;
+            }
+
+            left = _bodySize + width;
+            first = -width;
+        }
+
+        if (Math.Abs(indent - left) > 0.3f)
+        {
+            WithoutUndo(() => _document!.Range(start, end + 1).Para.SetIndents(first, left, 0f));
+            _caretStale |= SelectionLength == 0 && SelectionStart >= start && SelectionStart <= end;
+        }
+    }
+
+    // The box has already placed its caret when a typed key changes the line's indent, and leaves it there until the
+    // selection moves. Moving it away and back puts it where the text now is.
+    private void RefreshCaret()
+    {
+        if (!_caretStale)
+        {
+            return;
+        }
+
+        _caretStale = false;
+        if (SelectionLength > 0 || TextLength == 0)
+        {
+            return;
+        }
+
+        _updating++;
+        try
+        {
+            var caret = SelectionStart;
+            Select(caret > 0 ? caret - 1 : 1, 0);
+            Select(caret, 0);
+        }
+        finally
+        {
+            _updating--;
+        }
+    }
+
+    private bool IsStyledItem(int start, int end, string marker)
+    {
+        var (markerStart, markerEnd) = MarkerRange(start, marker);
+        return (int)_document!.Range(markerStart, markerEnd).Font.ForeColor == MarkerColor
+            && (int)_document.Range(markerEnd, end + 1).Font.ForeColor == _inkColor;
+    }
+
+    // Only the marker is cyan, not the space after it, so text typed there is not.
+    private void StyleListItem(int start, int end, string marker)
+    {
+        var (markerStart, markerEnd) = MarkerRange(start, marker);
+        SetFormat(start, end, 0, false);
+        _document!.Range(markerStart, markerEnd).Font.ForeColor = MarkerColor;
+    }
+
+    private static (int Start, int End) MarkerRange(int start, string marker) =>
+        (start + marker.Length - marker.TrimStart().Length, start + marker.TrimEnd().Length);
+
+    // Styling a list is not an edit of its own, so Ctrl+Z goes straight to the text.
+    private void WithoutUndo(Action style)
+    {
+        const int suspend = -9999995;
+        const int resume = -9999994;
+        _document!.Undo(suspend);
+        try
+        {
+            style();
+        }
+        finally
+        {
+            _document.Undo(resume);
         }
     }
 
@@ -369,6 +502,7 @@ internal sealed class MarkdownTextBox : RichTextBox
             _updating--;
         }
 
+        RefreshCaret();
         if (raise)
         {
             base.OnTextChanged(EventArgs.Empty);
@@ -383,6 +517,7 @@ internal sealed class MarkdownTextBox : RichTextBox
         }
 
         Normalize();
+        RefreshCaret();
         base.OnTextChanged(args);
     }
 
@@ -414,9 +549,21 @@ internal sealed class MarkdownTextBox : RichTextBox
             _typedMark = true;
             _converted = null;
         }
-        else if (args.KeyChar == ' ' && SelectionLength == 0 && TryConvert())
+        else if (args.KeyChar == ' ' && SelectionLength == 0)
         {
-            args.Handled = true;
+            if (TryConvert())
+            {
+                args.Handled = true;
+                return;
+            }
+
+            var paragraphs = Paragraphs();
+            var start = paragraphs[ParagraphIndex(paragraphs, SelectionStart)].Start;
+            if (NoteMarkdown.ListItem(Text[start..SelectionStart] + " ") is { } item && item.Marker.TrimEnd().Length == SelectionStart - start)
+            {
+                _makeLists = (start, start);
+                _converted = (start, string.Empty);
+            }
         }
     }
 
@@ -544,6 +691,23 @@ internal sealed class MarkdownTextBox : RichTextBox
     {
         var paragraphs = Paragraphs();
         var index = ParagraphIndex(paragraphs, made.Start);
+        if (made.Marks.Length == 0)
+        {
+            if (paragraphs[index].Start != made.Start || index >= _lists.Count || !_lists[index])
+            {
+                return false;
+            }
+
+            var (start, end) = paragraphs[index];
+            Batch(() => WithoutUndo(() =>
+            {
+                _document!.Range(start, end + 1).Para.SetIndents(0f, 0f, 0f);
+                SetFormat(start, end, 0, false);
+                _caretStale = true;
+            }));
+            return true;
+        }
+
         if (paragraphs[index].Start != made.Start || index >= _levels.Count || _levels[index] == 0)
         {
             return false;
@@ -561,6 +725,7 @@ internal sealed class MarkdownTextBox : RichTextBox
     }
 
     // Shift+Enter. A new line at either end of a heading is body text; a heading split in the middle stays a heading.
+    // In a list it starts the next item, and on an item with no text it removes the marker, which ends the list.
     internal void NewLine()
     {
         var paragraphs = Paragraphs();
@@ -569,6 +734,23 @@ internal sealed class MarkdownTextBox : RichTextBox
         var heading = index < _levels.Count && _levels[index] > 0;
         var atStart = SelectionStart == start && SelectionStart < end;
         var atEnd = SelectionStart + SelectionLength >= end;
+        var list = index < _lists.Count && _lists[index] ? NoteMarkdown.ListItem(Text[start..end]) : null;
+        if (list is { } item && SelectionStart >= start + item.Marker.Length)
+        {
+            var empty = SelectionLength == 0 && end == start + item.Marker.Length;
+            Batch(() =>
+            {
+                if (empty)
+                {
+                    Select(start, end - start);
+                }
+
+                SelectedText = empty ? string.Empty : "\n" + item.Next;
+                _makeLists = empty ? null : (start, SelectionStart);
+            });
+            return;
+        }
+
         Batch(() =>
         {
             SelectedText = "\n";
@@ -608,15 +790,22 @@ internal sealed class MarkdownTextBox : RichTextBox
         }
 
         var lines = NoteMarkdown.Parse(text);
+        var raw = text.Split('\n');
         var paragraphs = Paragraphs();
         var first = ParagraphIndex(paragraphs, SelectionStart);
         var atStart = SelectionStart == paragraphs[first].Start;
         Batch(() =>
         {
             SelectedText = string.Join("\n", lines.Select(line => line.Text));
+            _makeLists = (atStart ? paragraphs[first].Start : paragraphs[first].Start + 1, SelectionStart);
             var updated = Paragraphs();
             for (var i = 0; i < lines.Count && first + i < updated.Count; i++)
             {
+                if (NoteMarkdown.IsEscapedItem(raw[i]))
+                {
+                    _keepPlain.Add(updated[first + i].Start);
+                }
+
                 if (i > 0 || (atStart && lines[0].Level > 0))
                 {
                     SetFormat(updated[first + i].Start, updated[first + i].End, lines[i].Level, false);
@@ -648,7 +837,8 @@ internal sealed class MarkdownTextBox : RichTextBox
 
             var segmentStart = Math.Max(from, start);
             var segment = text[segmentStart..Math.Min(to, end)];
-            parts.Add(segmentStart == start ? NoteMarkdown.Line(i < _levels.Count ? _levels[i] : 0, segment) : segment);
+            var level = i < _levels.Count ? _levels[i] : 0;
+            parts.Add(segmentStart == start && (level > 0 || NoteMarkdown.Marks(segment) > 0) ? NoteMarkdown.Line(level, segment, true) : segment);
         }
 
         try

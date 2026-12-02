@@ -26,7 +26,7 @@ internal sealed class NotesPulseForm : WidgetForm
     private const int SecondLineHeight = 16;
     private const int FooterHeight = 40;
     private const int EditorMinText = 96;
-    private const int EditorMeta = 22;
+    private const int EditorMeta = 28;
     private const int ToastHeight = 30;
     private const int Grip = 16;
     private const int PeekWidth = 230;
@@ -36,7 +36,9 @@ internal sealed class NotesPulseForm : WidgetForm
     private const int PeekRows = 3;
     private static readonly Size PeekLine = new(400, 32);
     private const int SaveDelay = 500;
+    private const int LimitWarning = 200;
     private const int ToastSeconds = 6;
+    private const int DroppedSeconds = 20;
     private const int WmContextMenu = 0x007B;
 
     private static readonly Color Violet = Color.FromArgb(180, 140, 255);
@@ -54,6 +56,9 @@ internal sealed class NotesPulseForm : WidgetForm
     private string _search = string.Empty;
     // Colors the list is filtered to; empty shows every note. Each chip click adds or removes its color.
     private HashSet<NoteColor> _colorFilter = [];
+    private int _editorLength;
+    // A note already longer than the limit keeps its length, so opening it never cuts it.
+    private int _editorLimit = NoteMarkdown.MaxLength;
     private int _scroll;
     private Point? _pointer;
     private string? _hotAction;
@@ -66,6 +71,7 @@ internal sealed class NotesPulseForm : WidgetForm
     private Rectangle _listBounds;
     private Rectangle _gripBounds;
     private Rectangle _toastUndo;
+    private Rectangle _toastBounds;
     private static readonly int ColorCount = Enum.GetValues<NoteColor>().Length;
     private readonly Rectangle[] _chipBounds = new Rectangle[ColorCount];
     private readonly List<(Rectangle Bounds, NoteColor Color)> _editorDots = [];
@@ -90,6 +96,8 @@ internal sealed class NotesPulseForm : WidgetForm
     private Point _resizeCursor;
 
     private (string Text, Action? Undo, long Until)? _toast;
+    // The note the current toast dropped text from; opening it again ends the offer, so Undo never replaces newer text.
+    private Note? _droppedFrom;
 
     // Notes picked with Ctrl+click, Shift+click or Ctrl+A. While any are picked, the footer is the bulk bar and a plain
     // click on a card picks it too.
@@ -309,7 +317,7 @@ internal sealed class NotesPulseForm : WidgetForm
         if (_colorFilter.Count > 0)
         {
             var colors = _colorFilter;
-            notes = notes.Where(note => colors.Contains(note.Color));
+            notes = notes.Where(note => colors.Contains(note.Color) || _selected.Contains(note));
         }
 
         var manual = notes.Select((note, index) => (note, index)).ToList();
@@ -444,9 +452,12 @@ internal sealed class NotesPulseForm : WidgetForm
         };
     }
 
+    // The message keeps the pointer to itself, so nothing under it lights up or takes its clicks.
+    private bool ToastCovers(Point point) => _toast is not null && _toastBounds.Contains(point);
+
     private Note? CardAt(Point point)
     {
-        if (!_listBounds.Contains(point))
+        if (!_listBounds.Contains(point) || ToastCovers(point))
         {
             return null;
         }
@@ -698,9 +709,13 @@ internal sealed class NotesPulseForm : WidgetForm
 
     private Rectangle SearchClearBounds => Rectangle.FromLTRB(_searchBounds.Right - Px(26), _searchBounds.Top, _searchBounds.Right, _searchBounds.Bottom);
 
+    // The filter sits out while the colors below it recolor notes, so the two cannot be mixed up.
+    private bool FilterLocked => _selected.Count > 0 || _editing is not null || PreviewEditText is not null;
+
     private void DrawChips(Graphics graphics)
     {
         var dot = Px(Dot);
+        var locked = FilterLocked;
         for (var i = 0; i < _chipBounds.Length; i++)
         {
             var color = (NoteColor)i;
@@ -708,12 +723,12 @@ internal sealed class NotesPulseForm : WidgetForm
             var selected = _colorFilter.Contains(color);
             if (color == NoteColor.None)
             {
-                using var dashed = new Pen(Muted, Math.Max(1f, DpiScale)) { DashStyle = DashStyle.Dot };
+                using var dashed = new Pen(locked && !selected ? Color.FromArgb(56, Muted) : Muted, Math.Max(1f, DpiScale)) { DashStyle = DashStyle.Dot };
                 graphics.DrawEllipse(dashed, bounds.X + 0.5f, bounds.Y + 0.5f, bounds.Width - 1, bounds.Height - 1);
             }
             else
             {
-                using var fill = new SolidBrush(Color.FromArgb(_colorFilter.Count == 0 || selected ? 217 : 110, TagColor(color)));
+                using var fill = new SolidBrush(Color.FromArgb(selected ? 217 : locked ? 56 : _colorFilter.Count == 0 ? 217 : 110, TagColor(color)));
                 graphics.FillEllipse(fill, bounds);
             }
 
@@ -892,7 +907,8 @@ internal sealed class NotesPulseForm : WidgetForm
     private List<PreviewLine> WrappedLines(Note note)
     {
         var width = Math.Max(Px(40), PreviewWidth(note));
-        var text = note.Text.Trim();
+        // Only blank lines go: without its space, an escaped mark such as "\# " would show its backslash.
+        var text = note.Text.Trim('\r', '\n');
         if (_wrapCache.TryGetValue((text, width), out var cached))
         {
             return cached;
@@ -1034,10 +1050,64 @@ internal sealed class NotesPulseForm : WidgetForm
         DrawEditorDots(graphics, note, card.Left + Px(16), metaTop + Px(8));
 
         // A new note says nothing about saving until something is typed, since nothing is written yet.
-        var status = ReferenceEquals(note, _editing) && _untouched ? "new note" : _saved ? "● saved" : "○ saving";
-        var statusWidth = TextRenderer.MeasureText(status, _monoFont).Width;
-        DrawText(graphics, status, _monoFont, status == "● saved" ? Cyan : Muted,
-            new RectangleF(card.Right - Px(14) - statusWidth, metaTop, statusWidth + Px(2), Px(16)));
+        var untouched = ReferenceEquals(note, _editing) && _untouched;
+        var status = untouched ? "new note" : _saved ? "saved" : "saving";
+        var ink = untouched || !_saved ? Muted : Cyan;
+        var centerY = metaTop + Px(8);
+        var statusWidth = MonoWidth(status);
+        DrawMono(graphics, status, ink, card.Right - Px(14) - statusWidth, centerY);
+        if (!untouched)
+        {
+            // Drawn, not typed: the circles come from another font, which would lift the whole line.
+            var size = 5 * DpiScale;
+            var circle = new RectangleF(card.Right - Px(14) - statusWidth - Px(4) - size, centerY - size / 2, size, size);
+            using var brush = new SolidBrush(ink);
+            using var ring = new Pen(ink, Math.Max(1f, DpiScale));
+            if (_saved)
+            {
+                graphics.FillEllipse(brush, circle);
+            }
+            else
+            {
+                graphics.DrawEllipse(ring, RectangleF.Inflate(circle, -0.5f * DpiScale, -0.5f * DpiScale));
+            }
+        }
+
+        // The count keeps its place whichever status shows.
+        var slot = Math.Max(MonoWidth("saving") + Px(9), MonoWidth("new note"));
+        var length = PreviewEditText is { } shown ? NoteMarkdown.Length(shown) : _editorLength;
+        var left = _editorLimit - length;
+        var count = CountText(length, left, compact: !LargeLayout);
+        DrawMono(graphics, count, left <= 0 ? Critical : left <= LimitWarning ? Warning : Muted,
+            card.Right - Px(14) - slot - Px(6) - MonoWidth(count), centerY);
+    }
+
+    // Past the limit it is how many characters are over. Size S has no room for four digits, so it shows thousands,
+    // rounded down so 4K only shows at the limit.
+    internal static string CountText(int length, int left, bool compact)
+    {
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        if (left < 0)
+        {
+            return "−" + (compact && left <= -1000 ? (-left / 100 / 10f).ToString("0.#", culture) + "K" : (-left).ToString("N0", culture));
+        }
+
+        return !compact || length < 1000 ? length.ToString("N0", culture)
+            : left == 0 && length % 1000 == 0 ? $"{length / 1000}K"
+            : (length / 100 / 10f).ToString("0.0", culture) + "K";
+    }
+
+    private int MonoWidth(string text) =>
+        TextRenderer.MeasureText(text, _monoFont, Size.Empty, TextFormatFlags.NoPadding).Width;
+
+    // Centers the capitals and digits on centerY, not the line, whose empty space above and below is uneven.
+    private void DrawMono(Graphics graphics, string text, Color color, float left, float centerY)
+    {
+        const float capHeight = 0.638f;
+        var family = _monoFont.FontFamily;
+        var ascent = _monoFont.Size * family.GetCellAscent(_monoFont.Style) / family.GetEmHeight(_monoFont.Style);
+        var top = centerY - ascent + _monoFont.Size * capHeight / 2;
+        DrawText(graphics, text, _monoFont, color, new RectangleF(left, MathF.Round(top), MonoWidth(text) + Px(4), Px(18)));
     }
 
     // The note's color while it is being written: click a dot or press Alt+0…9; clicking the current color clears it.
@@ -1303,6 +1373,7 @@ internal sealed class NotesPulseForm : WidgetForm
     private void DrawToast(Graphics graphics)
     {
         _toastUndo = Rectangle.Empty;
+        _toastBounds = Rectangle.Empty;
         if (_toast is not { } toast)
         {
             return;
@@ -1310,6 +1381,7 @@ internal sealed class NotesPulseForm : WidgetForm
 
         var bottom = _archiveView && _selected.Count == 0 ? Height - Px(Inset) : Height - Px(FooterHeight) - Px(8);
         var bounds = new Rectangle(Px(Inset), bottom - Px(ToastHeight), Width - 2 * Px(Inset), Px(ToastHeight));
+        _toastBounds = bounds;
         using var path = RoundedRectangle(bounds, 6 * DpiScale);
         using var fill = new SolidBrush(Color.FromArgb(250, 26, 22, 18));
         using var tint = new SolidBrush(Color.FromArgb(26, Warning));
@@ -1474,6 +1546,11 @@ internal sealed class NotesPulseForm : WidgetForm
 
     private string ColorTooltip(string name)
     {
+        if (FilterLocked)
+        {
+            return _selected.Count > 0 ? "Filter is locked while notes are selected" : "Filter is locked while a note is open";
+        }
+
         var color = (NoteColor)int.Parse(name[5..]);
         var notes = color == NoteColor.None ? "notes without a color" : $"{color.ToString().ToLowerInvariant()} notes";
         return _colorFilter.Contains(color) ? _colorFilter.Count == 1 ? "Show all notes" : $"Stop showing {notes}"
@@ -1482,6 +1559,11 @@ internal sealed class NotesPulseForm : WidgetForm
 
     private string? HitName(Point point)
     {
+        if (ToastCovers(point))
+        {
+            return _toastUndo.Contains(point) ? "undo" : null;
+        }
+
         if (_editing is not null)
         {
             var dot = _editorDots.FindIndex(hit => hit.Bounds.Contains(point));
@@ -1496,7 +1578,6 @@ internal sealed class NotesPulseForm : WidgetForm
 
         if (_notesTab.Contains(point)) return "notes";
         if (_archiveTab.Contains(point)) return "archive";
-        if (_toastUndo.Contains(point)) return "undo";
         if (_gripBounds.Contains(point)) return "grip";
         if (_search.Length > 0 && SearchClearBounds.Contains(point)) return "clear";
         if (_searchBounds.Contains(point)) return "search";
@@ -1605,6 +1686,11 @@ internal sealed class NotesPulseForm : WidgetForm
                 BulkColor((NoteColor)int.Parse(name[7..]));
                 return true;
             case { } name when name.StartsWith("color", StringComparison.Ordinal):
+                if (FilterLocked)
+                {
+                    return true;
+                }
+
                 var color = (NoteColor)int.Parse(name[5..]);
                 if (!_colorFilter.Remove(color))
                 {
@@ -1614,6 +1700,11 @@ internal sealed class NotesPulseForm : WidgetForm
                 _scroll = 0;
                 Invalidate();
                 return true;
+        }
+
+        if (ToastCovers(point))
+        {
+            return true;
         }
 
         if (CardAt(point) is { } picked && (_selected.Count > 0 || (ModifierKeys & (Keys.Control | Keys.Shift)) != 0))
@@ -1847,7 +1938,7 @@ internal sealed class NotesPulseForm : WidgetForm
             return;
         }
 
-        if (args.KeyCode == Keys.N && args.Modifiers == Keys.None)
+        if (args.KeyCode == Keys.N && args.Modifiers == Keys.None && _selected.Count == 0)
         {
             args.SuppressKeyPress = true;
             NewNote();
@@ -1933,12 +2024,21 @@ internal sealed class NotesPulseForm : WidgetForm
         StartEdit(note, isNew: true);
     }
 
-    private void StartEdit(Note note, bool isNew = false)
+    private void StartEdit(Note note, bool isNew = false, string? restored = null)
     {
         CloseEditor();
         CloseSearch();
         ClearSelection();
+        if (ReferenceEquals(_droppedFrom, note))
+        {
+            _droppedFrom = null;
+            _toast = null;
+            _toastTimer.Stop();
+        }
+
         _editing = note;
+        _editorLimit = Math.Max(NoteMarkdown.MaxLength, NoteMarkdown.Length(note.Text));
+        _editorLength = NoteMarkdown.Length(restored ?? note.Text);
         _editorHeight = 0;
         _saved = !isNew;
         _untouched = isNew;
@@ -1956,11 +2056,12 @@ internal sealed class NotesPulseForm : WidgetForm
         // The text box has no outline of its own: it sits evenly inside the card, whose outline frames both.
         var anchor = RectangleToScreen(new Rectangle(card.Left + Px(5), card.Top + Px(5), card.Width - Px(10), textHeight - Px(5)));
         var maxHeight = Math.Max(EditorMinText, (int)((_listBounds.Bottom - card.Top) / DpiScale) - EditorMeta - 6);
-        var editor = new OverlayTextBox(note.Text, anchor, _editorFont,
-            new OverlayTextOptions(Multiline: true, SaveOnDeactivate: true, MaxLength: 4000, MaxHeight: maxHeight, PadX: 11, PadY: 7, SelectAll: false, Outline: false));
+        var editor = new OverlayTextBox(restored ?? note.Text, anchor, _editorFont,
+            new OverlayTextOptions(Multiline: true, SaveOnDeactivate: true, MaxLength: 100000, MaxHeight: maxHeight, PadX: 11, PadY: 7, SelectAll: false, Outline: false));
         editor.Changed += text =>
         {
             _pendingText = text;
+            _editorLength = NoteMarkdown.Length(text);
             _untouched = false;
             _saved = false;
             _saveTimer.Stop();
@@ -2006,6 +2107,7 @@ internal sealed class NotesPulseForm : WidgetForm
         }
 
         _pendingText = null;
+        text = NoteMarkdown.Limit(text, _editorLimit);
         if (text != note.Text && text.Trim().Length > 0)
         {
             note.Text = text;
@@ -2025,6 +2127,8 @@ internal sealed class NotesPulseForm : WidgetForm
         _editorDeactivatedAt = pressedHere ? Environment.TickCount64 : 0;
 
         _saveTimer.Stop();
+        var full = text;
+        text = NoteMarkdown.Limit(full, _editorLimit);
         _pendingText = null;
         _editor = null;
         _editing = null;
@@ -2042,12 +2146,36 @@ internal sealed class NotesPulseForm : WidgetForm
 
         Save();
         Invalidate();
+        if (NoteMarkdown.Length(full) - NoteMarkdown.Length(text) is var dropped and > 0 && text.Trim().Length > 0)
+        {
+            ShowToast($"Dropped {dropped:N0} extra {(dropped == 1 ? "character" : "characters")}", () => Reopen(note, full), DroppedSeconds);
+            _droppedFrom = note;
+        }
+
         if (end == OverlayTextEnd.Escape)
         {
             // Esc leaves only the note. Once the text box has handed focus back, the strip takes the keyboard, so N
             // starts another note and a second Esc hides the strip.
             BeginInvoke(() => BeginInvoke(Engage));
         }
+    }
+
+    // Opens a note with the text that was over the limit, to be shortened by hand.
+    private void Reopen(Note note, string text)
+    {
+        if (note.Archived || !_data.Notes.Contains(note))
+        {
+            return;
+        }
+
+        _archiveView = false;
+        if (!VisibleNotes().Contains(note))
+        {
+            _search = string.Empty;
+            _colorFilter = [];
+        }
+
+        StartEdit(note, restored: text);
     }
 
     // Saves and closes the text box without waiting for it, such as when the strip hides.
@@ -2161,7 +2289,7 @@ internal sealed class NotesPulseForm : WidgetForm
     {
         try
         {
-            Clipboard.SetText(note.Text);
+            Clipboard.SetText(NoteMarkdown.WithoutItemEscapes(note.Text));
             ShowToast("Copied", null, 2);
         }
         catch
@@ -2310,6 +2438,7 @@ internal sealed class NotesPulseForm : WidgetForm
 
     private void ShowToast(string text, Action? undo, int seconds = ToastSeconds)
     {
+        _droppedFrom = null;
         _toast = (text, undo, Environment.TickCount64 + seconds * 1000L);
         _toastTimer.Start();
         _hoverActions = null;

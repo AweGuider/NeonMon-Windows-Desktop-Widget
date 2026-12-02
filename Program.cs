@@ -415,8 +415,9 @@ internal static class Program
     // Backspace at its start back into plain text.
     private static bool SelfTestNoteMarkdown()
     {
-        string[] lines = ["# Title", "## Sub", "### Small", "#### four", "#tag", @"\## literal", @"\#x", "# ", "plain", "", "  # spaced"];
-        var model = lines.All(line => NoteMarkdown.ParseLine(line) is var (level, text) && NoteMarkdown.Line(level, text) == line)
+        string[] lines = ["# Title", "## Sub", "### Small", "#### four", "#tag", @"\## literal", @"\#x", "# ", "plain", "", "  # spaced",
+            "- item", @"\- plain", @"  \* plain", "1. item", @"1\. plain", @"12\) plain", @"\\- kept", "a - b", "-x", "1.5 kg", @"C:\- x"];
+        var model = lines.All(line => NoteMarkdown.ParseLine(line) is var (level, text) && NoteMarkdown.Line(level, text, !NoteMarkdown.IsEscapedItem(line)) == line)
             && new Note { Text = "intro\n# Release\nbody" }.Headline == "Release"
             && new Note { Text = @"\# not a title" }.Headline == "# not a title";
 
@@ -446,7 +447,82 @@ internal static class Program
         }
 
         var tag = box.Markdown == markdown + "\r\nTests\r\n#x";
-        return model && loaded && typed && plain && tag;
+        box.Select(box.TextLength, 0);
+        box.NewLine();
+        foreach (var letter in "9. nine")
+        {
+            SendMessage(box.Handle, character, letter, 0);
+        }
+
+        box.NewLine();
+        var numbered = box.Markdown.EndsWith("\r\n9. nine\r\n10. ", StringComparison.Ordinal);
+        box.NewLine();
+        var ended = box.Markdown.EndsWith("\r\n9. nine\r\n", StringComparison.Ordinal);
+        foreach (var letter in "  - one")
+        {
+            SendMessage(box.Handle, character, letter, 0);
+        }
+
+        box.NewLine();
+        var bulleted = box.Markdown.EndsWith("\r\n  - one\r\n  - ", StringComparison.Ordinal);
+        box.Select(box.TextLength, 0);
+        var styled = box.SelectionIndent + box.SelectionHangingIndent > 0;
+        box.Select(0, 0);
+        styled &= box.SelectionIndent + box.SelectionHangingIndent == 0;
+        box.Select(box.TextLength - 2, 1);
+        styled &= box.SelectionColor.ToArgb() == Color.FromArgb(49, 247, 210).ToArgb();
+        var limit = NoteMarkdown.Length("ab\r\ncd") == 5
+            && NoteMarkdown.Limit("ab\r\ncd", 5) == "ab\r\ncd"
+            && NoteMarkdown.Limit("ab\r\ncd", 3) == "ab\r\n"
+            && NoteMarkdown.Limit("ab\r\ncd", 2) == "ab"
+            && NoteMarkdown.Limit("a\uD83D\uDE00", 2) == "a";
+        using var lists = new MarkdownTextBox(" text") { Font = font, ForeColor = Color.White, BackColor = Color.Black };
+        lists.CreateControl();
+        lists.Select(0, 0);
+        SendMessage(lists.Handle, character, '-', 0);
+        var byAction = lists.SelectionIndent + lists.SelectionHangingIndent == 0;
+        lists.NewLine();
+        byAction &= lists.Markdown == "-\r\n text";
+        lists.Select(1, 0);
+        SendMessage(lists.Handle, character, ' ', 0);
+        byAction &= lists.SelectionIndent + lists.SelectionHangingIndent > 0;
+        SendMessage(lists.Handle, keyDown, (nint)Keys.Back, 0);
+        SendMessage(lists.Handle, character, (nint)Keys.Back, 0);
+        byAction &= lists.SelectionIndent + lists.SelectionHangingIndent == 0;
+        lists.Select(lists.TextLength, 0);
+        lists.NewLine();
+        foreach (var letter in "- ")
+        {
+            SendMessage(lists.Handle, character, letter, 0);
+        }
+
+        byAction &= lists.Markdown.EndsWith("\r\n- ", StringComparison.Ordinal);
+        lists.UndoEdit();
+        byAction &= lists.Markdown.EndsWith("\r\n\\- ", StringComparison.Ordinal) && lists.SelectionIndent + lists.SelectionHangingIndent == 0;
+        SendMessage(lists.Handle, character, 'x', 0);
+        byAction &= lists.Markdown.EndsWith("\r\n\\- x", StringComparison.Ordinal);
+        using var escaped = new MarkdownTextBox(@"\- plain") { Font = font, ForeColor = Color.White, BackColor = Color.Black };
+        escaped.CreateControl();
+        byAction &= escaped.Text == "- plain" && escaped.Markdown == @"\- plain" && escaped.SelectionIndent + escaped.SelectionHangingIndent == 0;
+        byAction &= NoteMarkdown.WithoutItemEscapes("\\- a\r\n1\\. b\r\n\\## c\r\nC:\\- x") == "- a\r\n1. b\r\n\\## c\r\nC:\\- x";
+        using var heading = new MarkdownTextBox("") { Font = font, ForeColor = Color.White, BackColor = Color.Black };
+        heading.CreateControl();
+        foreach (var letter in "# ")
+        {
+            SendMessage(heading.Handle, character, letter, 0);
+        }
+
+        heading.UndoEdit();
+        byAction &= heading.Markdown == @"\# ";
+        var counts = NotesPulseForm.CountText(999, 3001, true) == "999"
+            && NotesPulseForm.CountText(1000, 3000, true) == "1.0K"
+            && NotesPulseForm.CountText(3999, 1, true) == "3.9K"
+            && NotesPulseForm.CountText(4000, 0, true) == "4K"
+            && NotesPulseForm.CountText(4001, -1, true) == "\u22121"
+            && NotesPulseForm.CountText(5000, -1000, true) == "\u22121K"
+            && NotesPulseForm.CountText(5550, -1550, true) == "\u22121.5K"
+            && NotesPulseForm.CountText(3875, 125, false) == "3,875";
+        return model && loaded && typed && plain && tag && numbered && ended && bulleted && styled && limit && byAction && counts;
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]

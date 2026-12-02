@@ -1,9 +1,71 @@
+using System.Text.RegularExpressions;
+
 namespace NeonMon.Models;
 
-// Notes are plain Markdown, and only headings are read from it: one to three '#' and a space at the start of a line.
-// A plain line that would read as a heading is stored with a backslash in front ("\## x"), the way Markdown escapes it.
-internal static class NoteMarkdown
+// Notes are plain Markdown, and only headings and list items are read from it. A plain line that would read as one is
+// stored the way Markdown escapes it: "\## x", "\- x", "1\. x".
+internal static partial class NoteMarkdown
 {
+    [GeneratedRegex(@"^([ \t]*)(?:([-*+•])|([0-9]{1,8})([.)]))([ \t]+)")]
+    private static partial Regex ListMarker();
+
+    // A list marker with any backslashes in front of its bullet, or of the dot or bracket after its number.
+    [GeneratedRegex(@"^([ \t]*[0-9]{0,8})(\\*)((?<![0-9])[-*+•]|(?<=[0-9]\\*)[.)])(?=[ \t])", RegexOptions.Multiline)]
+    private static partial Regex EscapableMarker();
+
+    internal static bool IsEscapedItem(string line) => EscapableMarker().Match(line) is { Success: true } match && match.Groups[2].Length > 0;
+
+    // For text leaving NeonMon, where the backslashes would only be noise.
+    internal static string WithoutItemEscapes(string text) =>
+        EscapableMarker().Replace(text, match => match.Groups[1].Value + (match.Groups[2].Length > 0 ? match.Groups[2].Value[1..] : "") + match.Groups[3].Value);
+
+    private static string EscapeItem(string line, bool item) =>
+        EscapableMarker().Replace(line, match => match.Groups[2].Length == 0 && item
+            ? match.Value
+            : match.Groups[1].Value + "\\" + match.Groups[2].Value + match.Groups[3].Value);
+
+    // The marker that opens a list line and the one for the line after it; null when the line is not a list item.
+    internal static (string Marker, string Next)? ListItem(string line)
+    {
+        var match = ListMarker().Match(line);
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        var bullet = match.Groups[2].Success
+            ? match.Groups[2].Value
+            : $"{int.Parse(match.Groups[3].Value) + 1}{match.Groups[4].Value}";
+        return (match.Value, match.Groups[1].Value + bullet + match.Groups[5].Value);
+    }
+
+    // The most a note saves, counting each line break as one character.
+    internal const int MaxLength = 4000;
+
+    internal static int Length(string text) => text.Replace("\r\n", "\n").Length;
+
+    // The text up to the limit. Never ends inside a line break or a two-part character such as an emoji.
+    internal static string Limit(string text, int max)
+    {
+        var count = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (count == max)
+            {
+                return char.IsLowSurrogate(text[i]) && i > 0 ? text[..(i - 1)] : text[..i];
+            }
+
+            if (text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
+            {
+                i++;
+            }
+
+            count++;
+        }
+
+        return text;
+    }
+
     // Heading sizes as a share of body text: 17, 14.5 and 13 px against the editor's 12.5 px.
     internal static float Scale(int level) => level switch
     {
@@ -33,12 +95,13 @@ internal static class NoteMarkdown
             return (marks, line[(marks + 1)..]);
         }
 
-        return line.Length > 1 && line[0] == '\\' && Marks(line[1..]) > 0 ? (0, line[1..]) : (0, line);
+        return (0, line.Length > 1 && line[0] == '\\' && Marks(line[1..]) > 0 ? line[1..] : WithoutItemEscapes(line));
     }
 
     internal static List<(int Level, string Text)> Parse(string text) =>
         [.. text.Split('\n').Select(line => ParseLine(line.TrimEnd('\r')))];
 
-    internal static string Line(int level, string text) =>
-        level > 0 ? new string('#', level) + " " + text : Marks(text) > 0 ? "\\" + text : text;
+    // item says whether a line that reads as a list item is one.
+    internal static string Line(int level, string text, bool item) =>
+        level > 0 ? new string('#', level) + " " + text : Marks(text) > 0 ? "\\" + text : EscapeItem(text, item);
 }

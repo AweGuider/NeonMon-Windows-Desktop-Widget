@@ -196,7 +196,9 @@ internal sealed class LauncherPulseForm : WidgetForm
     private Color AccentAt(int index) => index < _alwaysShown ? Cyan : ProfileColor(Profile);
 
     // The Always row shows while it has entries, and while a drop could add the first one.
-    private bool ShowsAlways => _alwaysShown > 0 || _externalDrag;
+    private bool ShowsAlways => _alwaysShown > 0 || _externalDrag || _dragIndex >= 0;
+
+    private bool _dragFromAlways;
 
     private int PillsTop => ShowsAlways ? AlwaysTop + TileSize + AlwaysToPills : LabelTop;
 
@@ -390,7 +392,7 @@ internal sealed class LauncherPulseForm : WidgetForm
         var tile = TileSize;
         var grid = 2 * Inset + columns * tile + (columns - 1) * Gap;
         var width = _settings.TileLabels ? Math.Max(grid, 340) : grid;
-        var always = _settings.Always.Count > 0 || _externalDrag ? AlwaysTop - LabelTop + tile + AlwaysToPills : 0;
+        var always = _settings.Always.Count > 0 || _externalDrag || _dragIndex >= 0 ? AlwaysTop - LabelTop + tile + AlwaysToPills : 0;
         return new Size(width, LabelTop + always + PillsHeight + PillsToTiles + rows * tile + (rows - 1) * Gap + Inset);
     }
 
@@ -426,20 +428,29 @@ internal sealed class LauncherPulseForm : WidgetForm
 
     private int SectionCount(bool always) => always ? _alwaysShown : _view.Count - _alwaysShown;
 
-    // After a hotkey switch, Peek briefly ends in the new profile's pill (its initial on a side edge).
+    // After a hotkey switch, Peek briefly ends in one more slot, after a separator like the others: the new profile's
+    // pill, or on a side edge its initial in a circle centred in an icon-sized slot.
     private int SwitchBadgeLength(bool horizontal) => horizontal
         ? (int)Math.Ceiling(TextRenderer.MeasureText(Profile?.Name.ToUpperInvariant() ?? "", HeaderFont).Width / DpiScale) + 16
-        : 22;
+        : PeekIcon;
+
+    private RectangleF SwitchSlot()
+    {
+        var after = PeekIconRect(PeekTiles);
+        var length = SwitchBadgeLength(IsHorizontal) * DpiScale;
+        return IsHorizontal
+            ? new RectangleF(after.Right + PeekGap * DpiScale, after.Top, length, after.Height)
+            : new RectangleF(after.Left, after.Bottom + PeekGap * DpiScale, after.Width, length);
+    }
 
     private RectangleF SwitchBadgeRect()
     {
-        var after = PeekIconRect(PeekTiles);
-        var thickness = PeekThickness * DpiScale;
-        var length = SwitchBadgeLength(IsHorizontal) * DpiScale;
+        var slot = SwitchSlot();
         var height = 20 * DpiScale;
+        var circle = 22 * DpiScale;
         return IsHorizontal
-            ? new RectangleF(after.Right + PeekGap * DpiScale, (thickness - height) / 2f, length, height)
-            : new RectangleF((thickness - 22 * DpiScale) / 2f, after.Bottom + PeekGap * DpiScale, 22 * DpiScale, length);
+            ? new RectangleF(slot.Left, slot.Top + (slot.Height - height) / 2f, slot.Width, height)
+            : new RectangleF(slot.Left + (slot.Width - circle) / 2f, slot.Top + (slot.Height - circle) / 2f, circle, circle);
     }
 
     internal void NextProfileFromHotkey()
@@ -568,7 +579,7 @@ internal sealed class LauncherPulseForm : WidgetForm
         var plus = 7 * DpiScale;
         var overflow = total > MaxMarks;
         var split = always > 0 && always < count;
-        var tick = split ? 4 * DpiScale : 0;
+        var tick = split ? 9 * DpiScale : 0;
         var length = count * square + (count - 1) * gap + (overflow ? plus - square : 0) + tick;
         using var profileBrush = new SolidBrush(ProfileColor(Profile));
         var along = (IsHorizontal ? core.Left + core.Width / 2f : core.Top + core.Height / 2f) - length / 2f;
@@ -588,7 +599,7 @@ internal sealed class LauncherPulseForm : WidgetForm
             if (split && i == always)
             {
                 var mid = along - gap / 2f + tick / 2f;
-                using var tickPen = new Pen(Color.FromArgb(130, 205, 224, 226), Math.Max(1f, DpiScale));
+                using var tickPen = new Pen(Color.FromArgb(190, 205, 224, 226), Math.Max(1.5f, 1.6f * DpiScale));
                 if (IsHorizontal)
                 {
                     graphics.DrawLine(tickPen, mid, across - 4.5f * DpiScale, mid, across + 4.5f * DpiScale);
@@ -665,6 +676,22 @@ internal sealed class LauncherPulseForm : WidgetForm
         if (!_switchShown || Profile is not { } profile)
         {
             return;
+        }
+
+        var slot = SwitchSlot();
+        var middle = (IsHorizontal ? slot.Left : slot.Top) - PeekGap / 2f * DpiScale;
+        var thickness = PeekThickness * DpiScale;
+        var inset = 8 * DpiScale;
+        using (var separator = new Pen(Color.FromArgb(77, Cyan), Math.Max(1f, DpiScale)))
+        {
+            if (IsHorizontal)
+            {
+                graphics.DrawLine(separator, middle, inset, middle, thickness - inset);
+            }
+            else
+            {
+                graphics.DrawLine(separator, inset, middle, thickness - inset, middle);
+            }
         }
 
         var bounds = SwitchBadgeRect();
@@ -790,7 +817,7 @@ internal sealed class LauncherPulseForm : WidgetForm
         var room = (Columns * TileSize + (Columns - 1) * Gap) * DpiScale;
         var widths = profiles.Select(profile => graphics.MeasureString(profile.Name.ToUpperInvariant(), HeaderFont).Width
             + (profile == Profile ? 16 : 27) * DpiScale).ToList();
-        var add = profiles.Count < LauncherSettings.MaxProfiles ? 24 * DpiScale : 0;
+        var add = profiles.Count < LauncherSettings.MaxProfiles ? 26 * DpiScale : 0;
         var compact = widths.Sum() + add + PillGap * DpiScale * profiles.Count > room;
         var x = GridLeft * DpiScale;
         for (var i = 0; i < profiles.Count; i++)
@@ -816,10 +843,7 @@ internal sealed class LauncherPulseForm : WidgetForm
             var hover = i == _hoverPill;
             if (index == AddPill)
             {
-                using var path = RoundedRectangle(bounds, bounds.Height / 2f);
-                using var pen = new Pen(Color.FromArgb(hover ? 160 : 90, Muted), Math.Max(1f, DpiScale));
-                graphics.DrawPath(pen, path);
-                DrawCenteredText(graphics, "+", HeaderFont, hover ? Foreground : Muted, Rectangle.Round(bounds));
+                DrawAddPill(graphics, bounds, hover);
                 continue;
             }
 
@@ -890,6 +914,22 @@ internal sealed class LauncherPulseForm : WidgetForm
         graphics.FillPath(fill, path);
         graphics.DrawPath(pen, path);
         DrawCenteredText(graphics, name, HeaderFont, color, Rectangle.Round(lifted));
+    }
+
+    // A thin outlined pill with a plus drawn as two strokes, so it sits exactly in the middle.
+    private void DrawAddPill(Graphics graphics, RectangleF bounds, bool hover)
+    {
+        using (var path = RoundedRectangle(bounds, bounds.Height / 2f))
+        using (var pen = new Pen(hover ? Color.FromArgb(120, Cyan) : Color.FromArgb(36, 56, 62), Math.Max(1f, DpiScale)))
+        {
+            graphics.DrawPath(pen, path);
+        }
+
+        var center = new PointF(bounds.Left + bounds.Width / 2f, bounds.Top + bounds.Height / 2f);
+        var arm = 4 * DpiScale;
+        using var stroke = new Pen(hover ? Foreground : Muted, 1.3f * DpiScale);
+        graphics.DrawLine(stroke, center.X - arm, center.Y, center.X + arm, center.Y);
+        graphics.DrawLine(stroke, center.X, center.Y - arm, center.X, center.Y + arm);
     }
 
     private int PillAt(Point point)
@@ -1300,10 +1340,16 @@ internal sealed class LauncherPulseForm : WidgetForm
         }
 
         _dragIndex = index;
-        _slotAlways = index < _alwaysShown;
+        _dragFromAlways = index < _alwaysShown;
+        _slotAlways = _dragFromAlways;
         _slotIndex = _slotAlways ? index : index - _alwaysShown;
         _dragPoint = start;
         _hoverIndex = -1;
+        if (_settings.Always.Count == 0)
+        {
+            ContentSizeChanged();
+        }
+
         Invalidate();
         return true;
     }
@@ -1330,9 +1376,13 @@ internal sealed class LauncherPulseForm : WidgetForm
             return;
         }
 
-        // A tile moves within its own section; Show in moves it between Always and profiles.
+        // Dropping into the other section moves the entry there: into Always it leaves every profile, out of Always it
+        // joins the active profile. A full section takes nothing.
         _dragPoint = point;
-        _slotIndex = SlotAt(point, _slotAlways, SectionCount(_slotAlways) - 1);
+        _slotAlways = SectionAt(point);
+        var others = SectionCount(_slotAlways) - (_slotAlways == _dragFromAlways ? 1 : 0);
+        var full = _slotAlways != _dragFromAlways && _settings.SetOf(_slotAlways).Count >= LauncherSettings.SetCapacity(_slotAlways);
+        _slotIndex = full ? -1 : SlotAt(point, _slotAlways, others);
         Invalidate();
     }
 
@@ -1359,18 +1409,33 @@ internal sealed class LauncherPulseForm : WidgetForm
             return;
         }
 
+        var entry = _view[_dragIndex];
         var always = _slotAlways;
-        var from = always ? _dragIndex : _dragIndex - _alwaysShown;
-        var to = Math.Min(_slotIndex, SectionCount(always) - 1);
+        var to = _slotIndex;
+        var crossed = always != _dragFromAlways;
+        var from = _dragFromAlways ? _dragIndex : _dragIndex - _alwaysShown;
         _dragIndex = -1;
         _slotIndex = -1;
-        var set = _settings.SetOf(always);
-        if (to >= 0 && to != from && from < set.Count)
+        if (to >= 0 && crossed && _settings.ShowIn(entry.Id, always ? null : Profile?.Id, true))
         {
-            var id = set[from];
-            set.RemoveAt(from);
-            set.Insert(Math.Min(to, set.Count), id);
+            var target = _settings.SetOf(always);
+            target.Remove(entry.Id);
+            target.Insert(Math.Min(to, target.Count), entry.Id);
             CommitEntries();
+        }
+        else if (to >= 0 && !crossed && to != from)
+        {
+            var set = _settings.SetOf(always);
+            if (from < set.Count)
+            {
+                set.RemoveAt(from);
+                set.Insert(Math.Min(to, set.Count), entry.Id);
+                CommitEntries();
+            }
+        }
+        else if (_settings.Always.Count == 0)
+        {
+            ContentSizeChanged();
         }
 
         Invalidate();
@@ -1387,6 +1452,11 @@ internal sealed class LauncherPulseForm : WidgetForm
 
         _dragIndex = -1;
         _slotIndex = -1;
+        if (_settings.Always.Count == 0 && IsHandleCreated)
+        {
+            ContentSizeChanged();
+        }
+
         Invalidate();
     }
 

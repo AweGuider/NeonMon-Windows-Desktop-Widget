@@ -673,8 +673,10 @@ internal sealed class SettingsForm : Form
         var x = left;
         foreach (var set in row.Sets)
         {
-            var text = $"{set.Name.ToUpperInvariant()}  {set.Count}";
-            var width = MeasureText(graphics, text, _hintFont) + Px(set.Selected ? 18 : 28);
+            var text = $"{set.Name.ToUpperInvariant()} {set.Count}";
+            var textWidth = MeasureText(graphics, text, _hintFont);
+            var dot = set.Selected ? 0 : Px(11);
+            var width = textWidth + dot + Px(20);
             var bounds = new RectangleF(x, top, width, height);
             using (var path = RoundedRectangle(bounds, height / 2f))
             {
@@ -684,15 +686,15 @@ internal sealed class SettingsForm : Form
                 graphics.DrawPath(pen, path);
             }
 
-            var textLeft = bounds.Left + Px(9);
+            // The dot and the text are centred together inside the pill, with the same padding on both sides.
             if (!set.Selected)
             {
-                using var dot = new SolidBrush(set.Color);
-                graphics.FillEllipse(dot, bounds.Left + Px(9), bounds.Top + (height - Px(6)) / 2f, Px(6), Px(6));
-                textLeft += Px(10);
+                using var brush = new SolidBrush(set.Color);
+                graphics.FillEllipse(brush, bounds.Left + Px(10), bounds.Top + (height - Px(6)) / 2f, Px(6), Px(6));
             }
 
-            DrawText(graphics, text, _hintFont, set.Selected ? set.Color : Muted, new RectangleF(textLeft, top, width, height), StringAlignment.Center);
+            DrawText(graphics, text, _hintFont, set.Selected ? set.Color : Muted,
+                RectangleF.FromLTRB(bounds.Left + Px(10) + dot, top, bounds.Right - Px(10), top + height), StringAlignment.Center, centered: true);
             _hitAreas.Add((Rectangle.Round(bounds), set.Select));
             x += width + Px(6);
         }
@@ -703,7 +705,10 @@ internal sealed class SettingsForm : Form
             using var path = RoundedRectangle(bounds, height / 2f);
             using var pen = new Pen(Color.FromArgb(255, 36, 56, 62));
             graphics.DrawPath(pen, path);
-            DrawText(graphics, "+", _labelFont, Muted, bounds, StringAlignment.Center, centered: true);
+            var center = new PointF(bounds.Left + bounds.Width / 2f, bounds.Top + bounds.Height / 2f);
+            using var stroke = new Pen(Muted, Px(1.3f));
+            graphics.DrawLine(stroke, center.X - Px(4), center.Y, center.X + Px(4), center.Y);
+            graphics.DrawLine(stroke, center.X, center.Y - Px(4), center.X, center.Y + Px(4));
             _hitAreas.Add((Rectangle.Round(bounds), add));
         }
     }

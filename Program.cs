@@ -349,6 +349,11 @@ internal static class Program
         form.PreviewArchive = string.Equals(view, "archive", StringComparison.OrdinalIgnoreCase);
         form.PreviewResize = string.Equals(view, "resize", StringComparison.OrdinalIgnoreCase);
         form.PreviewSelect = string.Equals(view, "select", StringComparison.OrdinalIgnoreCase);
+        if (string.Equals(view, "read", StringComparison.OrdinalIgnoreCase))
+        {
+            form.PreviewReadText = "# Release checklist\ndotnet build -c Release -o C:\\tmp\\nm\n## Tests\nrun --self-test, check exit 0";
+        }
+
         if (string.Equals(view, "edit", StringComparison.OrdinalIgnoreCase))
         {
             form.PreviewEditText = "# Release checklist\ndotnet build -c Release -o C:\\tmp\\nm\n## Tests\nrun --self-test, check exit 0";

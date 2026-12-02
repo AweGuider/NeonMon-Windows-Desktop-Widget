@@ -16,7 +16,7 @@ internal enum OverlayTextEnd
 }
 
 // MaxHeight lets a multi-line box grow with its text up to that many logical px, then scroll. PadX and PadY are the
-// logical px between the border and the text.
+// logical px between the border and the text. Fill keeps the box the size of its bounds instead.
 internal sealed record OverlayTextOptions(
     bool Multiline = false,
     bool SaveOnDeactivate = false,
@@ -27,7 +27,8 @@ internal sealed record OverlayTextOptions(
     int PadX = 6,
     int PadY = 3,
     bool SelectAll = true,
-    bool Outline = true);
+    bool Outline = true,
+    bool Fill = false);
 
 // The pulses are layered windows and cannot host a text box, so typing happens in this small borderless window laid
 // over the pulse. It takes focus only while open and gives it back to the window that had it when it closes.
@@ -40,7 +41,8 @@ internal sealed class OverlayTextBox : Form
 
     private readonly TextBoxBase _box;
     private readonly OverlayTextOptions _options;
-    private readonly Rectangle _anchor;
+    private Rectangle _anchor;
+    private bool _readOnly;
     private readonly string _original;
     private nint _previousForeground;
     private bool _done;
@@ -134,8 +136,15 @@ internal sealed class OverlayTextBox : Form
         Deactivate += (_, _) => Finish(OverlayTextEnd.Deactivated);
         Shown += (_, _) =>
         {
+            // Only now: a read-only box refuses the formatting it gets while its text loads.
+            _box.ReadOnly = _readOnly;
             _box.Focus();
-            if (_options.SelectAll)
+            if (_readOnly && _box is MarkdownTextBox reader)
+            {
+                _box.Select(0, 0);
+                reader.ScrollToTop();
+            }
+            else if (_options.SelectAll)
             {
                 _box.SelectAll();
             }
@@ -220,13 +229,68 @@ internal sealed class OverlayTextBox : Form
         }
     }
 
+    // Asked first when the box would end; true keeps it open.
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Func<OverlayTextEnd, bool>? Intercept { get; set; }
+
+    // E in a read-only box.
+    internal event Action? EditRequested;
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal bool ReadOnly
+    {
+        get => _readOnly;
+        set
+        {
+            _readOnly = value;
+            if (!Visible)
+            {
+                return;
+            }
+
+            _box.ReadOnly = value;
+            (_box as MarkdownTextBox)?.ShowCaret(!value);
+        }
+    }
+
+    // Starts typing where the reader last clicked, or at the end of the text if nowhere yet.
+    internal void BeginEdit()
+    {
+        ReadOnly = false;
+        Activate();
+        _box.Focus();
+        if (_box.SelectionStart == 0 && _box.SelectionLength == 0)
+        {
+            _box.Select(_box.TextLength, 0);
+            _box.ScrollToCaret();
+        }
+    }
+
+    internal void SetMarkdown(string markdown) => (_box as MarkdownTextBox)?.SetMarkdown(markdown);
+
+    internal void Place(Rectangle screenBounds)
+    {
+        if (_anchor == screenBounds)
+        {
+            return;
+        }
+
+        _anchor = screenBounds;
+        Bounds = screenBounds;
+        if (IsHandleCreated)
+        {
+            (_box as MarkdownTextBox)?.RequestResize();
+            FitHeight();
+        }
+    }
+
     internal string Value =>_box is MarkdownTextBox markdown ? markdown.Markdown : _box.Text;
 
     // Remembers the window that had focus before this one, so closing gives focus back to it.
-    internal void ShowOver()
+    internal void ShowOver(IWin32Window? owner = null)
     {
         _previousForeground = GetForegroundWindow();
-        Show();
+        Show(owner);
         Activate();
     }
 
@@ -284,6 +348,18 @@ internal sealed class OverlayTextBox : Form
     // Grows downward with the text up to MaxHeight, then scrolls.
     private void FitHeight()
     {
+        if (_options.Fill)
+        {
+            _overflow = MeasuredHeight() > _anchor.Height;
+            InvalidateScrollBar(force: true);
+            if (!_overflow)
+            {
+                (_box as MarkdownTextBox)?.ScrollToTop();
+            }
+
+            return;
+        }
+
         var limit = _options.MaxHeight > 0 ? (int)Math.Round(_options.MaxHeight * DpiScale) : int.MaxValue;
         var wanted = Math.Max(_anchor.Height, MeasuredHeight());
         var height = Math.Min(wanted, limit);
@@ -312,6 +388,19 @@ internal sealed class OverlayTextBox : Form
             return;
         }
 
+        if (_readOnly && args.KeyCode == Keys.E && args.Modifiers == Keys.None)
+        {
+            args.SuppressKeyPress = true;
+            EditRequested?.Invoke();
+            return;
+        }
+
+        if (_readOnly && args.KeyCode == Keys.Enter)
+        {
+            args.SuppressKeyPress = true;
+            return;
+        }
+
         if (args.KeyCode == Keys.Enter && _options.Multiline && args.Shift)
         {
             args.SuppressKeyPress = true;
@@ -333,7 +422,7 @@ internal sealed class OverlayTextBox : Form
 
     private void Finish(OverlayTextEnd end)
     {
-        if (_done)
+        if (_done || Intercept?.Invoke(end) == true)
         {
             return;
         }

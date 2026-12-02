@@ -22,6 +22,7 @@ internal sealed class MarkdownTextBox : RichTextBox
     private (int From, int To)? _makeLists;
     private readonly HashSet<int> _keepPlain = [];
     private bool _caretStale;
+    private (long Time, Point Point) _doubleClick = (long.MinValue / 2, default);
     private string _markdown;
     private dynamic? _document;
     private string _bodyFamily = "Segoe UI";
@@ -72,12 +73,13 @@ internal sealed class MarkdownTextBox : RichTextBox
         menu.Items.AddRange([undo, new ToolStripSeparator(), cut, copy, paste, new ToolStripSeparator(), selectAll]);
         menu.Opening += (_, _) =>
         {
-            undo.Enabled = CanUndo || _converted is not null;
-            cut.Enabled = copy.Enabled = SelectionLength > 0;
+            undo.Enabled = !ReadOnly && (CanUndo || _converted is not null);
+            copy.Enabled = SelectionLength > 0;
+            cut.Enabled = !ReadOnly && copy.Enabled;
             selectAll.Enabled = TextLength > 0;
             try
             {
-                paste.Enabled = Clipboard.ContainsText();
+                paste.Enabled = !ReadOnly && Clipboard.ContainsText();
             }
             catch (ExternalException)
             {
@@ -85,6 +87,56 @@ internal sealed class MarkdownTextBox : RichTextBox
             }
         };
         return menu;
+    }
+
+    // Replaces the text, such as with the part of it that was saved.
+    internal void SetMarkdown(string markdown)
+    {
+        var readOnly = ReadOnly;
+        ReadOnly = false;
+        Load(markdown);
+        ReadOnly = readOnly;
+    }
+
+    internal void ShowCaret(bool show)
+    {
+        if (Focused)
+        {
+            _ = show ? ShowCaret(Handle) : HideCaret(Handle);
+        }
+    }
+
+    protected override void OnGotFocus(EventArgs args)
+    {
+        base.OnGotFocus(args);
+        if (ReadOnly)
+        {
+            ShowCaret(false);
+        }
+    }
+
+    // While reading, a third click selects the whole note; the box itself would take only the paragraph.
+    protected override void WndProc(ref Message message)
+    {
+        const int leftDown = 0x0201;
+        const int leftDoubleClick = 0x0203;
+        if (ReadOnly && message.Msg == leftDoubleClick)
+        {
+            _doubleClick = (Environment.TickCount64, Cursor.Position);
+        }
+        else if (ReadOnly && message.Msg == leftDown)
+        {
+            var distance = SystemInformation.DoubleClickSize;
+            var position = Cursor.Position;
+            if (Environment.TickCount64 - _doubleClick.Time <= SystemInformation.DoubleClickTime
+                && Math.Abs(position.X - _doubleClick.Point.X) <= distance.Width && Math.Abs(position.Y - _doubleClick.Point.Y) <= distance.Height)
+            {
+                SelectAll();
+                return;
+            }
+        }
+
+        base.WndProc(ref message);
     }
 
     internal void UndoEdit()
@@ -539,6 +591,11 @@ internal sealed class MarkdownTextBox : RichTextBox
     protected override void OnKeyPress(KeyPressEventArgs args)
     {
         base.OnKeyPress(args);
+        if (ReadOnly)
+        {
+            args.Handled = true;
+        }
+
         if (args.Handled)
         {
             return;
@@ -606,6 +663,22 @@ internal sealed class MarkdownTextBox : RichTextBox
         var converted = _converted;
         _converted = null;
         var control = args.Control && !args.Alt;
+        if (ReadOnly)
+        {
+            if (control && key is Keys.C or Keys.Insert)
+            {
+                Suppress(args);
+                CopySelection(cut: false);
+            }
+            else if ((control && key is not (Keys.A or Keys.Left or Keys.Right or Keys.Up or Keys.Down or Keys.Home or Keys.End or Keys.PageUp or Keys.PageDown))
+                || key is Keys.Back or Keys.Delete or Keys.Insert || (args.Modifiers == Keys.None && AtEdge(key)))
+            {
+                Suppress(args);
+            }
+
+            return;
+        }
+
         if (control && key == Keys.Z && !args.Shift && converted is { } made && UndoConversion(made))
         {
             Suppress(args);
@@ -864,6 +937,12 @@ internal sealed class MarkdownTextBox : RichTextBox
         public int X;
         public int Y;
     }
+
+    [DllImport("user32.dll")]
+    private static extern bool HideCaret(nint window);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowCaret(nint window);
 
     [DllImport("user32.dll")]
     private static extern nint SendMessage(nint window, int message, nint wParam, nint lParam);

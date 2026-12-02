@@ -4,6 +4,16 @@ How NeonMon grew from a single system-monitor strip into a desktop widget with f
 
 [Back to the README](../README.md)
 
+## December 2, 2026: Launcher profiles
+
+The Launcher held one list of up to 24 tiles, and the tiles that matter at work are not the ones that matter for a game night. Rather than more room, it got profiles: an **Always** row that never changes, and up to five profiles below it, each with its own color and tiles. A tile can sit in several profiles without being copied, and the pills between the two rows switch profiles with one click. Ctrl+Alt+L does the same from any app and briefly peeks the Launcher with the new profile's name, so a switch never happens out of sight.
+
+![Launcher pulse with the Always row and the Home profile selected](images/history-launcher-profiles.png)
+
+The design went through several rounds in a mockup with a playground before any code: the pills first sat in the header, then moved into the body so the LAUNCHER title could stay; colors came in so profiles are told apart at a glance; and Peek became fully yours, showing exactly the tiles you pick, with the menu asking which tile a new one replaces instead of guessing. Testing found that a right-clicked pill's menu kept its keys after closing, so arrows moved the wrong profile, and that clicking a pill never gave the Launcher the keyboard. Both are fixed: menus let go of their keys when they close, and a click on a pill takes the keyboard until the pulse hides.
+
+Underneath, every tile keeps living in one list, and Always and each profile only list tile ids in their own order. A version without profiles still reads the file and shows every tile.
+
 ## December 1, 2026: Notes grows up (v0.13.0)
 
 A few days of using Notes turned into a long list, and most of it landed here. The biggest change is titles. Long notes were hard to tell apart from their first line, so a note can now have headings: type `#`, `##` or `###` at the start of a line and it becomes a heading while you type, with the marks hidden once you press space. The first heading is the note's title on its card and in the peek. Underneath, notes stay plain Markdown in `notes.json`, so nothing is locked into NeonMon's own format.

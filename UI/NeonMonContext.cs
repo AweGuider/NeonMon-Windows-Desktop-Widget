@@ -874,22 +874,51 @@ internal sealed class NeonMonContext : ApplicationContext
         ];
     }
 
+    // The set the Entries page lists: Always, or a profile's id. Until one is picked it follows the active profile.
+    private string? _launcherSettingsSet;
+    private bool _launcherSettingsSetChosen;
+
+    private bool LauncherSetIsAlways => _launcherSettingsSetChosen && _launcherSettingsSet is null;
+
+    private LauncherProfile? LauncherSetProfile => LauncherSetIsAlways ? null
+        : _launcherSettings.Profiles.FirstOrDefault(profile => profile.Id == _launcherSettingsSet) ?? _launcherSettings.CurrentProfile;
+
+    private string LauncherSetName => LauncherSetIsAlways ? "Always" : LauncherSetProfile?.Name ?? "";
+
+    private List<LauncherEntry> LauncherSetEntries => LauncherSetIsAlways ? _launcherSettings.AlwaysEntries() : _launcherSettings.ProfileEntries(LauncherSetProfile);
+
+    private List<string> LauncherSetIds => LauncherSetIsAlways ? _launcherSettings.Always : LauncherSetProfile?.Entries ?? [];
+
+    private void SelectLauncherSet(string? profile)
+    {
+        _launcherSettingsSet = profile;
+        _launcherSettingsSetChosen = true;
+        _settingsForm?.Invalidate();
+    }
+
     private List<SettingsRow> LauncherRows()
     {
-        var entries = _launcherSettings.Entries;
         var size = _launcherSettings.Size;
-        var capacity = LauncherSettings.Capacity(size);
+        var always = LauncherSetIsAlways;
+        var entries = LauncherSetEntries;
+        var shown = LauncherSettings.ShownCapacity(size, always);
+        var capacity = LauncherSettings.SetCapacity(always);
+        var peek = _launcherSettings.PeekEntries(LauncherSetProfile);
+        var sets = new List<LauncherSetPill> { new("Always", LauncherProfileColor(null), _launcherSettings.Always.Count, always, () => SelectLauncherSet(null)) };
+        sets.AddRange(_launcherSettings.Profiles.Select(profile => new LauncherSetPill(profile.Name, LauncherProfileColor(profile), profile.Entries.Count,
+            !always && profile == LauncherSetProfile, () => SelectLauncherSet(profile.Id))));
         var rows = new List<SettingsRow>
         {
-            new LauncherHeaderRow(size.ToString(), $"{Math.Min(entries.Count, capacity)}/{capacity}",
-                entries.Count > capacity ? $"+{entries.Count - capacity}" : null)
+            new LauncherSetsRow(sets, _launcherSettings.Profiles.Count < LauncherSettings.MaxProfiles ? AddLauncherProfile : null),
+            new LauncherHeaderRow(LauncherSetName, $"{entries.Count}/{capacity}", entries.Count > shown ? $"{size} shows {shown}" : null)
         };
         for (var i = 0; i < entries.Count; i++)
         {
-            var index = i;
-            rows.Add(new LauncherEntryRow(entries[i].Name, entries[i].Target, LauncherForm.IconOf(entries[i]), LauncherForm.InPeek(entries[i]), LauncherForm.IsMissing(entries[i]),
-                i >= capacity ? $"Not shown on {size}" : null, () => RenameLauncherEntry(index), () => RemoveLauncherEntry(index),
-                to => MoveLauncherEntry(index, to), i == capacity ? $"{size} shows {capacity} · switch to {LauncherSettings.SizeToShow(entries.Count)} to see all" : null));
+            var entry = entries[i];
+            rows.Add(new LauncherEntryRow(entry.Name, entry.Target, LauncherForm.IconOf(entry), peek.Contains(entry), LauncherForm.IsMissing(entry),
+                i >= shown ? $"Not shown on {size}" : null, () => RenameLauncherEntry(entry), () => RemoveLauncherEntry(entry),
+                to => MoveLauncherEntry(entry, to), i == shown ? $"{size} shows {shown} · switch to {LauncherSizeToShow(entries.Count, always)} to see all" : null,
+                () => ShowLauncherEntryIn(entry)));
         }
 
         rows.AddRange(
@@ -905,8 +934,20 @@ internal sealed class NeonMonContext : ApplicationContext
         return rows;
     }
 
-    // Settings still edits the one list of every entry; Normalize files new ones into the active profile and drops
-    // removed ones from their sets.
+    private static Color LauncherProfileColor(LauncherProfile? profile) => profile is null ? Color.FromArgb(49, 247, 210) : NotesPulseForm.TagColor(profile.Color);
+
+    private static WidgetSize LauncherSizeToShow(int count, bool always) =>
+        new[] { WidgetSize.Small, WidgetSize.Medium, WidgetSize.Large }.First(size => LauncherSettings.ShownCapacity(size, always) >= count || size == WidgetSize.Large);
+
+    private void AddLauncherProfile()
+    {
+        if (_launcherSettings.AddProfile() is { } added)
+        {
+            UpdateLauncher(() => SelectLauncherSet(added.Id));
+        }
+    }
+
+    // Settings, the pulse and the hotkey change the same sets, so every change saves and redraws the pulse and the page.
     private void UpdateLauncher(Action change)
     {
         change();
@@ -915,12 +956,13 @@ internal sealed class NeonMonContext : ApplicationContext
         LauncherForm.RefreshEntries();
         LauncherForm.AnimateToLayout();
         ArrangePulses();
+        ApplyLauncherHotkey();
         LauncherForm.Invalidate();
+        _settingsForm?.Invalidate();
     }
 
-    private int LauncherRoom => LauncherSettings.MaxProfileEntries - (_launcherSettings.CurrentProfile?.Entries.Count ?? LauncherSettings.MaxProfileEntries);
+    private int LauncherRoom => LauncherSettings.SetCapacity(LauncherSetIsAlways) - LauncherSetIds.Count;
 
-    // Entries added here go to the active profile, which holds up to Large's two rows whatever the size.
     private bool LauncherHasRoom()
     {
         if (LauncherRoom > 0)
@@ -928,49 +970,48 @@ internal sealed class NeonMonContext : ApplicationContext
             return true;
         }
 
-        ShowNotice($"{_launcherSettings.CurrentProfile?.Name} is full: {LauncherSettings.MaxProfileEntries} entries. Remove some to add more.");
+        ShowNotice($"{LauncherSetName} is full: {LauncherSettings.SetCapacity(LauncherSetIsAlways)} entries. Remove some to add more.");
         return false;
     }
 
     private void AddLauncherEntry(string target, string name) => AddLauncherEntries([(target, name)], int.MaxValue);
 
-    // Skips targets already in the list and stops at the size's capacity, saying why when something was left out.
+    // Adds to the set the page shows. A target the launcher already has elsewhere is listed again rather than copied.
+    // Add works on the active profile, so the page's profile stands in for it during the call.
     private void AddLauncherEntries(IReadOnlyList<(string Target, string Name)> items, int at)
     {
-        var entries = _launcherSettings.Entries;
-        var fresh = items.Where(item => !entries.Any(entry => entry.Target.Equals(item.Target, StringComparison.OrdinalIgnoreCase)))
-            .DistinctBy(item => item.Target, StringComparer.OrdinalIgnoreCase).ToList();
-        if (fresh.Count == 0)
-        {
-            ShowNotice(items.Count == 1 ? $"{items[0].Name} is already in the launcher." : "These are already in the launcher.");
-            return;
-        }
-
-        if (!LauncherHasRoom())
-        {
-            return;
-        }
-
-        var added = fresh.Take(LauncherRoom).ToList();
+        var always = LauncherSetIsAlways;
+        var setProfile = LauncherSetProfile;
+        var active = _launcherSettings.ActiveProfile;
+        var outcomes = new List<LauncherAdd>();
         UpdateLauncher(() =>
         {
-            var index = Math.Clamp(at, 0, entries.Count);
-            foreach (var (target, name) in added)
+            if (!always && setProfile is not null)
             {
-                entries.Insert(index++, new LauncherEntry { Name = name, Target = target });
+                _launcherSettings.ActiveProfile = setProfile.Id;
             }
+
+            foreach (var (path, name) in items)
+            {
+                outcomes.Add(_launcherSettings.Add(path, name, always, at == int.MaxValue ? int.MaxValue : at++));
+            }
+
+            _launcherSettings.ActiveProfile = active;
         });
-        if (added.Count < fresh.Count)
+        var added = outcomes.Count(outcome => outcome == LauncherAdd.Added);
+        var full = outcomes.Count(outcome => outcome == LauncherAdd.Full);
+        if (added == 0)
         {
-            ShowNotice($"Added {added.Count} of {fresh.Count}; a profile holds {LauncherSettings.MaxProfileEntries} at most.");
+            ShowNotice(full > 0 ? $"{LauncherSetName} is full: {LauncherSettings.SetCapacity(always)} entries. Remove some to add more."
+                : items.Count == 1 ? $"{items[0].Name} is already here." : "These are already here.");
         }
-        else if (fresh.Count < items.Count)
+        else if (full > 0)
         {
-            ShowNotice($"Added {fresh.Count}; {items.Count - fresh.Count} already in the launcher.");
+            ShowNotice($"Added {added} of {items.Count}; {LauncherSetName} holds {LauncherSettings.SetCapacity(always)} at most.");
         }
-        else if (LauncherSettings.OverflowNotice(_launcherSettings.Size, entries.Count) is { } overflow)
+        else if (added < items.Count)
         {
-            ShowNotice(overflow);
+            ShowNotice($"Added {added}; {items.Count - added} already here.");
         }
     }
 
@@ -1013,42 +1054,77 @@ internal sealed class NeonMonContext : ApplicationContext
         }
     }
 
-    private void RenameLauncherEntry(int index)
+    private void RenameLauncherEntry(LauncherEntry entry)
     {
-        if (index >= _launcherSettings.Entries.Count)
+        using var dialog = new LauncherLinkDialog("Rename", null, entry.Name, _trayIcon);
+        if (dialog.ShowDialog(_settingsForm) == DialogResult.OK)
         {
-            return;
-        }
-
-        using var dialog = new LauncherLinkDialog("Rename", null, _launcherSettings.Entries[index].Name, _trayIcon);
-        if (dialog.ShowDialog(_settingsForm) == DialogResult.OK && index < _launcherSettings.Entries.Count)
-        {
-            UpdateLauncher(() => _launcherSettings.Entries[index].Name = dialog.EntryName);
+            UpdateLauncher(() => entry.Name = dialog.EntryName);
         }
     }
 
-    private void RemoveLauncherEntry(int index)
+    // Takes the entry out of the page's set; it leaves the launcher only when no other set lists it.
+    private void RemoveLauncherEntry(LauncherEntry entry) => UpdateLauncher(() =>
     {
-        if (index < _launcherSettings.Entries.Count)
+        var last = _launcherSettings.Memberships(entry.Id) <= 1;
+        _launcherSettings.ShowIn(entry.Id, LauncherSetIsAlways ? null : LauncherSetProfile?.Id, false);
+        if (last)
         {
-            UpdateLauncher(() => _launcherSettings.Entries.RemoveAt(index));
+            _launcherSettings.Entries.Remove(entry);
         }
-    }
+    });
 
-    private void MoveLauncherEntry(int from, int to)
+    private void MoveLauncherEntry(LauncherEntry entry, int to)
     {
-        var entries = _launcherSettings.Entries;
-        if (from == to || from >= entries.Count)
+        var ids = LauncherSetIds;
+        var from = ids.IndexOf(entry.Id);
+        if (from < 0 || from == to)
         {
             return;
         }
 
         UpdateLauncher(() =>
         {
-            var entry = entries[from];
-            entries.RemoveAt(from);
-            entries.Insert(Math.Clamp(to, 0, entries.Count), entry);
+            ids.RemoveAt(from);
+            ids.Insert(Math.Clamp(to, 0, ids.Count), entry.Id);
         });
+    }
+
+    // Show in… on a row: the same checklist as the tile menu, at the pointer.
+    private void ShowLauncherEntryIn(LauncherEntry entry)
+    {
+        var menu = new ContextMenuStrip { ShowImageMargin = true, ShowCheckMargin = true };
+        ApplyMenuStyle(menu);
+        var sets = new List<(string Name, Color Color, string? Profile, bool Shown)> { ("Always", LauncherProfileColor(null), null, _launcherSettings.Always.Contains(entry.Id)) };
+        sets.AddRange(_launcherSettings.Profiles.Select(profile => (profile.Name, LauncherProfileColor(profile), (string?)profile.Id, profile.Entries.Contains(entry.Id))));
+        foreach (var (name, color, profile, shown) in sets)
+        {
+            menu.Items.Add(new ToolStripMenuItem(name, ColorDot(color), (_, _) => SetLauncherEntryShownIn(entry, profile, !shown)) { Checked = shown });
+            if (profile is null)
+            {
+                menu.Items.Add(new ToolStripSeparator());
+            }
+        }
+
+        menu.Closed += (_, _) => _settingsForm?.BeginInvoke(menu.Dispose);
+        menu.Show(Cursor.Position);
+    }
+
+    private void SetLauncherEntryShownIn(LauncherEntry entry, string? profile, bool show)
+    {
+        if (!show && _launcherSettings.Memberships(entry.Id) <= 1)
+        {
+            RemoveLauncherEntry(entry);
+            return;
+        }
+
+        var ok = true;
+        UpdateLauncher(() => ok = _launcherSettings.ShowIn(entry.Id, profile, show));
+        if (!ok)
+        {
+            var name = profile is null ? "Always" : _launcherSettings.Profiles.First(other => other.Id == profile).Name;
+            ShowNotice($"{name} is full: {LauncherSettings.SetCapacity(profile is null)} entries. Remove some to add more.");
+        }
     }
 
     // count repeats the sample tiles under new targets, so renders can show an empty, short or overflowing launcher.
@@ -1607,7 +1683,7 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private IEnumerable<SettingsRow> LauncherHotkeyRows() =>
     [
-        new SectionRow("Switch profile hotkey", "Goes to the next profile from any app and peeks the Launcher with its name. Works with two or more profiles."),
+        new SectionRow("Switch profile hotkey", "Next profile from any app, with a short peek. Needs two profiles or more."),
         new ToggleRow("Use the hotkey", () => _launcherSettings.HotkeyEnabled, SetLauncherHotkeyEnabled),
         new ActionRow("Hotkey", () => RecordingLauncherHotkey ? "Press the keys…" : LauncherHotkeyText, RecordingLauncherHotkey ? "Cancel" : "Change",
             () => ToggleHotkeyRecording(HotkeyTarget.Launcher), LauncherHotkeyHint()),

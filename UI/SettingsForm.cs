@@ -48,7 +48,12 @@ internal sealed record LauncherAddRow(string Label, string Button, Action Click,
 // One launcher entry. Rows drag to reorder; Rename and Remove show on hover. Note marks an entry the current size hides.
 // SizeLine marks the first entry the current size does not show: an orange line above it carries that text.
 internal sealed record LauncherEntryRow(string Name, string Target, Image? Icon, bool InPeek, bool Missing, string? Note, Action Rename,
-    Action Remove, Action<int> MoveTo, string? SizeLine = null) : SettingsRow(Name);
+    Action Remove, Action<int> MoveTo, string? SizeLine = null, Action? ShowIn = null) : SettingsRow(Name);
+
+// Picks which set the list below shows: Always or one profile, each with its entry count, and + for a new profile.
+internal sealed record LauncherSetPill(string Name, Color Color, int Count, bool Selected, Action Select);
+
+internal sealed record LauncherSetsRow(IReadOnlyList<LauncherSetPill> Sets, Action? AddProfile) : SettingsRow("Sets");
 
 internal sealed class SettingsForm : Form
 {
@@ -512,6 +517,12 @@ internal sealed class SettingsForm : Form
             return;
         }
 
+        if (row is LauncherSetsRow sets)
+        {
+            DrawSetPills(graphics, sets, left, right, y);
+            return;
+        }
+
         if (row is LauncherHeaderRow header)
         {
             var headerLine = new RectangleF(left, y, right - left, Px(RowHeight));
@@ -624,7 +635,7 @@ internal sealed class SettingsForm : Form
         var dim = row.Missing || row.Note is not null;
         var nameLeft = left + Px(28);
         DrawText(graphics, row.Name, _labelFont, dim ? Muted : Foreground, line with { X = nameLeft, Width = Px(130) }, StringAlignment.Center);
-        var actions = hovered ? Px(118) : Px(16);
+        var actions = hovered ? Px(row.ShowIn is null ? 118 : 178) : Px(16);
         var target = row.Missing ? $"Missing · {row.Target}" : row.Note is not null ? $"{row.Note} · {row.Target}" : row.Target;
         var targetLeft = nameLeft + Px(140);
         DrawText(graphics, target, _valueFont, row.Missing ? Color.FromArgb(255, 92, 122) : Muted,
@@ -639,11 +650,61 @@ internal sealed class SettingsForm : Form
             DrawText(graphics, "Remove", _hintFont, Color.FromArgb(255, 92, 122), remove, StringAlignment.Center, centered: true);
             _hitAreas.Add((Rectangle.Round(rename), row.Rename));
             _hitAreas.Add((Rectangle.Round(remove), row.Remove));
+            if (row.ShowIn is { } showIn)
+            {
+                var showWidth = MeasureText(graphics, "Show in…", _hintFont) + Px(8);
+                var show = new RectangleF(rename.X - Px(6) - showWidth, y, showWidth, Px(RowHeight));
+                DrawText(graphics, "Show in…", _hintFont, Ice, show, StringAlignment.Center, centered: true);
+                _hitAreas.Add((Rectangle.Round(show), showIn));
+            }
         }
 
         if (row.InPeek)
         {
             LitCorner.Draw(graphics, area, Px(6), DpiScale, Cyan, topRight: true, downArm: 20);
+        }
+    }
+
+    // The same pills as the Launcher: the selected set outlined and tinted in its colour, the others a dot and a muted name.
+    private void DrawSetPills(Graphics graphics, LauncherSetsRow row, float left, float right, float y)
+    {
+        var height = Px(22);
+        var top = y + (Px(RowHeight) - height) / 2f;
+        var x = left;
+        foreach (var set in row.Sets)
+        {
+            var text = $"{set.Name.ToUpperInvariant()}  {set.Count}";
+            var width = MeasureText(graphics, text, _hintFont) + Px(set.Selected ? 18 : 28);
+            var bounds = new RectangleF(x, top, width, height);
+            using (var path = RoundedRectangle(bounds, height / 2f))
+            {
+                using var fill = new SolidBrush(Color.FromArgb(set.Selected ? 30 : 0, set.Color));
+                using var pen = new Pen(set.Selected ? Color.FromArgb(180, set.Color) : Color.FromArgb(255, 36, 56, 62));
+                graphics.FillPath(fill, path);
+                graphics.DrawPath(pen, path);
+            }
+
+            var textLeft = bounds.Left + Px(9);
+            if (!set.Selected)
+            {
+                using var dot = new SolidBrush(set.Color);
+                graphics.FillEllipse(dot, bounds.Left + Px(9), bounds.Top + (height - Px(6)) / 2f, Px(6), Px(6));
+                textLeft += Px(10);
+            }
+
+            DrawText(graphics, text, _hintFont, set.Selected ? set.Color : Muted, new RectangleF(textLeft, top, width, height), StringAlignment.Center);
+            _hitAreas.Add((Rectangle.Round(bounds), set.Select));
+            x += width + Px(6);
+        }
+
+        if (row.AddProfile is { } add)
+        {
+            var bounds = new RectangleF(x, top, Px(26), height);
+            using var path = RoundedRectangle(bounds, height / 2f);
+            using var pen = new Pen(Color.FromArgb(255, 36, 56, 62));
+            graphics.DrawPath(pen, path);
+            DrawText(graphics, "+", _labelFont, Muted, bounds, StringAlignment.Center, centered: true);
+            _hitAreas.Add((Rectangle.Round(bounds), add));
         }
     }
 

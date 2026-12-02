@@ -174,9 +174,9 @@ internal sealed class LauncherSettings : StripSettings
     public static int ShownCapacity(WidgetSize size, bool always) => Columns(size) * (always ? 1 : 2);
 
     // Peek's tiles in their Open order: the profile's picks first, then Always and the profile's other entries fill free slots.
-    public List<LauncherEntry> PeekEntries()
+    public List<LauncherEntry> PeekEntries(LauncherProfile? of = null)
     {
-        var profile = CurrentProfile;
+        var profile = of ?? CurrentProfile;
         var all = AlwaysEntries().Concat(ProfileEntries(profile)).ToList();
         var picks = profile?.PeekPicks ?? [];
         var chosen = all.Where(entry => picks.Contains(entry.Id)).Concat(all.Where(entry => !picks.Contains(entry.Id))).Take(MaxPeekPicks).ToHashSet();

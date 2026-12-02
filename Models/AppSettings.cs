@@ -112,6 +112,16 @@ internal sealed class LauncherProfile
     public List<string> PeekPicks { get; set; } = [];
 }
 
+internal enum LauncherAdd
+{
+    Added,
+    AlreadyShown,
+    Full
+}
+
+// What a removal needs to be undone: where the entry sat, whether it left the launcher, and the profiles whose Peek pick it was.
+internal sealed record LauncherRemoval(LauncherEntry Entry, bool Always, string Profile, int Index, bool Dropped, List<string> Picks);
+
 internal sealed class LauncherSettings : StripSettings
 {
     // An optional pulse: it starts off until it is turned on.
@@ -143,6 +153,135 @@ internal sealed class LauncherSettings : StripSettings
     public LauncherProfile? CurrentProfile => Profiles.FirstOrDefault(profile => profile.Id == ActiveProfile) ?? Profiles.FirstOrDefault();
 
     public NoteColor? NextFreeColor() => ProfileColorOrder.Cast<NoteColor?>().FirstOrDefault(color => Profiles.All(profile => profile.Color != color));
+
+    public LauncherEntry? Find(string id) => Entries.FirstOrDefault(entry => entry.Id == id);
+
+    public List<LauncherEntry> AlwaysEntries() => [.. Always.Select(Find).OfType<LauncherEntry>()];
+
+    public List<LauncherEntry> ProfileEntries(LauncherProfile? profile) => profile is null ? [] : [.. profile.Entries.Select(Find).OfType<LauncherEntry>()];
+
+    public List<string> SetOf(bool always) => always ? Always : CurrentProfile?.Entries ?? [];
+
+    public static int SetCapacity(bool always) => always ? MaxAlways : MaxProfileEntries;
+
+    // How many of a set the size shows: one row of Always, up to two rows of the profile.
+    public static int ShownCapacity(WidgetSize size, bool always) => Columns(size) * (always ? 1 : 2);
+
+    // Peek's tiles in their Open order: the profile's picks first, then Always and the profile's other entries fill free slots.
+    public List<LauncherEntry> PeekEntries()
+    {
+        var profile = CurrentProfile;
+        var all = AlwaysEntries().Concat(ProfileEntries(profile)).ToList();
+        var picks = profile?.PeekPicks ?? [];
+        var chosen = all.Where(entry => picks.Contains(entry.Id)).Concat(all.Where(entry => !picks.Contains(entry.Id))).Take(MaxPeekPicks).ToHashSet();
+        return [.. all.Where(chosen.Contains)];
+    }
+
+    // Adds a target to Always or the current profile. A target the launcher already has is listed again instead of
+    // copied, and joining Always takes it out of every profile, since an entry is in Always or in profiles, never both.
+    public LauncherAdd Add(string target, string name, bool always, int at)
+    {
+        if (CurrentProfile is not { } profile)
+        {
+            return LauncherAdd.Full;
+        }
+
+        var existing = Entries.FirstOrDefault(entry => entry.Target.Equals(target, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null && (Always.Contains(existing.Id) || profile.Entries.Contains(existing.Id)))
+        {
+            return LauncherAdd.AlreadyShown;
+        }
+
+        var set = always ? Always : profile.Entries;
+        if (set.Count >= SetCapacity(always))
+        {
+            return LauncherAdd.Full;
+        }
+
+        var entry = existing ?? new LauncherEntry { Name = name, Target = target };
+        if (existing is null)
+        {
+            Entries.Add(entry);
+        }
+
+        if (always)
+        {
+            foreach (var other in Profiles)
+            {
+                other.Entries.Remove(entry.Id);
+                other.PeekPicks.Remove(entry.Id);
+            }
+        }
+
+        set.Insert(Math.Clamp(at, 0, set.Count), entry.Id);
+        return LauncherAdd.Added;
+    }
+
+    // Takes an entry out of Always or the current profile; it leaves the launcher only when no set lists it any more.
+    public LauncherRemoval? Remove(string id)
+    {
+        if (CurrentProfile is not { } profile)
+        {
+            return null;
+        }
+
+        var always = Always.Contains(id);
+        var set = always ? Always : profile.Entries;
+        var index = set.IndexOf(id);
+        if (index < 0 || Find(id) is not { } entry)
+        {
+            return null;
+        }
+
+        set.RemoveAt(index);
+        var picks = Profiles.Where(other => (always || other == profile) && other.PeekPicks.Remove(id)).ToList();
+        var dropped = !Always.Contains(id) && Profiles.All(other => !other.Entries.Contains(id));
+        if (dropped)
+        {
+            Entries.Remove(entry);
+        }
+
+        return new LauncherRemoval(entry, always, profile.Id, index, dropped, picks.Select(other => other.Id).ToList());
+    }
+
+    public void Restore(LauncherRemoval removal)
+    {
+        if (removal.Dropped && Find(removal.Entry.Id) is null)
+        {
+            Entries.Add(removal.Entry);
+        }
+
+        var set = removal.Always ? Always : Profiles.FirstOrDefault(profile => profile.Id == removal.Profile)?.Entries;
+        if (set is not null && !set.Contains(removal.Entry.Id))
+        {
+            set.Insert(Math.Min(removal.Index, set.Count), removal.Entry.Id);
+        }
+
+        foreach (var profile in Profiles.Where(profile => removal.Picks.Contains(profile.Id) && profile.PeekPicks.Count < MaxPeekPicks))
+        {
+            profile.PeekPicks.Add(removal.Entry.Id);
+        }
+    }
+
+    // A new profile takes the next free colour and becomes the active one.
+    public LauncherProfile? AddProfile()
+    {
+        if (Profiles.Count >= MaxProfiles || NextFreeColor() is not { } color)
+        {
+            return null;
+        }
+
+        var number = Profiles.Count + 1;
+        while (Profiles.Any(profile => profile.Name == $"Profile {number}"))
+        {
+            number++;
+        }
+
+        var added = new LauncherProfile { Name = $"Profile {number}", Color = color };
+        Profiles.Add(added);
+        ActiveProfile = added.Id;
+        return added;
+    }
 
     // Repairs the sets after loading: gives settings saved before profiles an Always set and a first profile, drops ids
     // that no longer exist, and adopts entries no set lists (added by a version without profiles) into the active

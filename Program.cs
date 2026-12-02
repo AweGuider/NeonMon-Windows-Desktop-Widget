@@ -88,7 +88,7 @@ internal static class Program
             var pageName = settingsPreviewIndex + 2 < args.Length ? args[settingsPreviewIndex + 2] : "General";
             if (useSample && pageName.StartsWith("Launcher", StringComparison.OrdinalIgnoreCase))
             {
-                context.UseLauncherSample(int.TryParse(ArgumentValue(args, "--entries"), out var sampleEntries) ? Math.Clamp(sampleEntries, 0, 24) : 10);
+                context.UseLauncherSample(int.TryParse(ArgumentValue(args, "--entries"), out var sampleEntries) ? Math.Clamp(sampleEntries, 0, 24) : 10, ArgumentValue(args, "--profile"));
             }
 
             context.SaveSettingsPreview(args[settingsPreviewIndex + 1], pageName, useSample ? "updated 12 min ago" : null);
@@ -118,7 +118,7 @@ internal static class Program
                     : context.SystemForm;
         if (ReferenceEquals(previewTarget, context.LauncherForm))
         {
-            context.UseLauncherSample(int.TryParse(ArgumentValue(args, "--entries"), out var previewEntries) ? Math.Clamp(previewEntries, 0, 24) : 10);
+            context.UseLauncherSample(int.TryParse(ArgumentValue(args, "--entries"), out var previewEntries) ? Math.Clamp(previewEntries, 0, 24) : 10, ArgumentValue(args, "--profile"));
         }
 
         if (rendering && ReferenceEquals(previewTarget, context.NotesForm))

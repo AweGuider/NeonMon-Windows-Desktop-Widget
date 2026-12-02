@@ -790,7 +790,7 @@ internal sealed class NeonMonContext : ApplicationContext
         for (var i = 0; i < entries.Count; i++)
         {
             var index = i;
-            rows.Add(new LauncherEntryRow(entries[i].Name, entries[i].Target, LauncherForm.IconAt(i), i < 3, LauncherForm.IsMissingAt(i),
+            rows.Add(new LauncherEntryRow(entries[i].Name, entries[i].Target, LauncherForm.IconOf(entries[i]), LauncherForm.InPeek(entries[i]), LauncherForm.IsMissing(entries[i]),
                 i >= capacity ? $"Not shown on {size}" : null, () => RenameLauncherEntry(index), () => RemoveLauncherEntry(index),
                 to => MoveLauncherEntry(index, to), i == capacity ? $"{size} shows {capacity} · switch to {LauncherSettings.SizeToShow(entries.Count)} to see all" : null));
         }
@@ -807,9 +807,12 @@ internal sealed class NeonMonContext : ApplicationContext
         return rows;
     }
 
+    // Settings still edits the one list of every entry; Normalize files new ones into the active profile and drops
+    // removed ones from their sets.
     private void UpdateLauncher(Action change)
     {
         change();
+        _launcherSettings.Normalize();
         SaveSettings();
         LauncherForm.RefreshEntries();
         LauncherForm.AnimateToLayout();
@@ -817,15 +820,17 @@ internal sealed class NeonMonContext : ApplicationContext
         LauncherForm.Invalidate();
     }
 
-    // The list holds up to Large's capacity whatever the size; the size only decides how many show.
+    private int LauncherRoom => LauncherSettings.MaxProfileEntries - (_launcherSettings.CurrentProfile?.Entries.Count ?? LauncherSettings.MaxProfileEntries);
+
+    // Entries added here go to the active profile, which holds up to Large's two rows whatever the size.
     private bool LauncherHasRoom()
     {
-        if (_launcherSettings.Entries.Count < LauncherSettings.MaxEntries)
+        if (LauncherRoom > 0)
         {
             return true;
         }
 
-        ShowNotice($"The launcher is full: {LauncherSettings.MaxEntries} entries. Remove some to add more.");
+        ShowNotice($"{_launcherSettings.CurrentProfile?.Name} is full: {LauncherSettings.MaxProfileEntries} entries. Remove some to add more.");
         return false;
     }
 
@@ -848,7 +853,7 @@ internal sealed class NeonMonContext : ApplicationContext
             return;
         }
 
-        var added = fresh.Take(LauncherSettings.MaxEntries - entries.Count).ToList();
+        var added = fresh.Take(LauncherRoom).ToList();
         UpdateLauncher(() =>
         {
             var index = Math.Clamp(at, 0, entries.Count);
@@ -859,7 +864,7 @@ internal sealed class NeonMonContext : ApplicationContext
         });
         if (added.Count < fresh.Count)
         {
-            ShowNotice($"Added {added.Count} of {fresh.Count}; the launcher holds {LauncherSettings.MaxEntries} at most.");
+            ShowNotice($"Added {added.Count} of {fresh.Count}; a profile holds {LauncherSettings.MaxProfileEntries} at most.");
         }
         else if (fresh.Count < items.Count)
         {
@@ -949,12 +954,28 @@ internal sealed class NeonMonContext : ApplicationContext
     }
 
     // count repeats the sample tiles under new targets, so renders can show an empty, short or overflowing launcher.
-    internal void UseLauncherSample(int count = 10)
+    // The ten default tiles become four Always entries and the Work, Gaming, Home and Travel profiles of the mockup;
+    // other counts put four in Always and the rest in Work.
+    internal void UseLauncherSample(int count = 10, string? profile = null)
     {
         _launcherSettings.Enabled = true;
         var sample = LauncherTile.Sample();
         LauncherForm.UseSample([.. Enumerable.Range(0, count).Select(i => i < sample.Count ? sample[i]
             : sample[i % sample.Count] with { Target = $"{sample[i % sample.Count].Target}#{i}" })]);
+        var ids = _launcherSettings.Entries.Select(entry => entry.Id).ToList();
+        List<string> Pick(params int[] indexes) => [.. indexes.Where(index => index < ids.Count).Select(index => ids[index])];
+        var tenTiles = count == sample.Count;
+        _launcherSettings.Always = tenTiles ? Pick(0, 1, 5, 4) : [.. ids.Take(4)];
+        _launcherSettings.Profiles =
+        [
+            new() { Name = "Work", Color = NoteColor.Amber, Entries = tenTiles ? Pick(2, 3, 8, 9, 6) : [.. ids.Skip(4)] },
+            new() { Name = "Gaming", Color = NoteColor.Violet, Entries = tenTiles ? Pick(7) : [] },
+            new() { Name = "Home", Color = NoteColor.Blue, Entries = tenTiles ? Pick(7, 9) : [] },
+            new() { Name = "Travel", Color = NoteColor.Yellow }
+        ];
+        _launcherSettings.ActiveProfile = (_launcherSettings.Profiles.FirstOrDefault(p => p.Name.Equals(profile, StringComparison.OrdinalIgnoreCase))
+            ?? _launcherSettings.Profiles[0]).Id;
+        LauncherForm.RefreshEntries();
     }
 
     private List<SettingsRow> AudioRows() =>

@@ -819,14 +819,9 @@ internal sealed class NeonMonContext : ApplicationContext
     private void ApplyMenuStyle(ContextMenuStrip menu)
     {
         RoundCorners(menu);
-        if (_settings.MenuStyle == MenuStyle.Dark)
-        {
-            menu.Renderer = _darkMenuRenderer;
-        }
-        else
-        {
-            menu.RenderMode = ToolStripRenderMode.ManagerRenderMode;
-        }
+        // Null means the Windows style. Setting RenderMode instead keeps the old renderer stored, and WinForms then
+        // ignores setting that same renderer again.
+        menu.Renderer = _settings.MenuStyle == MenuStyle.Dark ? _darkMenuRenderer : null;
     }
 
     private void ShowSettings()

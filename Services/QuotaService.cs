@@ -252,9 +252,11 @@ internal sealed class QuotaService : IDisposable
                 var snapshot = Compose(sessions, statusline);
                 Latest = snapshot;
                 SnapshotUpdated?.Invoke(snapshot);
+                FlightRecorder.NoteMemory();
             }
-            catch
+            catch (Exception exception)
             {
+                FlightRecorder.Add(FlightSource.Quota, FlightCode.Failed, exception.HResult);
             }
 
             try

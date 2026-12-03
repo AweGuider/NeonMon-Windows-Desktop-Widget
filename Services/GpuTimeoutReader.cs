@@ -77,8 +77,9 @@ internal static partial class GpuTimeoutReader
             _lastRecordId = newestRecordId;
             _lastResult = result;
         }
-        catch
+        catch (Exception exception)
         {
+            FlightRecorder.Add(FlightSource.Telemetry, FlightCode.EventLogFailed, exception.HResult);
         }
 
         return _lastResult;

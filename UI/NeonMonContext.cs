@@ -252,12 +252,17 @@ internal sealed class NeonMonContext : ApplicationContext
         _launcherHotkeyWindow.Pressed += OnLauncherHotkey;
         ApplyLauncherHotkey();
         _diagnosticsHotkeyWindow = new HotkeyWindow();
-        _diagnosticsHotkeyWindow.Pressed += () => SaveDiagnostics(CaptureDiagnostics("hotkey"));
+        _diagnosticsHotkeyWindow.Pressed += () =>
+        {
+            FlightRecorder.Add(FlightSource.App, FlightCode.Hotkey);
+            SaveDiagnostics(CaptureDiagnostics("hotkey"));
+        };
         _diagnosticsHotkeyWindow.Register(DiagnosticsHotkeyModifiers, DiagnosticsHotkeyKey);
         _updates.Checked += OnUpdateChecked;
         _updates.Start();
         ShowUpdateMarker();
         _started = true;
+        FlightRecorder.Add(FlightSource.App, FlightCode.Started);
     }
 
     public void ExitFromSignal()
@@ -306,6 +311,7 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private void OnFullscreenChanged(bool fullscreen)
     {
+        FlightRecorder.Add(FlightSource.Display, fullscreen ? FlightCode.FullscreenOn : FlightCode.FullscreenOff);
         if (_fullscreen == fullscreen)
         {
             return;
@@ -367,7 +373,11 @@ internal sealed class NeonMonContext : ApplicationContext
         }
     }
 
-    private void OnDisplaySettingsChanged(object? sender, EventArgs args) => ReattachStrips();
+    private void OnDisplaySettingsChanged(object? sender, EventArgs args)
+    {
+        FlightRecorder.Add(FlightSource.Display, FlightCode.DisplayChanged, Screen.AllScreens.Length);
+        ReattachStrips();
+    }
 
     private void OnUserPreferenceChanged(object? sender, UserPreferenceChangedEventArgs args)
     {
@@ -676,9 +686,11 @@ internal sealed class NeonMonContext : ApplicationContext
     private const HotkeyModifiers DiagnosticsHotkeyModifiers = HotkeyModifiers.Control | HotkeyModifiers.Alt | HotkeyModifiers.Shift;
     private const Keys DiagnosticsHotkeyKey = Keys.D;
 
-    private string CaptureDiagnostics(string trigger) => VisibilityDiagnostics.Capture(trigger, Pulses,
-        $"fullscreen {_fullscreen} mode {_settings.Fullscreen} foreground-watcher {_foregroundWatcher is not null} "
-        + $"remote {MonitorIdentity.IsRemoteSession}");
+    private string CaptureDiagnostics(string trigger) => DiagnosticReport.ToText(DiagnosticReport.Build(DiagnosticInputs(trigger)));
+
+    internal DiagnosticInputs DiagnosticInputs(string trigger) => new(trigger,
+        $"fullscreen {_fullscreen} mode {_settings.Fullscreen} foreground-watcher {_foregroundWatcher is not null}",
+        _settings, NotesForm.Data.Notes.Count, _setup, _versions, _quota.Latest, Pulses);
 
     private void SaveDiagnostics(string? snapshot)
     {

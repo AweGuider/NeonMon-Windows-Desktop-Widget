@@ -266,6 +266,16 @@ internal static class Program
                     return 18;
                 }
 
+                if (!SelfTestDiagnosticPrivacy(context))
+                {
+                    return 19;
+                }
+
+                if (!SelfTestFlightCodes())
+                {
+                    return 20;
+                }
+
                 if (!(CliVersions.IsNewer("2.1.323", "2.1.310") && CliVersions.IsNewer("0.169.0", "0.130.0-alpha.5")
                       && CliVersions.IsNewer("1.0.0", "1.0.0-beta") && !CliVersions.IsNewer("1.0.0", "1.0.0")
                       && !CliVersions.IsNewer("0.167.2", "0.169.0") && !CliVersions.IsNewer("unknown", "1.0.0")
@@ -382,6 +392,127 @@ internal static class Program
     }
 
     // Notes survive a save and reload in a temporary folder, text with line breaks, colors and flags included.
+    // Plants a marker everywhere private text can live and checks that no section of a snapshot carries it.
+    private static bool SelfTestDiagnosticPrivacy(NeonMonContext context)
+    {
+        const string marker = "CANARY7f3a";
+        var path = $@"C:\Users\{marker}\tool.exe";
+        var monitor = new MonitorKey(marker, marker, marker);
+        StripSettings Planted(StripSettings strip)
+        {
+            strip.Monitor = marker;
+            strip.ConsoleMonitor = strip.RemoteMonitor = monitor;
+            return strip;
+        }
+
+        var settings = new AppSettings
+        {
+            HtmlBridgeAllowedOrigins = [$"https://{marker}.example"],
+            PeekDrives = [marker],
+            TooltipSize = TooltipSize.Large,
+            Quota = (QuotaSettings)Planted(new QuotaSettings { ClaudeCliDirectory = path, CodexCliDirectory = path }),
+            Notes = (NotesSettings)Planted(new NotesSettings()),
+            Launcher = (LauncherSettings)Planted(new LauncherSettings
+            {
+                Entries = [new LauncherEntry { Id = marker, Name = marker, Target = path }],
+                Always = [marker],
+                Profiles = [new LauncherProfile { Id = marker, Name = marker }],
+                ActiveProfile = marker
+            })
+        };
+        Planted(settings);
+        var quota = new ProviderQuota
+        {
+            Provider = QuotaProvider.Codex,
+            Plan = marker,
+            Source = marker,
+            FiveHour = new QuotaWindow(73.219, DateTimeOffset.Now, 300),
+            ResetCredits = [new ResetCredit(null, marker)],
+            CapturedAt = DateTimeOffset.Now
+        };
+        var install = new CliInstall(path, CliSource.Npm);
+        var notes = context.NotesForm.Data;
+        FlightRecorder.Clear();
+        try
+        {
+            context.NotesForm.Data = new NotesData { Notes = [new Note { Text = marker }] };
+            using var error = JsonDocument.Parse($$$"""{"id":2,"error":{"code":-32000,"message":"{{{marker}}}"}}""");
+            CodexAppServerReader.Interpret(error.RootElement);
+            new CodexAppServerReader().ReadAsync(path, TimeSpan.FromSeconds(5), CancellationToken.None).GetAwaiter().GetResult();
+            var sections = DiagnosticReport.Build(context.DiagnosticInputs("self-test") with
+            {
+                Settings = settings,
+                Quota = new QuotaSnapshot(quota with { Provider = QuotaProvider.Claude }, quota),
+                Setup = new CliSetupStatus(install, install, path, path, path, true, true, new ClaudeStatusLine(ClaudeStatusLineState.Other, path))
+            });
+            var text = DiagnosticReport.ToText(sections);
+            var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return sections.Count == 8
+                && sections.All(section => section.Text.Length > 0 && !section.Text.StartsWith("not available", StringComparison.Ordinal))
+                && !text.Contains(marker, StringComparison.OrdinalIgnoreCase)
+                && !text.Contains("73.2", StringComparison.Ordinal)
+                && !text.Contains(profile, StringComparison.OrdinalIgnoreCase)
+                && !text.Contains(@"\" + Environment.UserName, StringComparison.OrdinalIgnoreCase)
+                && !text.Contains(Environment.MachineName, StringComparison.OrdinalIgnoreCase)
+                && text.Contains("tooltip size: Large", StringComparison.Ordinal)
+                && text.Contains("notes 1, Launcher entries 1", StringComparison.Ordinal)
+                && text.Contains("Codex ErrorReply -32000", StringComparison.Ordinal)
+                && text.Contains("Codex StartFailed", StringComparison.Ordinal);
+        }
+        finally
+        {
+            context.NotesForm.Data = notes;
+            FlightRecorder.Clear();
+        }
+    }
+
+    // Each way a Codex read can fail leaves its own code. The stand-ins are Windows tools given the same argument.
+    private static bool SelfTestFlightCodes()
+    {
+        FlightCode? Read(string? executable, double seconds = 10)
+        {
+            FlightRecorder.Clear();
+            new CodexAppServerReader().ReadAsync(executable, TimeSpan.FromSeconds(seconds), CancellationToken.None).GetAwaiter().GetResult();
+            return FlightRecorder.Latest(FlightSource.Codex);
+        }
+
+        FlightCode? Reply(string json)
+        {
+            FlightRecorder.Clear();
+            using var document = JsonDocument.Parse(json);
+            CodexAppServerReader.Interpret(document.RootElement);
+            return FlightRecorder.Latest(FlightSource.Codex);
+        }
+
+        string Tool(string name) => Path.Combine(Environment.SystemDirectory, name);
+        var reads = Read(null) == FlightCode.NotFound
+            && Read(@"C:\missing\codex.exe") == FlightCode.StartFailed
+            && Read(Tool("sort.exe")) == FlightCode.ExitedEarly
+            && Read(Tool("cmd.exe")) == FlightCode.BadReply
+            && Read(Tool("findstr.exe"), 1) == FlightCode.TimedOut;
+        var replies = Reply("""{"id":2,"result":{}}""") == FlightCode.NoRateLimits
+            && Reply("""{"id":2}""") == FlightCode.BadReply
+            && Reply("""{"id":2,"error":{"code":-32600,"message":"nope"}}""") == FlightCode.ErrorReply
+            && Reply("""{"id":2,"error":{"code":-32600,"message":"codex account authentication required to read rate limits"}}""") == FlightCode.NotSignedIn
+            && Reply("""{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":5,"windowDurationMins":300}}}}""") == FlightCode.Ok;
+
+        FlightRecorder.Clear();
+        for (var index = 0; index < 500; index++)
+        {
+            FlightRecorder.Add(FlightSource.Codex, FlightCode.Ok);
+        }
+
+        var collapsed = FlightRecorder.Count == 1;
+        for (var index = 0; index < 500; index++)
+        {
+            FlightRecorder.Add(FlightSource.Codex, FlightCode.Failed, index);
+        }
+
+        var capped = FlightRecorder.Count == 200;
+        FlightRecorder.Clear();
+        return reads && replies && collapsed && capped;
+    }
+
     private static bool SelfTestNotesStore()
     {
         var folder = Path.Combine(Path.GetTempPath(), $"neonmon-selftest-{Guid.NewGuid():N}");

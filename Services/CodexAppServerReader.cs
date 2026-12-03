@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -11,16 +12,17 @@ internal sealed class CodexAppServerReader
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(20);
 
-    public async Task<ProviderQuota?> ReadAsync(CancellationToken cancellationToken)
+    public Task<ProviderQuota?> ReadAsync(CancellationToken cancellationToken) => ReadAsync(FindCodexExecutable(), Timeout, cancellationToken);
+
+    internal async Task<ProviderQuota?> ReadAsync(string? executable, TimeSpan limit, CancellationToken cancellationToken)
     {
-        var executable = FindCodexExecutable();
         if (executable is null)
         {
-            return null;
+            return Failed(FlightCode.NotFound);
         }
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(Timeout);
+        timeout.CancelAfter(limit);
         using var process = new Process
         {
             StartInfo = new ProcessStartInfo(executable, "app-server")
@@ -52,7 +54,7 @@ internal sealed class CodexAppServerReader
                 var line = await process.StandardOutput.ReadLineAsync(timeout.Token).ConfigureAwait(false);
                 if (line is null)
                 {
-                    return null;
+                    return process.WaitForExit(500) ? Failed(FlightCode.ExitedEarly, process.ExitCode) : Failed(FlightCode.ExitedEarly);
                 }
 
                 using var document = JsonDocument.Parse(line);
@@ -64,23 +66,86 @@ internal sealed class CodexAppServerReader
 
                 if (id.GetInt32() == 1)
                 {
+                    if (ErrorOf(message) is { } refused)
+                    {
+                        return Failed(refused.Code, refused.Number);
+                    }
+
                     await SendAsync(process, new { method = "initialized" }).ConfigureAwait(false);
                     await SendAsync(process, new { id = 2, method = "account/rateLimits/read", @params = new { } }).ConfigureAwait(false);
                 }
                 else if (id.GetInt32() == 2)
                 {
-                    return message.TryGetProperty("result", out var result) ? Parse(result) : null;
+                    return Interpret(message);
                 }
             }
         }
-        catch
+        catch (OperationCanceledException)
         {
-            return null;
+            return cancellationToken.IsCancellationRequested ? null : Failed(FlightCode.TimedOut);
+        }
+        catch (Win32Exception exception)
+        {
+            return Failed(FlightCode.StartFailed, exception.NativeErrorCode);
+        }
+        catch (IOException)
+        {
+            return Failed(FlightCode.ExitedEarly);
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException)
+        {
+            return Failed(FlightCode.BadReply);
+        }
+        catch (Exception exception)
+        {
+            return Failed(FlightCode.Failed, exception.HResult);
         }
         finally
         {
             Shutdown(process);
         }
+    }
+
+    private static ProviderQuota? Failed(FlightCode code, int? number = null)
+    {
+        FlightRecorder.Add(FlightSource.Codex, code, number);
+        return null;
+    }
+
+    internal static ProviderQuota? Interpret(JsonElement message)
+    {
+        if (ErrorOf(message) is { } refused)
+        {
+            return Failed(refused.Code, refused.Number);
+        }
+
+        if (!message.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            return Failed(FlightCode.BadReply);
+        }
+
+        var quota = Parse(result);
+        if (quota is null || !quota.HasData)
+        {
+            Failed(FlightCode.NoRateLimits);
+            return quota;
+        }
+
+        FlightRecorder.Add(FlightSource.Codex, FlightCode.Ok);
+        return quota;
+    }
+
+    private static (FlightCode Code, int? Number)? ErrorOf(JsonElement message)
+    {
+        if (!message.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var signIn = error.TryGetProperty("message", out var text) && text.ValueKind == JsonValueKind.String
+            && text.GetString()!.Contains("authentication required", StringComparison.OrdinalIgnoreCase);
+        return (signIn ? FlightCode.NotSignedIn : FlightCode.ErrorReply,
+            error.TryGetProperty("code", out var code) && code.TryGetInt32(out var number) ? number : null);
     }
 
     private static async Task SendAsync(Process process, object message)

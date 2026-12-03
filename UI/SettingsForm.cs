@@ -55,6 +55,25 @@ internal sealed record LauncherSetPill(string Name, Color Color, int Count, bool
 
 internal sealed record LauncherSetsRow(IReadOnlyList<LauncherSetPill> Sets, Action? AddProfile) : SettingsRow("Sets");
 
+// A group in a card: a heading and lines that each have a title, a hint, and a button.
+internal sealed record CardRow(string Label, IReadOnlyList<CardLine> Lines) : SettingsRow(Label);
+
+internal sealed record CardLine(string Title, string Hint, string Button, Action Click)
+{
+    public Image? Icon { get; init; }
+    public Image? TitleIcon { get; init; }
+    public Image? HintIcon { get; init; }
+    public bool Bug { get; init; }
+    public bool Bold { get; init; }
+    public bool Primary { get; init; }
+    public bool Shine { get; init; }
+    public float Opacity { get; init; } = 1;
+
+    // Set for a line that holds a switch instead of a button.
+    public bool? On { get; init; }
+    public int HintLines { get; init; } = 1;
+}
+
 internal sealed class SettingsForm : Form
 {
     private const int LogicalWidth = 640;
@@ -74,6 +93,9 @@ internal sealed class SettingsForm : Form
     private const int StepIndent = 20;
     private const int AddRowsGap = 12;
     private const int SizeLineHeight = 18;
+    private const int CardGap = 24;
+    private const int CardHeading = 28;
+    private const int CardPadding = 16;
 
     private static readonly Color Background = Color.FromArgb(7, 16, 21);
     private static readonly Color Foreground = Color.FromArgb(224, 246, 249);
@@ -112,10 +134,15 @@ internal sealed class SettingsForm : Form
     private Font _sectionFont = null!;
     private Font _valueFont = null!;
     private Font _navSubFont = null!;
+    private Font _cardFont = null!;
+    private Font _cardBoldFont = null!;
+    private Font _cardHintFont = null!;
+    private readonly ButtonShine _shine;
 
     public SettingsForm(Func<IReadOnlyList<SettingsPage>> pages, Icon icon)
     {
         _pages = pages;
+        _shine = new ButtonShine(this);
         Text = "NeonMon settings";
         Icon = icon;
         FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -244,6 +271,12 @@ internal sealed class SettingsForm : Form
         _sectionFont = CreateFont("Segoe UI", 7.5f, FontStyle.Bold);
         _valueFont = CreateFont("Consolas", 8.5f, FontStyle.Regular);
         _navSubFont = CreateFont("Segoe UI", 9f, FontStyle.Regular);
+        _cardFont?.Dispose();
+        _cardBoldFont?.Dispose();
+        _cardHintFont?.Dispose();
+        _cardFont = CreateFont("Segoe UI", 10.5f, FontStyle.Regular);
+        _cardBoldFont = CreateFont("Segoe UI Semibold", 10.5f, FontStyle.Regular);
+        _cardHintFont = CreateFont("Segoe UI", 9f, FontStyle.Regular);
     }
 
     private float ContentHeight(SettingsPage page) => Px(page.Rows.Select((row, i) => RowLogicalHeight(row, i == 0)).Sum() + 2 * PagePadding);
@@ -251,6 +284,7 @@ internal sealed class SettingsForm : Form
     private static int RowLogicalHeight(SettingsRow row, bool first) => row switch
     {
         SectionRow => (first ? 0 : SectionGap) + SectionHeight + (row.Hint is null ? 0 : HintHeight),
+        CardRow card => (first ? 0 : CardGap) + CardHeading + card.Lines.Sum(CardLineHeight),
         MonitorMapRow => RowHeight + MapHeight + HintHeight + 6,
         LauncherAddRow { TopGap: true } => RowHeight + AddRowsGap,
         LauncherEntryRow { SizeLine: not null } => RowHeight + SizeLineHeight,
@@ -306,6 +340,11 @@ internal sealed class SettingsForm : Form
         DrawDropBlock(graphics);
         DrawEntryDropLine(graphics);
         graphics.ResetClip();
+        if (!page.Rows.OfType<CardRow>().Any(card => card.Lines.Any(line => line.Shine)))
+        {
+            _shine.Stop();
+        }
+
         DrawScrollBar(graphics, contentHeight);
     }
 
@@ -497,6 +536,12 @@ internal sealed class SettingsForm : Form
     {
         var left = Px(NavWidth + PagePadding);
         var right = ClientSize.Width - Px(PagePadding);
+        if (row is CardRow card)
+        {
+            DrawCard(graphics, card, left, right, first ? y : y + Px(CardGap));
+            return;
+        }
+
         if (row is SectionRow)
         {
             if (!first)
@@ -745,6 +790,137 @@ internal sealed class SettingsForm : Form
         using var pen = new Pen(Color.FromArgb(170, orange), Math.Max(1f, Px(1.5f)));
         graphics.DrawLine(pen, left - Px(8), middle, textLeft - Px(8), middle);
         DrawText(graphics, text, _hintFont, orange, new RectangleF(textLeft, y, width + Px(6), Px(SizeLineHeight)), StringAlignment.Center);
+    }
+
+    private static int CardLineHeight(CardLine line) => 44 + 16 * line.HintLines;
+
+    private void DrawCard(Graphics graphics, CardRow card, float left, float right, float y)
+    {
+        DrawText(graphics, card.Label, _cardBoldFont, Foreground, new RectangleF(left, y, right - left, Px(20)), StringAlignment.Near);
+        y += Px(CardHeading);
+        var box = new RectangleF(left, y, right - left, Px(card.Lines.Sum(CardLineHeight)));
+        using (var path = RoundedRectangle(box, Px(8)))
+        using (var fill = new SolidBrush(Color.FromArgb(9, 75, 226, 246)))
+        using (var border = new Pen(Color.FromArgb(51, 75, 226, 246)))
+        {
+            graphics.FillPath(fill, path);
+            graphics.DrawPath(border, path);
+        }
+
+        for (var index = 0; index < card.Lines.Count; index++)
+        {
+            var line = card.Lines[index];
+            var height = Px(CardLineHeight(line));
+            if (index > 0)
+            {
+                using var divider = new Pen(Line);
+                graphics.DrawLine(divider, left, y, right, y);
+            }
+
+            var textLeft = left + Px(CardPadding);
+            if (line.Bug || line.Icon is not null)
+            {
+                var size = Px(line.Bug ? 20 : 24);
+                var iconBox = new RectangleF(textLeft + (Px(24) - size) / 2f, y + (height - size) / 2f, size, size);
+                if (line.Bug)
+                {
+                    BugIcon.Draw(graphics, iconBox, Ice, DpiScale);
+                }
+                else
+                {
+                    DrawIcon(graphics, line.Icon!, iconBox);
+                }
+
+                textLeft += Px(24 + 16);
+            }
+
+            var button = DrawCardButton(graphics, line, right - Px(CardPadding), y + height / 2f);
+            var textWidth = button.X - Px(CardPadding) - textLeft;
+            var titleFont = line.Primary || line.Bold ? _cardBoldFont : _cardFont;
+            var hint = WrapHint(graphics, line.Hint, textWidth, line.HintIcon is not null);
+            var top = y + (height - Px(20 + 16 * hint.Count)) / 2f;
+            DrawText(graphics, line.Title, titleFont, Fade(Foreground, line.Opacity), new RectangleF(textLeft, top, textWidth, Px(20)), StringAlignment.Near);
+            if (line.TitleIcon is not null)
+            {
+                var iconSize = Px(18);
+                DrawIcon(graphics, line.TitleIcon, new RectangleF(textLeft + MeasureText(graphics, line.Title, titleFont), top + Px(1), iconSize, iconSize), line.Opacity);
+            }
+
+            top += Px(20);
+            for (var part = 0; part < hint.Count; part++)
+            {
+                DrawText(graphics, hint[part], _cardHintFont, Fade(Muted, line.Opacity), new RectangleF(textLeft, top, textWidth + Px(4), Px(16)), StringAlignment.Center);
+                if (line.HintIcon is not null && part == hint.Count - 1)
+                {
+                    DrawIcon(graphics, line.HintIcon, new RectangleF(textLeft + MeasureText(graphics, hint[part], _cardHintFont), top, Px(16), Px(16)), line.Opacity);
+                }
+
+                top += Px(16);
+            }
+
+            y += height;
+        }
+    }
+
+    private static Color Fade(Color color, float opacity) => Color.FromArgb((int)(color.A * opacity), color);
+
+    // A picture takes the place of the last full stop, so it moves to the next line together with the last word.
+    private List<string> WrapHint(Graphics graphics, string text, float width, bool icon)
+    {
+        var lines = new List<string>();
+        var line = "";
+        var words = text.Split(' ');
+        for (var index = 0; index < words.Length; index++)
+        {
+            var next = line.Length == 0 ? words[index] : $"{line} {words[index]}";
+            var room = width - (icon && index == words.Length - 1 ? Px(20) : 0);
+            if (line.Length > 0 && MeasureText(graphics, next, _cardHintFont) > room)
+            {
+                lines.Add(line);
+                next = words[index];
+            }
+
+            line = next;
+        }
+
+        lines.Add(line);
+        return lines;
+    }
+
+    private RectangleF DrawCardButton(Graphics graphics, CardLine line, float right, float centerY)
+    {
+        if (line.On is { } on)
+        {
+            DrawToggle(graphics, new ToggleRow(line.Title, () => on, _ => line.Click()), right, centerY);
+            return new RectangleF(right - Px(32), centerY - Px(8.5f), Px(32), Px(17));
+        }
+
+        var height = Px(28);
+        var width = MeasureText(graphics, line.Button, line.Primary ? _cardBoldFont : _cardFont) + Px(24);
+        var button = new RectangleF(right - width, centerY - height / 2f, width, height);
+        using (var path = RoundedRectangle(button, Px(6)))
+        {
+            if (line.Primary)
+            {
+                using var fill = new SolidBrush(Cyan);
+                graphics.FillPath(fill, path);
+            }
+            else
+            {
+                using var border = new Pen(Color.FromArgb(110, 75, 226, 246));
+                graphics.DrawPath(border, path);
+            }
+
+            if (line.Shine)
+            {
+                _shine.Draw(graphics, button, path, DpiScale);
+            }
+        }
+
+        DrawText(graphics, line.Button, line.Primary ? _cardBoldFont : _cardFont, line.Primary ? Color.FromArgb(4, 33, 28) : Foreground, button,
+            StringAlignment.Center, centered: true);
+        _hitAreas.Add((Rectangle.Round(button), line.Click));
+        return button;
     }
 
     private void DrawEntryDropLine(Graphics graphics)
@@ -1020,11 +1196,21 @@ internal sealed class SettingsForm : Form
         return button;
     }
 
-    private static void DrawIcon(Graphics graphics, Image icon, RectangleF bounds)
+    private static void DrawIcon(Graphics graphics, Image icon, RectangleF bounds, float opacity = 1)
     {
         var previous = graphics.InterpolationMode;
         graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-        graphics.DrawImage(icon, bounds);
+        if (opacity >= 1)
+        {
+            graphics.DrawImage(icon, bounds);
+        }
+        else
+        {
+            using var attributes = new System.Drawing.Imaging.ImageAttributes();
+            attributes.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix { Matrix33 = opacity });
+            graphics.DrawImage(icon, Rectangle.Round(bounds), 0, 0, icon.Width, icon.Height, GraphicsUnit.Pixel, attributes);
+        }
+
         graphics.InterpolationMode = previous;
     }
 
@@ -1215,6 +1401,10 @@ internal sealed class SettingsForm : Form
             _sectionFont?.Dispose();
             _valueFont?.Dispose();
             _navSubFont?.Dispose();
+            _cardFont?.Dispose();
+            _cardBoldFont?.Dispose();
+            _cardHintFont?.Dispose();
+            _shine.Dispose();
             _identify?.Dispose();
         }
 

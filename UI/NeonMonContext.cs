@@ -36,7 +36,16 @@ internal sealed class NeonMonContext : ApplicationContext
     private HotkeyWindow? _notesHotkeyWindow;
     private HotkeyWindow? _launcherHotkeyWindow;
     private HotkeyWindow? _diagnosticsHotkeyWindow;
-    private string? _trayDiagnostics;
+    private DiagnosticInputs? _menuInputs;
+    private DateTime _menuCapturedAt;
+    private ReportForm? _reportForm;
+    private readonly CrashLog? _crashes;
+    private CrashOfferForm? _crashOffer;
+    private CrashRecord? _pendingCrash;
+    private (IReadOnlyList<DiagnosticSection> Sections, DateTime At)? _pendingReport;
+    private bool _kofiThanked;
+    private float _kofiOpacity = 1;
+    private System.Windows.Forms.Timer? _kofiTimer;
     private bool _recordingHotkey;
     private HotkeyTarget _recordingTarget;
     private bool _hotkeyTaken;
@@ -73,9 +82,10 @@ internal sealed class NeonMonContext : ApplicationContext
     private bool _exiting;
 
     public NeonMonContext(AppSettings settings, SettingsStore settingsStore, TelemetryService telemetry, QuotaService quota, MetricsBridge bridge,
-        UpdateChecker updates)
+        UpdateChecker updates, CrashLog? crashes = null)
     {
         _updates = updates;
+        _crashes = crashes;
         _versions.Changed += OnVersionsChanged;
         _settings = settings;
         _settingsStore = settingsStore;
@@ -252,12 +262,18 @@ internal sealed class NeonMonContext : ApplicationContext
         _launcherHotkeyWindow.Pressed += OnLauncherHotkey;
         ApplyLauncherHotkey();
         _diagnosticsHotkeyWindow = new HotkeyWindow();
-        _diagnosticsHotkeyWindow.Pressed += () => SaveDiagnostics(CaptureDiagnostics("hotkey"));
+        _diagnosticsHotkeyWindow.Pressed += () =>
+        {
+            FlightRecorder.Add(FlightSource.App, FlightCode.Hotkey);
+            OnReportHotkey();
+        };
         _diagnosticsHotkeyWindow.Register(DiagnosticsHotkeyModifiers, DiagnosticsHotkeyKey);
         _updates.Checked += OnUpdateChecked;
         _updates.Start();
         ShowUpdateMarker();
         _started = true;
+        FlightRecorder.Add(FlightSource.App, FlightCode.Started);
+        OfferCrashReport();
     }
 
     public void ExitFromSignal()
@@ -306,6 +322,7 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private void OnFullscreenChanged(bool fullscreen)
     {
+        FlightRecorder.Add(FlightSource.Display, fullscreen ? FlightCode.FullscreenOn : FlightCode.FullscreenOff);
         if (_fullscreen == fullscreen)
         {
             return;
@@ -313,6 +330,7 @@ internal sealed class NeonMonContext : ApplicationContext
 
         _fullscreen = fullscreen;
         ApplyFullscreen();
+        OpenPendingReport();
     }
 
     private bool HideForFullscreen => _fullscreen && _settings.Fullscreen == FullscreenBehavior.Hide;
@@ -367,7 +385,11 @@ internal sealed class NeonMonContext : ApplicationContext
         }
     }
 
-    private void OnDisplaySettingsChanged(object? sender, EventArgs args) => ReattachStrips();
+    private void OnDisplaySettingsChanged(object? sender, EventArgs args)
+    {
+        FlightRecorder.Add(FlightSource.Display, FlightCode.DisplayChanged, Screen.AllScreens.Length);
+        ReattachStrips();
+    }
 
     private void OnUserPreferenceChanged(object? sender, UserPreferenceChangedEventArgs args)
     {
@@ -403,7 +425,11 @@ internal sealed class NeonMonContext : ApplicationContext
     {
         var menu = new ContextMenuStrip { ShowImageMargin = false };
         PopulateMenu(menu, target);
-        menu.Opening += (_, _) => PopulateMenu(menu, target);
+        menu.Opening += (_, _) =>
+        {
+            CaptureForMenu("pulse menu");
+            PopulateMenu(menu, target);
+        };
         menu.Opened += (_, _) => target.MenuOpened(menu);
         menu.Closed += (_, args) => target.MenuClosed(args.CloseReason);
         return menu;
@@ -666,8 +692,7 @@ internal sealed class NeonMonContext : ApplicationContext
         PopulateTrayMenu(menu);
         menu.Opening += (_, _) =>
         {
-            // Captured before the menu takes the foreground, which re-raises the pulses and could hide the problem.
-            _trayDiagnostics = CaptureDiagnostics("tray menu");
+            CaptureForMenu("tray menu");
             PopulateTrayMenu(menu);
         };
         return menu;
@@ -676,21 +701,133 @@ internal sealed class NeonMonContext : ApplicationContext
     private const HotkeyModifiers DiagnosticsHotkeyModifiers = HotkeyModifiers.Control | HotkeyModifiers.Alt | HotkeyModifiers.Shift;
     private const Keys DiagnosticsHotkeyKey = Keys.D;
 
-    private string CaptureDiagnostics(string trigger) => VisibilityDiagnostics.Capture(trigger, Pulses,
-        $"fullscreen {_fullscreen} mode {_settings.Fullscreen} foreground-watcher {_foregroundWatcher is not null} "
-        + $"remote {MonitorIdentity.IsRemoteSession}");
+    private static string ReportHotkeyText => HotkeyWindow.Describe(DiagnosticsHotkeyModifiers, DiagnosticsHotkeyKey);
 
-    private void SaveDiagnostics(string? snapshot)
+    internal DiagnosticInputs DiagnosticInputs(string trigger)
     {
-        if (snapshot is null || !VisibilityDiagnostics.Save(snapshot))
+        var context = $"fullscreen {_fullscreen} mode {_settings.Fullscreen} foreground-watcher {_foregroundWatcher is not null}{Environment.NewLine}";
+        return new DiagnosticInputs(trigger, context + VisibilityDiagnostics.Pulses(Pulses, names: false),
+            context + VisibilityDiagnostics.Pulses(Pulses, names: true), _settings, NotesForm.Data.Notes.Count, _setup, _versions, _quota.Latest,
+            _crashes?.PreviousEndedCleanly, _crashes?.UpdatedFrom, _crashes?.UpdatedAt, _crashes?.Load());
+    }
+
+    // The windows are captured before the menu takes the foreground, which re-raises the pulses and could hide the
+    // problem. The rest is read only when a report is opened.
+    private void CaptureForMenu(string trigger)
+    {
+        _menuInputs = DiagnosticInputs(trigger);
+        _menuCapturedAt = DateTime.Now;
+    }
+
+    private void OnReportHotkey()
+    {
+        var sections = DiagnosticReport.Build(DiagnosticInputs("hotkey"));
+        // Heard even with result sounds off: in a fullscreen app nothing else confirms the press.
+        _sounds.Play(SoundCue.Success, preview: true);
+        if (_fullscreen && _reportForm is not { Visible: true })
         {
-            ShowNotice("Could not save the diagnostics snapshot.");
+            _pendingReport = (sections, DateTime.Now);
             return;
         }
 
-        PlaySound(SoundCue.Success);
-        _noticeUrl = VisibilityDiagnostics.LogPath;
-        _tray.ShowBalloonTip(3000, "NeonMon", "Diagnostics snapshot saved. Click to open the log.", ToolTipIcon.Info);
+        OpenReport(sections, 0, DateTime.Now);
+    }
+
+    // Once for each crash, and never over a fullscreen app.
+    private void OfferCrashReport()
+    {
+        if (!_settings.OfferCrashReports || _crashes?.Load() is not { Offered: false } crash)
+        {
+            return;
+        }
+
+        if (_fullscreen)
+        {
+            _pendingCrash = crash;
+            return;
+        }
+
+        _pendingCrash = null;
+        _crashes.MarkOffered(crash);
+        _crashOffer = CreateCrashOffer(crash.At);
+        _crashOffer.FormClosed += (sender, _) =>
+        {
+            var choice = ((CrashOfferForm)sender!).Choice;
+            _crashOffer = null;
+            if (_exiting)
+            {
+                return;
+            }
+
+            if (choice == CrashOfferChoice.Report)
+            {
+                OpenReport(DiagnosticReport.Build(DiagnosticInputs("crash offer")), 0, DateTime.Now, crash);
+            }
+            else if (choice == CrashOfferChoice.NeverAgain)
+            {
+                SetOfferCrashReports(false);
+            }
+        };
+        _crashOffer.Show();
+    }
+
+    private static CrashOfferForm CreateCrashOffer(DateTime at) => new(at, ThinkingIcon);
+
+    private void SetOfferCrashReports(bool on)
+    {
+        _settings.OfferCrashReports = on;
+        SaveSettings();
+        _settingsForm?.Invalidate();
+    }
+
+    internal static void SaveCrashOfferPreview(string path)
+    {
+        using var form = CreateCrashOffer(new DateTime(2026, 12, 2, 22, 14, 0));
+        form.SavePreview(path);
+    }
+
+    private void OpenPendingReport()
+    {
+        if (!_fullscreen && _pendingCrash is not null)
+        {
+            OfferCrashReport();
+        }
+
+        if (_fullscreen || _pendingReport is not { } pending)
+        {
+            return;
+        }
+
+        _pendingReport = null;
+        OpenReport(pending.Sections, 0, pending.At);
+    }
+
+    private void OpenReportFromMenu(WidgetForm? pulse)
+    {
+        var inputs = _menuInputs ?? DiagnosticInputs("menu");
+        var area = pulse is null ? 0 : Array.FindIndex(Pulses, entry => ReferenceEquals(entry.Form, pulse)) + 1;
+        OpenReport(DiagnosticReport.Build(inputs), area, _menuInputs is null ? DateTime.Now : _menuCapturedAt);
+    }
+
+    private void OpenReport(IReadOnlyList<DiagnosticSection> sections, int area, DateTime capturedAt, CrashRecord? crash = null)
+    {
+        if (_reportForm is null or { IsDisposed: true })
+        {
+            _reportForm = CreateReportForm();
+            _reportForm.SoundRequested += PlaySound;
+            _reportForm.VisibleChanged += (_, _) => UpdateSoundHold();
+        }
+
+        _reportForm.Open(sections, area, capturedAt, crash);
+    }
+
+    private ReportForm CreateReportForm() =>
+        new(() => DiagnosticReport.Build(DiagnosticInputs("report window")), Application.ProductVersion.Split('+')[0], UpsideDownIcon);
+
+    internal void SaveReportPreview(string path, string state)
+    {
+        using var form = CreateReportForm();
+        form.SavePreview(path, state);
     }
 
     private static void ClearMenu(ContextMenuStrip menu)
@@ -808,7 +945,7 @@ internal sealed class NeonMonContext : ApplicationContext
             menu.Items.Add(item);
         }
 
-        AddCommonItems(menu);
+        AddCommonItems(menu, target);
     }
 
     private void PopulateTrayMenu(ContextMenuStrip menu)
@@ -829,15 +966,10 @@ internal sealed class NeonMonContext : ApplicationContext
             });
         }
 
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(new ToolStripMenuItem("Save diagnostics snapshot", null, (_, _) => SaveDiagnostics(_trayDiagnostics))
-        {
-            ShortcutKeyDisplayString = HotkeyWindow.Describe(DiagnosticsHotkeyModifiers, DiagnosticsHotkeyKey)
-        });
-        AddCommonItems(menu);
+        AddCommonItems(menu, null);
     }
 
-    private void AddCommonItems(ContextMenuStrip menu)
+    private void AddCommonItems(ContextMenuStrip menu, WidgetForm? pulse)
     {
         menu.Items.Add(new ToolStripSeparator());
         var pulses = new ToolStripMenuItem("Pulses");
@@ -849,6 +981,9 @@ internal sealed class NeonMonContext : ApplicationContext
         }
         menu.Items.Add(pulses);
         menu.Items.Add("Settings…", null, (_, _) => ShowSettings());
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(new BugMenuItem(ReportHotkeyText, (_, _) => OpenReportFromMenu(pulse)));
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => Exit());
     }
 
@@ -878,6 +1013,8 @@ internal sealed class NeonMonContext : ApplicationContext
             LauncherForm.RefreshEntries();
         }
 
+        _kofiThanked = false;
+        _kofiOpacity = 1;
         RefreshStartupState();
         RefreshCliAvailability();
         _settingsForm = new SettingsForm(BuildSettingsPages, _trayIcon)
@@ -894,6 +1031,7 @@ internal sealed class NeonMonContext : ApplicationContext
         _settingsForm.SoundRequested += PlaySound;
         _settingsForm.VisibleChanged += (_, _) => UpdateSoundHold();
         _settingsForm.FormClosed += (_, _) => UpdateSoundHold();
+        _settingsForm.FormClosed += (_, _) => StopKofiTimer();
         _settingsForm.Show();
         _settingsForm.Activate();
         RefreshVersions();
@@ -1371,7 +1509,9 @@ internal sealed class NeonMonContext : ApplicationContext
     ];
 
     private static readonly Image CoffeeIcon = LoadAsset("coffee.png");
-    private static readonly Image SmileyIcon = LoadAsset("smiley.png");
+    private static readonly Image RelievedIcon = LoadAsset("emoji-relieved.png");
+    private static readonly Image ThinkingIcon = LoadAsset("emoji-thinking.png");
+    private static readonly Image UpsideDownIcon = LoadAsset("emoji-upside-down.png");
 
     private static Image LoadAsset(string name)
     {
@@ -1425,21 +1565,84 @@ internal sealed class NeonMonContext : ApplicationContext
         var update = _updates.Available;
         return
         [
-            new SectionRow("Support NeonMon"),
-            new ActionRow("Ko-fi", () => "ko-fi.com/awedev", "Buy a cappuccino", () => OpenUrl("https://ko-fi.com/awedev"),
-                "NeonMon stays free. Support is optional and helps future releases", CoffeeIcon, SmileyIcon),
-            new SectionRow("Project"),
-            new ActionRow("Source code", () => "GitHub", "Open", () => OpenUrl(RepositoryUrl)),
-            new ActionRow("Report an issue", () => "GitHub issues", "Open", () => OpenUrl($"{RepositoryUrl}/issues/new/choose")),
-            new ActionRow("Version", () => update is null ? version : $"{version} · {update.Version} available",
-                update is null ? "Release notes" : "Get update", () => OpenUrl(update?.PageUrl ?? UpdateChecker.ReleasesPage)),
-            // Only the installer puts an uninstaller next to NeonMon.exe; zip copies have none.
-            .. File.Exists(UninstallerPath)
-                ? [new ActionRow("Uninstall", () => "Installed for this user", "Uninstall", StartUninstaller,
-                    "Opens the Windows uninstaller. It asks whether to keep your settings.")]
-                : Array.Empty<SettingsRow>()
+            new CardRow("Help",
+            [
+                new CardLine("Report a problem", $"Opens a short form. {ReportHotkeyText} works anywhere.", "Report", OpenReportFromSettings)
+                {
+                    Bug = true,
+                    Primary = true,
+                    HintLines = 2
+                },
+                new CardLine("Offer to report crashes", "Asks at the next start. Nothing is sent by itself.", "", () => SetOfferCrashReports(!_settings.OfferCrashReports))
+                {
+                    On = _settings.OfferCrashReports
+                }
+            ]),
+            new CardRow("Support NeonMon",
+            [
+                (_kofiThanked
+                    ? new CardLine("Thanks for stopping by", "Every cappuccino goes into the next release.", "ko-fi.com/awedev", OpenKofi) { TitleIcon = CoffeeIcon }
+                    : new CardLine("Buy me a cappuccino", "Heyy, NeonMon stays free. If it saved you time, a coffee would help the next release", "ko-fi.com/awedev", OpenKofi)
+                    {
+                        HintIcon = RelievedIcon
+                    }) with { Icon = CoffeeIcon, Bold = true, Shine = true, HintLines = 3, Opacity = _kofiOpacity }
+            ]),
+            new CardRow("Project",
+            [
+                new CardLine("Version", update is null ? version : $"{version} · {update.Version} available", update is null ? "Release notes" : "Get update",
+                    () => OpenUrl(update?.PageUrl ?? UpdateChecker.ReleasesPage)),
+                new CardLine("Source code", "GitHub", "Open", () => OpenUrl(RepositoryUrl)),
+                // Only the installer puts an uninstaller next to NeonMon.exe; zip copies have none.
+                .. File.Exists(UninstallerPath)
+                    ? [new CardLine("Uninstall", "Opens the Windows uninstaller. It asks whether to keep your settings.", "Uninstall", StartUninstaller) { HintLines = 2 }]
+                    : Array.Empty<CardLine>()
+            ])
         ];
     }
+
+    private void OpenKofi()
+    {
+        OpenUrl("https://ko-fi.com/awedev");
+        _kofiTimer?.Dispose();
+        _kofiTimer = new System.Windows.Forms.Timer { Interval = KofiThanksMs };
+        _kofiTimer.Tick += (_, _) =>
+        {
+            StopKofiTimer();
+            ShowKofi(thanked: false);
+        };
+        _kofiTimer.Start();
+        ShowKofi(thanked: true);
+    }
+
+    private const int KofiThanksMs = 60_000;
+
+    private void StopKofiTimer()
+    {
+        _kofiTimer?.Dispose();
+        _kofiTimer = null;
+    }
+
+    // The old text fades out, then the new one fades in.
+    private void ShowKofi(bool thanked)
+    {
+        if (_kofiThanked == thanked || _settingsForm is not { IsDisposed: false } settings)
+        {
+            return;
+        }
+
+        Motion.Run(settings, 400, progress =>
+        {
+            if (progress >= 0.5f)
+            {
+                _kofiThanked = thanked;
+            }
+
+            _kofiOpacity = Math.Abs(2 * progress - 1);
+            settings.Invalidate();
+        });
+    }
+
+    private void OpenReportFromSettings() => OpenReport(DiagnosticReport.Build(DiagnosticInputs("settings")), 0, DateTime.Now);
 
     private static string UninstallerPath => Path.Combine(AppContext.BaseDirectory, "unins000.exe");
 
@@ -2495,6 +2698,8 @@ internal sealed class NeonMonContext : ApplicationContext
 
         _exiting = true;
         _settingsForm?.Close();
+        _reportForm?.CloseForExit();
+        _crashOffer?.Close();
         foreach (var form in Forms)
         {
             form.PrepareExit();

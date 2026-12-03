@@ -33,8 +33,9 @@ internal sealed class ClaudeUsageEndpoint : IDisposable
             return null;
         }
 
-        if (ReadCredentials(now, out var problem) is not { } credentials)
+        if (ReadCredentials(now, out var problem, out var code) is not { } credentials)
         {
+            FlightRecorder.Add(FlightSource.ClaudeEndpoint, code);
             Status = problem;
             return null;
         }
@@ -52,6 +53,7 @@ internal sealed class ClaudeUsageEndpoint : IDisposable
             using var response = await _client.SendAsync(request, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
+                FlightRecorder.Add(FlightSource.ClaudeEndpoint, FlightCode.HttpError, (int)response.StatusCode);
                 var retryAfter = response.Headers.RetryAfter?.Delta;
                 _backoff = response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500
                     ? TimeSpan.FromTicks(Math.Min(MaximumBackoff.Ticks, _backoff.Ticks * 2))
@@ -66,10 +68,16 @@ internal sealed class ClaudeUsageEndpoint : IDisposable
             using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
             var quota = Parse(document.RootElement, credentials.Plan, DateTimeOffset.Now);
             Status = quota is null ? "usage endpoint format changed" : null;
+            FlightRecorder.Add(FlightSource.ClaudeEndpoint, quota is null ? FlightCode.FormatChanged : FlightCode.Ok);
             return quota;
         }
-        catch
+        catch (Exception exception)
         {
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                FlightRecorder.Add(FlightSource.ClaudeEndpoint, FlightCode.Unreachable, exception.HResult);
+            }
+
             _backoff = TimeSpan.FromTicks(Math.Min(MaximumBackoff.Ticks, _backoff.Ticks * 2));
             _nextAllowed = now + _backoff;
             Status = "usage endpoint unreachable";
@@ -111,8 +119,9 @@ internal sealed class ClaudeUsageEndpoint : IDisposable
         return new QuotaWindow(utilization, QuotaJson.ReadEpoch(window, "resets_at"), windowMinutes);
     }
 
-    private static Credentials? ReadCredentials(DateTimeOffset now, out string? problem)
+    private static Credentials? ReadCredentials(DateTimeOffset now, out string? problem, out FlightCode code)
     {
+        code = FlightCode.NotSignedIn;
         problem = "Claude CLI is not signed in";
         try
         {
@@ -132,6 +141,7 @@ internal sealed class ClaudeUsageEndpoint : IDisposable
             var expiresAt = DateTimeOffset.FromUnixTimeMilliseconds((long)expiresAtMilliseconds);
             if (expiresAt <= now.AddMinutes(1))
             {
+                code = FlightCode.SignInExpired;
                 var local = expiresAt.ToLocalTime();
                 problem = $"CLI sign-in expired {local.ToString(local.Date == now.ToLocalTime().Date ? "HH:mm" : "MMM d")} · open the claude CLI";
                 return null;
@@ -142,6 +152,7 @@ internal sealed class ClaudeUsageEndpoint : IDisposable
         }
         catch
         {
+            code = FlightCode.SignInUnreadable;
             problem = "could not read the Claude CLI sign-in";
             return null;
         }

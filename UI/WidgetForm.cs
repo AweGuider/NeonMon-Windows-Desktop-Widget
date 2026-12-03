@@ -1298,6 +1298,7 @@ internal abstract class WidgetForm : Form
             RenderFailures++;
             LastRenderError = Marshal.GetLastWin32Error();
             LastRenderFailure = DateTime.Now;
+            FlightRecorder.Add(FlightSource.Pulse, FlightCode.RedrawFailed, LastRenderError);
         }
     }
 

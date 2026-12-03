@@ -66,8 +66,13 @@ internal sealed class UpdateChecker : IDisposable
 
     private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs args)
     {
-        if (args.Mode == PowerModes.Resume)
+        if (args.Mode == PowerModes.Suspend)
         {
+            FlightRecorder.Add(FlightSource.App, FlightCode.Suspended);
+        }
+        else if (args.Mode == PowerModes.Resume)
+        {
+            FlightRecorder.Add(FlightSource.App, FlightCode.Resumed);
             Wake();
         }
     }

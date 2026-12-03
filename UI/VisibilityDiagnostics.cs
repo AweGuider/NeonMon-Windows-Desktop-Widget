@@ -14,28 +14,30 @@ internal static class VisibilityDiagnostics
     private const long WsExTransparent = 0x00000020;
     private const long WsExLayered = 0x00080000;
     private const int DwmwaCloaked = 14;
-    private const long MaxLogBytes = 1_000_000;
 
-    public static string LogPath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NeonMon", "diagnostics.log");
+    // Windows' own shell windows are worth naming, since they explain a covered pulse and say nothing about the user.
+    private static readonly HashSet<string> ShellProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "explorer", "StartMenuExperienceHost", "ShellExperienceHost", "SearchHost", "TextInputHost", "LockApp", "Taskmgr"
+    };
 
-    public static string Capture(string trigger, IReadOnlyList<(WidgetForm Form, string Name)> pulses, string context)
+    public static string Monitors()
     {
         var text = new StringBuilder();
-        text.AppendLine($"=== {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} · {trigger} · NeonMon {Application.ProductVersion}");
-        text.AppendLine(context);
         foreach (var screen in Screen.AllScreens)
         {
-            text.AppendLine($"monitor {screen.DeviceName}{(screen.Primary ? " (primary)" : "")} bounds {Format(screen.Bounds)} work {Format(screen.WorkingArea)}");
+            text.AppendLine($"{screen.DeviceName}{(screen.Primary ? " (primary)" : "")} bounds {Format(screen.Bounds)} work {Format(screen.WorkingArea)} scale {Scale(screen)}%");
         }
 
-        text.AppendLine($"foreground {Describe(GetForegroundWindow())}");
-        using (var process = Process.GetCurrentProcess())
-        {
-            text.AppendLine($"process gdi {GetGuiResources(process.Handle, 0)} user {GetGuiResources(process.Handle, 1)} "
-                + $"private {process.PrivateMemorySize64 / 1048576} MB");
-        }
+        return text.ToString();
+    }
 
+    public static uint GuiResources(nint process, uint flags) => GetGuiResources(process, flags);
+
+    public static string Pulses(IReadOnlyList<(WidgetForm Form, string Name)> pulses, bool names)
+    {
+        var text = new StringBuilder();
+        text.AppendLine($"foreground {Describe(GetForegroundWindow(), names)}");
         var pulseWindows = pulses.Where(pulse => pulse.Form.IsHandleCreated)
             .ToDictionary(pulse => pulse.Form.Handle, pulse => pulse.Name);
         foreach (var (form, name) in pulses)
@@ -67,7 +69,7 @@ internal static class VisibilityDiagnostics
                 text.AppendLine($"  overlaps {string.Join(", ", overlapping)}");
             }
 
-            foreach (var above in WindowsAbove(handle, actual, pulseWindows))
+            foreach (var above in WindowsAbove(handle, actual, pulseWindows, names))
             {
                 text.AppendLine($"  under {above}");
             }
@@ -76,27 +78,8 @@ internal static class VisibilityDiagnostics
         return text.ToString();
     }
 
-    public static bool Save(string snapshot)
-    {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
-            if (File.Exists(LogPath) && new FileInfo(LogPath).Length > MaxLogBytes)
-            {
-                File.Move(LogPath, Path.ChangeExtension(LogPath, ".old.log"), true);
-            }
-
-            File.AppendAllText(LogPath, snapshot + Environment.NewLine);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
     // Visible windows higher in the z-order whose rectangles cover part of this one, nearest first.
-    private static IEnumerable<string> WindowsAbove(nint handle, Rectangle bounds, Dictionary<nint, string> pulseWindows)
+    private static IEnumerable<string> WindowsAbove(nint handle, Rectangle bounds, Dictionary<nint, string> pulseWindows, bool names)
     {
         var found = 0;
         var window = GetWindow(handle, GwHwndPrev);
@@ -117,20 +100,18 @@ internal static class VisibilityDiagnostics
             var exStyle = GetWindowLongPtr(window, GwlExStyle).ToInt64();
             var flags = string.Concat((exStyle & WsExTopmost) != 0 ? " topmost" : "", (exStyle & WsExLayered) != 0 ? " layered" : "",
                 (exStyle & WsExTransparent) != 0 ? " click-through" : "");
-            var who = pulseWindows.TryGetValue(window, out var pulseName) ? pulseName : Describe(window);
+            var who = pulseWindows.TryGetValue(window, out var pulseName) ? pulseName : Describe(window, names);
             yield return $"{who}{flags} covering {area.Width}x{area.Height}";
         }
     }
 
-    private static string Describe(nint window)
+    private static string Describe(nint window, bool names)
     {
         if (window == nint.Zero)
         {
             return "(none)";
         }
 
-        var className = new StringBuilder(256);
-        GetClassName(window, className, className.Capacity);
         GetWindowThreadProcessId(window, out var processId);
         string processName;
         try
@@ -140,10 +121,17 @@ internal static class VisibilityDiagnostics
         }
         catch
         {
-            processName = $"pid {processId}";
+            return "another app";
         }
 
-        return $"{processName} \"{className}\"";
+        return ShellProcesses.Contains(processName) ? $"Windows ({processName})"
+            : processId == Environment.ProcessId ? "NeonMon" : names ? processName : "another app";
+    }
+
+    private static int Scale(Screen screen)
+    {
+        var center = new NativePoint { X = screen.Bounds.X + screen.Bounds.Width / 2, Y = screen.Bounds.Y + screen.Bounds.Height / 2 };
+        return GetDpiForMonitor(MonitorFromPoint(center, 2), 0, out var dpi, out _) == 0 ? (int)Math.Round(dpi / 0.96) : 0;
     }
 
     private static int OnMonitorPercent(Rectangle bounds)
@@ -163,6 +151,13 @@ internal static class VisibilityDiagnostics
         DwmGetWindowAttribute(window, DwmwaCloaked, out var cloaked, sizeof(int)) == 0 && cloaked != 0;
 
     private static string Format(Rectangle rectangle) => $"{rectangle.X},{rectangle.Y} {rectangle.Width}x{rectangle.Height}";
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeRect
@@ -192,8 +187,11 @@ internal static class VisibilityDiagnostics
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     private static extern nint GetWindowLongPtr(nint window, int index);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern int GetClassName(nint window, StringBuilder className, int maxCount);
+    [DllImport("user32.dll")]
+    private static extern nint MonitorFromPoint(NativePoint point, uint flags);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(nint monitor, int type, out uint dpiX, out uint dpiY);
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(nint window, out uint processId);

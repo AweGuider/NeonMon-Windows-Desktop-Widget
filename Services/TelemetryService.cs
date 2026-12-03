@@ -112,7 +112,7 @@ internal sealed class TelemetryService : IDisposable
     }
 
     // LastWakeTime uses the same interrupt-time clock as TickCount64; Fast Startup "boots" count as wakes.
-    private static TimeSpan SinceLastWake(TimeSpan sinceBoot)
+    internal static TimeSpan SinceLastWake(TimeSpan sinceBoot)
     {
         const int LastWakeTime = 14;
         return NativeMethods.CallNtPowerInformation(LastWakeTime, 0, 0, out var wake, sizeof(ulong)) == 0
@@ -134,9 +134,11 @@ internal sealed class TelemetryService : IDisposable
                     var snapshot = Capture();
                     Latest = snapshot;
                     SnapshotUpdated?.Invoke(snapshot);
+                    FlightRecorder.NoteMemory();
                 }
-                catch
+                catch (Exception exception)
                 {
+                    FlightRecorder.Add(FlightSource.Telemetry, FlightCode.SampleFailed, exception.HResult);
                 }
 
                 nextBackgroundCapture = Environment.TickCount64 + 4500;
@@ -147,9 +149,11 @@ internal sealed class TelemetryService : IDisposable
                 try
                 {
                     SampleHiddenMetrics();
+                    FlightRecorder.NoteMemory();
                 }
-                catch
+                catch (Exception exception)
                 {
+                    FlightRecorder.Add(FlightSource.Telemetry, FlightCode.SampleFailed, exception.HResult);
                 }
             }
 

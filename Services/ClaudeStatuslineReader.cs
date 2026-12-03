@@ -18,6 +18,7 @@ internal sealed class ClaudeStatuslineReader
             var info = new FileInfo(FilePath);
             if (!info.Exists)
             {
+                FlightRecorder.Add(FlightSource.ClaudeStatusline, FlightCode.NotFound);
                 return _latest;
             }
 
@@ -34,11 +35,13 @@ internal sealed class ClaudeStatuslineReader
                 && !(root.TryGetProperty("payload", out var payload) && payload.ValueKind == JsonValueKind.Object
                     && payload.TryGetProperty("rate_limits", out limits)))
             {
+                FlightRecorder.Add(FlightSource.ClaudeStatusline, FlightCode.NoRateLimits);
                 return _latest;
             }
 
             if (limits.ValueKind != JsonValueKind.Object)
             {
+                FlightRecorder.Add(FlightSource.ClaudeStatusline, FlightCode.NoRateLimits);
                 return _latest;
             }
 
@@ -52,10 +55,12 @@ internal sealed class ClaudeStatuslineReader
                     ? savedAt
                     : new DateTimeOffset(info.LastWriteTimeUtc)
             };
+            FlightRecorder.Add(FlightSource.ClaudeStatusline, FlightCode.Ok);
             return _latest;
         }
-        catch
+        catch (Exception exception)
         {
+            FlightRecorder.Add(FlightSource.ClaudeStatusline, FlightCode.Unreadable, exception.HResult);
             return _latest;
         }
     }

@@ -25,8 +25,9 @@ internal sealed class MsiEcReader : IDisposable
                 var gpuTemp = ReadByte(0x80);
                 return new MsiTemperatureMetrics(cpuTemp, gpuTemp);
             }
-            catch
+            catch (Exception exception)
             {
+                FlightRecorder.Add(FlightSource.Telemetry, FlightCode.SensorFailed, exception.HResult);
                 return MsiTemperatureMetrics.Unavailable;
             }
         }

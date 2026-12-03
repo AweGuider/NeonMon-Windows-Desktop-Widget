@@ -120,7 +120,7 @@ internal sealed class SmoothScroll : IDisposable
         _apply(value);
     }
 
-    private static bool AnimationsEnabled()
+    internal static bool AnimationsEnabled()
     {
         const int getClientAreaAnimation = 0x1042;
         return !SystemParametersInfo(getClientAreaAnimation, 0, out var enabled, 0) || enabled;

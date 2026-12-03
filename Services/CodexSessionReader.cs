@@ -25,6 +25,7 @@ internal sealed class CodexSessionReader
             try
             {
                 var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var ioError = 0;
                 foreach (var path in RecentSessionFiles())
                 {
                     seen.Add(path);
@@ -38,8 +39,9 @@ internal sealed class CodexSessionReader
 
                         _files[path] = (stream.Length, ReadLatestRateLimits(stream) ?? known.Quota);
                     }
-                    catch (IOException)
+                    catch (IOException exception)
                     {
+                        ioError = exception.HResult;
                     }
                 }
 
@@ -47,9 +49,20 @@ internal sealed class CodexSessionReader
                 {
                     _files.Remove(path);
                 }
+
+                if (ioError != 0)
+                {
+                    FlightRecorder.Add(FlightSource.CodexLog, FlightCode.Unreadable, ioError);
+                }
+                else
+                {
+                    FlightRecorder.Add(FlightSource.CodexLog, seen.Count == 0 ? FlightCode.NotFound
+                        : _files.Values.Any(file => file.Quota is not null) ? FlightCode.Ok : FlightCode.NoRateLimits);
+                }
             }
-            catch
+            catch (Exception exception)
             {
+                FlightRecorder.Add(FlightSource.CodexLog, FlightCode.Unreadable, exception.HResult);
             }
 
             return _files.Values.Select(file => file.Quota).OfType<ProviderQuota>().ToList();

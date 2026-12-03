@@ -1,0 +1,55 @@
+name: Problem
+description: Something does not work or looks wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **In NeonMon, press Ctrl+Alt+Shift+D** or choose **Report a problem** in any menu. It fills in this form and makes the report file.
+        Issues and files here are public.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What were you doing, and what did you expect instead?
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Whole app
+        - System pulse
+        - Quota pulse
+        - Launcher pulse
+        - Notes pulse
+  - type: dropdown
+    id: impact
+    attributes:
+      label: How bad is it?
+      options:
+        - Crash or lost data
+        - Can't use it
+        - Annoying
+        - Cosmetic
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often?
+      options:
+        - Every time
+        - Sometimes
+        - Once
+  - type: input
+    id: version
+    attributes:
+      label: NeonMon version
+      description: Settings, Support
+  - type: input
+    id: windows
+    attributes:
+      label: Windows
+  - type: upload
+    id: report
+    attributes:
+      label: Report file
+      description: Optional. The zip NeonMon saved. Anyone can open it here.

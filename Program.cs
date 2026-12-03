@@ -12,7 +12,7 @@ internal static class Program
     private const string InstanceMutexName = @"Local\NeonMon.Instance";
     private const string OpenSignalName = @"Local\NeonMon.Open";
     private const string ExitSignalName = @"Local\NeonMon.Exit";
-    private static readonly string[] ToolArguments = ["--render-settings", "--render-preview", "--render-statusline-confirm", "--render-launcher-dialog", "--render-peek-preview", "--self-test", "--dump-quota", "--dump-monitors", "--export-icon"];
+    private static readonly string[] ToolArguments = ["--render-settings", "--render-preview", "--render-statusline-confirm", "--render-launcher-dialog", "--render-report", "--render-peek-preview", "--self-test", "--dump-quota", "--dump-monitors", "--export-icon"];
 
     [STAThread]
     private static int Main(string[] args)
@@ -99,6 +99,12 @@ internal static class Program
         {
             context.SaveLauncherDialogPreview(dialogPath, args.Contains("--rename", StringComparer.OrdinalIgnoreCase),
                 args.Contains("--error", StringComparer.OrdinalIgnoreCase));
+            return 0;
+        }
+
+        if (ArgumentValue(args, "--render-report") is { } reportPath)
+        {
+            context.SaveReportPreview(reportPath, ArgumentValue(args, "--state") ?? "filled");
             return 0;
         }
 
@@ -274,6 +280,11 @@ internal static class Program
                 if (!SelfTestFlightCodes())
                 {
                     return 20;
+                }
+
+                if (!SelfTestProblemReport())
+                {
+                    return 21;
                 }
 
                 if (!(CliVersions.IsNewer("2.1.323", "2.1.310") && CliVersions.IsNewer("0.169.0", "0.130.0-alpha.5")
@@ -511,6 +522,90 @@ internal static class Program
         var capped = FlightRecorder.Count == 200;
         FlightRecorder.Clear();
         return reads && replies && collapsed && capped;
+    }
+
+    private static bool SelfTestProblemReport()
+    {
+        const string contact = "CONTACT7f3a";
+        const string place = "GPSCANARY7f3a";
+        var report = new ProblemReport
+        {
+            Title = "Notes & tabs #1",
+            Details = string.Concat(Enumerable.Repeat("long \U0001F600 text & more\r\n", 400)),
+            Contact = contact,
+            Area = 4,
+            Impact = 1,
+            Sections = [new DiagnosticSection("App", "SECRET-APP"), new DiagnosticSection("Pulses", "plain", "NAMED")]
+        };
+
+        // A JPEG comment segment right after the start marker stands in for a camera's hidden data.
+        byte[] jpeg;
+        using (var bitmap = new Bitmap(40, 30))
+        using (var stream = new MemoryStream())
+        {
+            bitmap.Save(stream, System.Drawing.Imaging.ImageFormat.Jpeg);
+            var plain = stream.ToArray();
+            var comment = Encoding.ASCII.GetBytes(place);
+            jpeg = [0xFF, 0xD8, 0xFF, 0xFE, 0, (byte)(comment.Length + 2), .. comment, .. plain[2..]];
+        }
+
+        var added = report.Add("C0NFIDENTIAL.jpg", jpeg) is null
+            && report.Add("clip.mp4", [1]) is not null && report.Add("a.gif", [1]) is not null && report.Add("a.docx", [1]) is not null
+            && report.Add("broken.png", [1, 2, 3]) is not null
+            && report.Add("big.txt", new byte[ProblemReport.MaxFileBytes + 1]) is not null
+            && report.Add("a.txt", [65]) is null && report.Add("b.log", [65]) is null && report.Add("c.txt", [65]) is null
+            && report.Add("d.txt", [65]) is null && report.Add("e.txt", [65]) is not null && report.Files.Count == ProblemReport.MaxFiles;
+        report.LeftOut.Add("App");
+        using var zip = new MemoryStream();
+        report.WriteZip(zip, contact: false);
+        zip.Position = 0;
+        using var archive = new System.IO.Compression.ZipArchive(zip);
+        string publicText;
+        using (var reader = new StreamReader(archive.GetEntry("report.txt")!.Open()))
+        {
+            publicText = reader.ReadToEnd();
+        }
+
+        using var picture = new MemoryStream();
+        using (var entry = archive.GetEntry("picture-1.jpg")!.Open())
+        {
+            entry.CopyTo(picture);
+        }
+
+        var clean = archive.Entries.Count == 6 && !archive.Entries.Any(entry => entry.Name.Contains("C0NF", StringComparison.Ordinal))
+            && !Encoding.ASCII.GetString(picture.ToArray()).Contains(place, StringComparison.Ordinal)
+            && !publicText.Contains(contact, StringComparison.Ordinal) && !publicText.Contains("SECRET-APP", StringComparison.Ordinal)
+            && !publicText.Contains("NAMED", StringComparison.Ordinal) && publicText.Contains("[App]", StringComparison.Ordinal)
+            && report.ToText(contact: true).Contains(contact, StringComparison.Ordinal);
+        report.AppNames = true;
+        clean &= report.ToText(contact: false).Contains("NAMED", StringComparison.Ordinal);
+        var url = report.IssueUrl("https://github.com/owner/repo", "0.0.0");
+        var link = url.Length <= ProblemReport.MaxUrl && Uri.TryCreate(url, UriKind.Absolute, out _)
+            && url.Contains("title=Notes%20%26%20tabs%20%231", StringComparison.Ordinal) && url.Contains("area=Notes%20pulse", StringComparison.Ordinal)
+            && url.Contains("report%20file", StringComparison.Ordinal) && !url.Contains(contact, StringComparison.Ordinal)
+            && !url.Contains("version=", StringComparison.Ordinal);
+        var fallback = new ProblemReport { Area = 4 };
+        var title = !fallback.Ready && fallback.EffectiveTitle == "Notes pulse: problem"
+            && new ProblemReport { Details = "first\nsecond" }.EffectiveTitle == "first";
+
+        var folder = Path.Combine(Path.GetTempPath(), $"NeonMon-report-test-{Environment.ProcessId}");
+        try
+        {
+            for (var index = 0; index < 8; index++)
+            {
+                report.CapturedAt = new DateTime(2026, 1, 1).AddMinutes(index);
+                report.SaveForGitHub(folder);
+            }
+
+            return added && clean && link && title && Directory.GetFiles(folder).Length == 5;
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder, true);
+            }
+        }
     }
 
     private static bool SelfTestNotesStore()

@@ -215,7 +215,7 @@ Not yet. NeonMon is Windows 10/11 only for now, and a macOS version is planned. 
 
 ## Contributing
 
-Issues and small pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md), and report security issues privately as described in [SECURITY.md](SECURITY.md).
+Something wrong? Press **Ctrl+Alt+Shift+D** or choose **Report a problem** in any NeonMon menu. Issues and small pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md), and report security issues privately as described in [SECURITY.md](SECURITY.md).
 
 ## Support AweDev
 

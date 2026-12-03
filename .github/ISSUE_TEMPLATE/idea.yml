@@ -1,0 +1,11 @@
+name: Idea
+description: Something NeonMon could do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: What would you like to do, and what gets in the way now?
+    validations:
+      required: true

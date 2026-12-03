@@ -14,10 +14,6 @@ internal static class VisibilityDiagnostics
     private const long WsExTransparent = 0x00000020;
     private const long WsExLayered = 0x00080000;
     private const int DwmwaCloaked = 14;
-    private const long MaxLogBytes = 1_000_000;
-
-    public static string LogPath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NeonMon", "diagnostics.log");
 
     // Windows' own shell windows are worth naming, since they explain a covered pulse and say nothing about the user.
     private static readonly HashSet<string> ShellProcesses = new(StringComparer.OrdinalIgnoreCase)
@@ -38,10 +34,10 @@ internal static class VisibilityDiagnostics
 
     public static uint GuiResources(nint process, uint flags) => GetGuiResources(process, flags);
 
-    public static string Pulses(IReadOnlyList<(WidgetForm Form, string Name)> pulses)
+    public static string Pulses(IReadOnlyList<(WidgetForm Form, string Name)> pulses, bool names)
     {
         var text = new StringBuilder();
-        text.AppendLine($"foreground {Describe(GetForegroundWindow())}");
+        text.AppendLine($"foreground {Describe(GetForegroundWindow(), names)}");
         var pulseWindows = pulses.Where(pulse => pulse.Form.IsHandleCreated)
             .ToDictionary(pulse => pulse.Form.Handle, pulse => pulse.Name);
         foreach (var (form, name) in pulses)
@@ -73,7 +69,7 @@ internal static class VisibilityDiagnostics
                 text.AppendLine($"  overlaps {string.Join(", ", overlapping)}");
             }
 
-            foreach (var above in WindowsAbove(handle, actual, pulseWindows))
+            foreach (var above in WindowsAbove(handle, actual, pulseWindows, names))
             {
                 text.AppendLine($"  under {above}");
             }
@@ -82,27 +78,8 @@ internal static class VisibilityDiagnostics
         return text.ToString();
     }
 
-    public static bool Save(string snapshot)
-    {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
-            if (File.Exists(LogPath) && new FileInfo(LogPath).Length > MaxLogBytes)
-            {
-                File.Move(LogPath, Path.ChangeExtension(LogPath, ".old.log"), true);
-            }
-
-            File.AppendAllText(LogPath, snapshot + Environment.NewLine);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
     // Visible windows higher in the z-order whose rectangles cover part of this one, nearest first.
-    private static IEnumerable<string> WindowsAbove(nint handle, Rectangle bounds, Dictionary<nint, string> pulseWindows)
+    private static IEnumerable<string> WindowsAbove(nint handle, Rectangle bounds, Dictionary<nint, string> pulseWindows, bool names)
     {
         var found = 0;
         var window = GetWindow(handle, GwHwndPrev);
@@ -123,12 +100,12 @@ internal static class VisibilityDiagnostics
             var exStyle = GetWindowLongPtr(window, GwlExStyle).ToInt64();
             var flags = string.Concat((exStyle & WsExTopmost) != 0 ? " topmost" : "", (exStyle & WsExLayered) != 0 ? " layered" : "",
                 (exStyle & WsExTransparent) != 0 ? " click-through" : "");
-            var who = pulseWindows.TryGetValue(window, out var pulseName) ? pulseName : Describe(window);
+            var who = pulseWindows.TryGetValue(window, out var pulseName) ? pulseName : Describe(window, names);
             yield return $"{who}{flags} covering {area.Width}x{area.Height}";
         }
     }
 
-    private static string Describe(nint window)
+    private static string Describe(nint window, bool names)
     {
         if (window == nint.Zero)
         {
@@ -148,7 +125,7 @@ internal static class VisibilityDiagnostics
         }
 
         return ShellProcesses.Contains(processName) ? $"Windows ({processName})"
-            : processId == Environment.ProcessId ? "NeonMon" : "another app";
+            : processId == Environment.ProcessId ? "NeonMon" : names ? processName : "another app";
     }
 
     private static int Scale(Screen screen)

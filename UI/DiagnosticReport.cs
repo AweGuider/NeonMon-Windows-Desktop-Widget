@@ -7,21 +7,19 @@ using NeonMon.Services;
 
 namespace NeonMon.UI;
 
-internal sealed record DiagnosticSection(string Title, string Text);
-
 internal sealed record DiagnosticInputs(
     string Trigger,
-    string Context,
+    string PulseText,
+    string PulseTextWithNames,
     AppSettings Settings,
     int NoteCount,
     CliSetupStatus Setup,
     CliVersions Versions,
-    QuotaSnapshot Quota,
-    IReadOnlyList<(WidgetForm Form, string Name)> Pulses);
+    QuotaSnapshot Quota);
 
 // Everything a diagnostics snapshot may hold. It is an allowlist: each line names one value, so a new setting or field
-// stays out until it is added here. Note text, Launcher entries, paths, accounts, quota values and other apps' names
-// are never read. Runs only when asked.
+// stays out until it is added here. Note text, Launcher entries, paths, accounts and quota values are never read, and
+// other apps' names are only in the variant a person has to ask for. Runs only when asked.
 internal static class DiagnosticReport
 {
     private const string DisplayClass = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
@@ -31,7 +29,7 @@ internal static class DiagnosticReport
         Section("App", () => App(inputs)),
         Section("Windows and PC", Pc),
         Section("Monitors", VisibilityDiagnostics.Monitors),
-        Section("Pulses", () => inputs.Context + Environment.NewLine + VisibilityDiagnostics.Pulses(inputs.Pulses)),
+        new DiagnosticSection("Pulses", inputs.PulseText.TrimEnd(), inputs.PulseTextWithNames.TrimEnd()),
         Section("Quota and CLI", () => Quota(inputs)),
         Section("Health", () => Health(inputs)),
         Section("Settings", () => Settings(inputs.Settings)),

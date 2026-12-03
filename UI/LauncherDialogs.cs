@@ -35,7 +35,7 @@ internal static class NeonInput
 // A borderless text box inside a rounded outline that turns cyan while it has focus.
 internal sealed class NeonField : Panel
 {
-    public NeonField(string text)
+    public NeonField(string text, bool multiline = false)
     {
         DoubleBuffered = true;
         BackColor = NeonInput.Background;
@@ -45,7 +45,8 @@ internal sealed class NeonField : Panel
             BorderStyle = BorderStyle.None,
             BackColor = NeonInput.Field,
             ForeColor = NeonInput.Foreground,
-            MaxLength = 2048
+            MaxLength = 2048,
+            Multiline = multiline
         };
         Box.GotFocus += (_, _) => Invalidate();
         Box.LostFocus += (_, _) => Invalidate();
@@ -58,6 +59,15 @@ internal sealed class NeonField : Panel
     {
         base.OnLayout(args);
         var padX = (int)Math.Round(9 * DeviceDpi / 96f);
+        if (Box.Multiline)
+        {
+            var padY = (int)Math.Round(7 * DeviceDpi / 96f);
+            // A multiline text box insets its text by a few pixels of its own.
+            var inset = (int)Math.Round(4 * DeviceDpi / 96f);
+            Box.Bounds = new Rectangle(padX - inset, padY, Width - 2 * (padX - inset), Height - 2 * padY);
+            return;
+        }
+
         Box.Width = Width - 2 * padX;
         Box.Location = new Point(padX, (Height - Box.Height) / 2);
     }

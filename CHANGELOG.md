@@ -2,6 +2,14 @@
 
 Release notes for each version. When a version tag is pushed, the Release workflow copies the matching section into the GitHub release. The [devlog](docs/devlog.md) has the longer story with screenshots.
 
+## Unreleased
+
+### What's new
+
+- **Report a problem.** **Ctrl+Alt+Shift+D**, any pulse's right-click menu, the tray menu or **Settings → Support** opens a short form: what went wrong, how bad it is, and pictures if you like. NeonMon then saves a report file, or opens a filled-in GitHub issue for you to finish. Nothing leaves your PC by itself, you can read every section before sharing, and notes, Launcher items, accounts and your user name are never included.
+- The report replaces **Save diagnostics snapshot** and `diagnostics.log`. It also covers Codex and Claude reads, memory and recent events, so setup problems are easier to solve.
+- The **Support** page is grouped into Help, Support NeonMon and Project.
+
 ## v0.14.0
 
 ### What's new

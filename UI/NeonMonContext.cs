@@ -39,6 +39,9 @@ internal sealed class NeonMonContext : ApplicationContext
     private DiagnosticInputs? _menuInputs;
     private DateTime _menuCapturedAt;
     private ReportForm? _reportForm;
+    private readonly CrashLog? _crashes;
+    private CrashOfferForm? _crashOffer;
+    private CrashRecord? _pendingCrash;
     private (IReadOnlyList<DiagnosticSection> Sections, DateTime At)? _pendingReport;
     private bool _kofiThanked;
     private float _kofiOpacity = 1;
@@ -79,9 +82,10 @@ internal sealed class NeonMonContext : ApplicationContext
     private bool _exiting;
 
     public NeonMonContext(AppSettings settings, SettingsStore settingsStore, TelemetryService telemetry, QuotaService quota, MetricsBridge bridge,
-        UpdateChecker updates)
+        UpdateChecker updates, CrashLog? crashes = null)
     {
         _updates = updates;
+        _crashes = crashes;
         _versions.Changed += OnVersionsChanged;
         _settings = settings;
         _settingsStore = settingsStore;
@@ -269,6 +273,7 @@ internal sealed class NeonMonContext : ApplicationContext
         ShowUpdateMarker();
         _started = true;
         FlightRecorder.Add(FlightSource.App, FlightCode.Started);
+        OfferCrashReport();
     }
 
     public void ExitFromSignal()
@@ -702,7 +707,8 @@ internal sealed class NeonMonContext : ApplicationContext
     {
         var context = $"fullscreen {_fullscreen} mode {_settings.Fullscreen} foreground-watcher {_foregroundWatcher is not null}{Environment.NewLine}";
         return new DiagnosticInputs(trigger, context + VisibilityDiagnostics.Pulses(Pulses, names: false),
-            context + VisibilityDiagnostics.Pulses(Pulses, names: true), _settings, NotesForm.Data.Notes.Count, _setup, _versions, _quota.Latest);
+            context + VisibilityDiagnostics.Pulses(Pulses, names: true), _settings, NotesForm.Data.Notes.Count, _setup, _versions, _quota.Latest,
+            _crashes?.PreviousEndedCleanly, _crashes?.UpdatedFrom, _crashes?.UpdatedAt, _crashes?.Load());
     }
 
     // The windows are captured before the menu takes the foreground, which re-raises the pulses and could hide the
@@ -727,8 +733,66 @@ internal sealed class NeonMonContext : ApplicationContext
         OpenReport(sections, 0, DateTime.Now);
     }
 
+    // Once for each crash, and never over a fullscreen app.
+    private void OfferCrashReport()
+    {
+        if (!_settings.OfferCrashReports || _crashes?.Load() is not { Offered: false } crash)
+        {
+            return;
+        }
+
+        if (_fullscreen)
+        {
+            _pendingCrash = crash;
+            return;
+        }
+
+        _pendingCrash = null;
+        _crashes.MarkOffered(crash);
+        _crashOffer = CreateCrashOffer(crash.At);
+        _crashOffer.FormClosed += (sender, _) =>
+        {
+            var choice = ((CrashOfferForm)sender!).Choice;
+            _crashOffer = null;
+            if (_exiting)
+            {
+                return;
+            }
+
+            if (choice == CrashOfferChoice.Report)
+            {
+                OpenReport(DiagnosticReport.Build(DiagnosticInputs("crash offer")), 0, DateTime.Now, crash);
+            }
+            else if (choice == CrashOfferChoice.NeverAgain)
+            {
+                SetOfferCrashReports(false);
+            }
+        };
+        _crashOffer.Show();
+    }
+
+    private static CrashOfferForm CreateCrashOffer(DateTime at) => new(at, ThinkingIcon);
+
+    private void SetOfferCrashReports(bool on)
+    {
+        _settings.OfferCrashReports = on;
+        SaveSettings();
+        _settingsForm?.Invalidate();
+    }
+
+    internal static void SaveCrashOfferPreview(string path)
+    {
+        using var form = CreateCrashOffer(new DateTime(2026, 12, 2, 22, 14, 0));
+        form.SavePreview(path);
+    }
+
     private void OpenPendingReport()
     {
+        if (!_fullscreen && _pendingCrash is not null)
+        {
+            OfferCrashReport();
+        }
+
         if (_fullscreen || _pendingReport is not { } pending)
         {
             return;
@@ -745,7 +809,7 @@ internal sealed class NeonMonContext : ApplicationContext
         OpenReport(DiagnosticReport.Build(inputs), area, _menuInputs is null ? DateTime.Now : _menuCapturedAt);
     }
 
-    private void OpenReport(IReadOnlyList<DiagnosticSection> sections, int area, DateTime capturedAt)
+    private void OpenReport(IReadOnlyList<DiagnosticSection> sections, int area, DateTime capturedAt, CrashRecord? crash = null)
     {
         if (_reportForm is null or { IsDisposed: true })
         {
@@ -754,7 +818,7 @@ internal sealed class NeonMonContext : ApplicationContext
             _reportForm.VisibleChanged += (_, _) => UpdateSoundHold();
         }
 
-        _reportForm.Open(sections, area, capturedAt);
+        _reportForm.Open(sections, area, capturedAt, crash);
     }
 
     private ReportForm CreateReportForm() =>
@@ -1446,6 +1510,7 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private static readonly Image CoffeeIcon = LoadAsset("coffee.png");
     private static readonly Image RelievedIcon = LoadAsset("emoji-relieved.png");
+    private static readonly Image ThinkingIcon = LoadAsset("emoji-thinking.png");
     private static readonly Image UpsideDownIcon = LoadAsset("emoji-upside-down.png");
 
     private static Image LoadAsset(string name)
@@ -1507,6 +1572,10 @@ internal sealed class NeonMonContext : ApplicationContext
                     Bug = true,
                     Primary = true,
                     HintLines = 2
+                },
+                new CardLine("Offer to report crashes", "Asks at the next start. Nothing is sent by itself.", "", () => SetOfferCrashReports(!_settings.OfferCrashReports))
+                {
+                    On = _settings.OfferCrashReports
                 }
             ]),
             new CardRow("Support NeonMon",
@@ -2630,6 +2699,7 @@ internal sealed class NeonMonContext : ApplicationContext
         _exiting = true;
         _settingsForm?.Close();
         _reportForm?.CloseForExit();
+        _crashOffer?.Close();
         foreach (var form in Forms)
         {
             form.PrepareExit();

@@ -2,7 +2,7 @@
 
 ## Fluent Emoji
 
-`Assets/emoji-relieved.png` and `Assets/emoji-upside-down.png` are resized from Microsoft Fluent Emoji (https://github.com/microsoft/fluentui-emoji).
+`Assets/emoji-relieved.png`, `Assets/emoji-thinking.png` and `Assets/emoji-upside-down.png` are resized from Microsoft Fluent Emoji (https://github.com/microsoft/fluentui-emoji).
 
 ```
 MIT License

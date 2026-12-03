@@ -15,7 +15,11 @@ internal sealed record DiagnosticInputs(
     int NoteCount,
     CliSetupStatus Setup,
     CliVersions Versions,
-    QuotaSnapshot Quota);
+    QuotaSnapshot Quota,
+    bool? PreviousEndedCleanly = null,
+    string? UpdatedFrom = null,
+    DateTime? UpdatedAt = null,
+    CrashRecord? Crash = null);
 
 // Everything a diagnostics snapshot may hold. It is an allowlist: each line names one value, so a new setting or field
 // stays out until it is added here. Note text, Launcher entries, paths, accounts and quota values are never read, and
@@ -33,8 +37,11 @@ internal static class DiagnosticReport
         Section("Quota and CLI", () => Quota(inputs)),
         Section("Health", () => Health(inputs)),
         Section("Settings", () => Settings(inputs.Settings)),
-        Section("Recent events", () => FlightRecorder.Events())
+        Section("Recent events", () => FlightRecorder.Events()),
+        .. inputs.Crash is { } crash ? [new DiagnosticSection(CrashTitle, crash.ToText())] : Array.Empty<DiagnosticSection>()
     ];
+
+    public const string CrashTitle = "Crash record";
 
     public static string ToText(IReadOnlyList<DiagnosticSection> sections) =>
         $"=== {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff zzz}{Environment.NewLine}"
@@ -62,6 +69,8 @@ internal static class DiagnosticReport
             NeonMon {Application.ProductVersion}
             build {(standalone ? "standalone" : "small")}, {(installed ? "installed" : "not installed")}
             running {Span(DateTime.Now - process.StartTime)}
+            previous run {inputs.PreviousEndedCleanly switch { true => "ended cleanly", false => "ended unexpectedly", _ => "not known" }}
+            updated from {(inputs.UpdatedFrom is { } from ? $"{from}{(inputs.UpdatedAt is { } at ? $", {Span(DateTime.Now - at)} ago" : "")}" : "not known")}
             captured by {inputs.Trigger}
             """;
     }
@@ -184,6 +193,7 @@ internal static class DiagnosticReport
         Strip("Launcher", settings.Launcher, new LauncherSettings());
         Strip("Notes", settings.Notes, new NotesSettings());
         Line("update checks", settings.CheckForUpdates, defaults.CheckForUpdates);
+        Line("crash offers", settings.OfferCrashReports, defaults.OfferCrashReports);
         Line("JSON bridge", settings.HtmlBridgeEnabled, defaults.HtmlBridgeEnabled);
         Line("fullscreen", settings.Fullscreen, defaults.Fullscreen);
         Line("menu style", settings.MenuStyle, defaults.MenuStyle);

@@ -50,6 +50,8 @@ internal sealed class ReportForm : Form
     private ReportDropZone? _dropZone;
     private int _y;
     private int _fitting;
+    private DateTime? _crashedAt;
+    private string? _crashTitle;
     private bool _exiting;
 
     public ReportForm(Func<IReadOnlyList<DiagnosticSection>> capture, string version, Image thanks)
@@ -91,11 +93,12 @@ internal sealed class ReportForm : Form
     internal event Action<SoundCue>? SoundRequested;
 
     // A window that is already open, or a draft that was closed, keeps its own snapshot and text.
-    public void Open(IReadOnlyList<DiagnosticSection> sections, int area, DateTime capturedAt)
+    public void Open(IReadOnlyList<DiagnosticSection> sections, int area, DateTime capturedAt, CrashRecord? crash = null)
     {
         if (!Visible)
         {
-            if (_page is Page.GitHub or Page.Saved)
+            var untouched = _crashTitle is not null && _report.Title == _crashTitle && _report.Details.Trim().Length == 0 && _report.Files.Count == 0;
+            if (_page is Page.GitHub or Page.Saved || untouched)
             {
                 Reset();
             }
@@ -103,7 +106,14 @@ internal sealed class ReportForm : Form
             if (!_report.Ready)
             {
                 _report.Area = area;
+                if (crash is not null)
+                {
+                    _report.Impact = 0;
+                    _report.Title = _crashTitle = crash.Title.Length > ProblemReport.MaxTitle ? crash.Title[..ProblemReport.MaxTitle] : crash.Title;
+                }
             }
+
+            _crashedAt = crash?.At;
 
             UseSnapshot(sections, capturedAt);
             var screen = Screen.FromPoint(Cursor.Position);
@@ -156,6 +166,8 @@ internal sealed class ReportForm : Form
         _page = Page.Describe;
         _more = false;
         _shown = _error = _savedPath = null;
+        _crashedAt = null;
+        _crashTitle = null;
     }
 
     protected override void OnFormClosing(FormClosingEventArgs args)
@@ -383,7 +395,9 @@ internal sealed class ReportForm : Form
     {
         Text_("What went wrong?", _heading, NeonInput.Foreground);
         _y += Px(4);
-        Text_($"Snapshot saved at {_report.CapturedAt.ToString("HH:mm", CultureInfo.InvariantCulture)}. Nothing is sent yet.", _help, NeonInput.Muted);
+        Text_(_crashedAt is { } crashed
+            ? $"The crash record from {crashed.ToString("d MMMM, HH:mm", CultureInfo.InvariantCulture)} is included. Nothing is sent yet."
+            : $"Snapshot saved at {_report.CapturedAt.ToString("HH:mm", CultureInfo.InvariantCulture)}. Nothing is sent yet.", _help, NeonInput.Muted);
         _y += Px(12);
         Field("title", "What went wrong?", _report.Title, ProblemReport.MaxTitle, text => _report.Title = text);
 
@@ -1060,6 +1074,13 @@ internal sealed class ReportForm : Form
         {
             case "more":
                 _more = true;
+                break;
+            case "crash":
+                _report.Title = "Crash in NotesPulseForm.DrawRow";
+                _report.Details = "";
+                _report.Impact = 0;
+                _report.Files.Clear();
+                _crashedAt = new DateTime(2026, 12, 2, 22, 14, 0);
                 break;
             case "drop":
                 _report.Files.RemoveAt(1);

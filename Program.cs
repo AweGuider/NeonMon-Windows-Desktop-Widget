@@ -1,6 +1,7 @@
 using NeonMon.Models;
 using NeonMon.Services;
 using NeonMon.UI;
+using Microsoft.Win32;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -12,7 +13,7 @@ internal static class Program
     private const string InstanceMutexName = @"Local\NeonMon.Instance";
     private const string OpenSignalName = @"Local\NeonMon.Open";
     private const string ExitSignalName = @"Local\NeonMon.Exit";
-    private static readonly string[] ToolArguments = ["--render-settings", "--render-preview", "--render-statusline-confirm", "--render-launcher-dialog", "--render-report", "--render-peek-preview", "--self-test", "--dump-quota", "--dump-monitors", "--export-icon"];
+    private static readonly string[] ToolArguments = ["--render-settings", "--render-preview", "--render-statusline-confirm", "--render-launcher-dialog", "--render-report", "--render-crash-offer", "--render-peek-preview", "--self-test", "--dump-quota", "--dump-monitors", "--export-icon"];
 
     [STAThread]
     private static int Main(string[] args)
@@ -81,7 +82,15 @@ internal static class Program
             provider => settings.Quota?.Shows(provider) ?? true);
         using var bridge = new MetricsBridge(() => telemetry.Latest, () => quota.Latest, () => settings.HtmlBridgeAllowedOrigins);
         using var updates = new UpdateChecker(() => settings.CheckForUpdates, Application.ProductVersion);
-        using var context = new NeonMonContext(settings, settingsStore, telemetry, quota, bridge, updates);
+        var crashes = instance is null ? null : new CrashLog(CrashLog.DefaultDirectory, Application.ProductVersion);
+        if (crashes is not null)
+        {
+            WatchForCrashes(crashes);
+            crashes.Start();
+            SystemEvents.SessionEnded += (_, _) => crashes.MarkClean();
+        }
+
+        using var context = new NeonMonContext(settings, settingsStore, telemetry, quota, bridge, updates, crashes);
 
         if (settingsPreviewIndex >= 0 && settingsPreviewIndex + 1 < args.Length)
         {
@@ -105,6 +114,12 @@ internal static class Program
         if (ArgumentValue(args, "--render-report") is { } reportPath)
         {
             context.SaveReportPreview(reportPath, ArgumentValue(args, "--state") ?? "filled");
+            return 0;
+        }
+
+        if (ArgumentValue(args, "--render-crash-offer") is { } offerPath)
+        {
+            NeonMonContext.SaveCrashOfferPreview(offerPath);
             return 0;
         }
 
@@ -282,6 +297,11 @@ internal static class Program
                     return 20;
                 }
 
+                if (!SelfTestCrashLog())
+                {
+                    return 22;
+                }
+
                 if (!SelfTestProblemReport())
                 {
                     return 21;
@@ -324,9 +344,37 @@ internal static class Program
             : ThreadPool.RegisterWaitForSingleObject(exitSignal, (_, _) => context.ExitFromSignal(), null, Timeout.Infinite, executeOnlyOnce: true);
         context.Start();
         Application.Run(context);
+        crashes?.MarkClean();
         openRegistration?.Unregister(null);
         exitRegistration?.Unregister(null);
         return 0;
+    }
+
+    // Windows Forms keeps its own error window, where the person can continue. Only quitting there, or an error on
+    // another thread, is a crash.
+    private static void WatchForCrashes(CrashLog crashes)
+    {
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            if (args.ExceptionObject is Exception exception)
+            {
+                crashes.Record(exception);
+            }
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) => FlightRecorder.Add(FlightSource.App, FlightCode.TaskFailed, args.Exception.InnerException?.HResult);
+        Application.ThreadException += (_, args) =>
+        {
+            var before = crashes.Record(args.Exception);
+            using var dialog = new ThreadExceptionDialog(args.Exception);
+            if (dialog.ShowDialog() == DialogResult.Abort)
+            {
+                Application.Exit();
+                Environment.Exit(1);
+            }
+
+            FlightRecorder.Add(FlightSource.App, FlightCode.Failed, args.Exception.HResult);
+            crashes.Withdraw(before);
+        };
     }
 
     private static void SignalRunningInstance(string signalName)
@@ -450,21 +498,27 @@ internal static class Program
             using var error = JsonDocument.Parse($$$"""{"id":2,"error":{"code":-32000,"message":"{{{marker}}}"}}""");
             CodexAppServerReader.Interpret(error.RootElement);
             new CodexAppServerReader().ReadAsync(path, TimeSpan.FromSeconds(5), CancellationToken.None).GetAwaiter().GetResult();
+            var crash = CrashRecord.From(new InvalidOperationException(marker, new IOException(path)), "0.0.0");
             var sections = DiagnosticReport.Build(context.DiagnosticInputs("self-test") with
             {
+                Crash = crash,
+                UpdatedFrom = "0.0.1",
+                PreviousEndedCleanly = false,
                 Settings = settings,
                 Quota = new QuotaSnapshot(quota with { Provider = QuotaProvider.Claude }, quota),
                 Setup = new CliSetupStatus(install, install, path, path, path, true, true, new ClaudeStatusLine(ClaudeStatusLineState.Other, path))
             });
             var text = DiagnosticReport.ToText(sections);
             var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            return sections.Count == 8
+            return sections.Count == 9
                 && sections.All(section => section.Text.Length > 0 && !section.Text.StartsWith("not available", StringComparison.Ordinal))
                 && !text.Contains(marker, StringComparison.OrdinalIgnoreCase)
                 && !text.Contains("73.2", StringComparison.Ordinal)
                 && !text.Contains(profile, StringComparison.OrdinalIgnoreCase)
                 && !text.Contains(@"\" + Environment.UserName, StringComparison.OrdinalIgnoreCase)
                 && !text.Contains(Environment.MachineName, StringComparison.OrdinalIgnoreCase)
+                && text.Contains("InvalidOperationException", StringComparison.Ordinal) && text.Contains("caused by System.IO.IOException", StringComparison.Ordinal)
+                && text.Contains("ended unexpectedly", StringComparison.Ordinal) && text.Contains("updated from 0.0.1", StringComparison.Ordinal)
                 && text.Contains("tooltip size: Large", StringComparison.Ordinal)
                 && text.Contains("notes 1, Launcher entries 1", StringComparison.Ordinal)
                 && text.Contains("Codex ErrorReply -32000", StringComparison.Ordinal)
@@ -522,6 +576,70 @@ internal static class Program
         var capped = FlightRecorder.Count == 200;
         FlightRecorder.Clear();
         return reads && replies && collapsed && capped;
+    }
+
+    private static bool SelfTestCrashLog()
+    {
+        static Exception Thrown(bool other)
+        {
+            try
+            {
+                throw other ? new FormatException("CANARY7f3a") : new InvalidOperationException(@"C:\Users\CANARY7f3a\file");
+            }
+            catch (Exception exception)
+            {
+                return exception;
+            }
+        }
+
+        var folder = Path.Combine(Path.GetTempPath(), $"NeonMon-crash-test-{Environment.ProcessId}");
+        try
+        {
+            CrashLog Open(string version = "1.0.0")
+            {
+                var log = new CrashLog(folder, version);
+                log.Start();
+                return log;
+            }
+
+            var first = Open();
+            var run = first.PreviousEndedCleanly is null && first.UpdatedFrom is null && first.Load() is null;
+            first.MarkClean();
+            run &= Open().PreviousEndedCleanly == true && Open().PreviousEndedCleanly == false;
+            var updated = Open("1.1.0");
+            run &= updated.UpdatedFrom == "1.0.0" && Open("1.1.0").UpdatedFrom == "1.0.0";
+
+            var log = Open("1.1.0");
+            log.Record(Thrown(false));
+            var one = log.Load();
+            var record = one!.Title.StartsWith("Crash in Program.", StringComparison.Ordinal);
+            record &= one is { Count: 1, Offered: false, Frames.Count: > 0 } && one.Type == typeof(InvalidOperationException).FullName
+                && !File.ReadAllText(Path.Combine(folder, "crash.json")).Contains("CANARY", StringComparison.Ordinal)
+                && one.Frames.All(frame => !frame.Contains('\\') && !frame.Contains(".cs", StringComparison.Ordinal));
+            log.MarkOffered(one!);
+            log.Record(Thrown(false));
+            record &= log.Load() is { Count: 2, Offered: true };
+            var before = log.Record(Thrown(true));
+            record &= log.Load() is { Count: 1, Offered: false } changed && changed.Type == typeof(FormatException).FullName;
+            log.Withdraw(before);
+            record &= log.Load() is { Count: 2, Offered: true };
+            log.Withdraw(null);
+            record &= log.Load() is null;
+
+            File.WriteAllText(Path.Combine(folder, "crash.json"), "{ broken");
+            File.WriteAllText(Path.Combine(folder, "run.json"), "{ broken");
+            var damaged = Open();
+            var tolerant = damaged.Load() is null && damaged.PreviousEndedCleanly is null;
+            File.WriteAllText(Path.Combine(folder, "crash.json"), JsonSerializer.Serialize(one! with { At = DateTime.Now.AddDays(-31) }));
+            return run && record && tolerant && damaged.Load() is null;
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder, true);
+            }
+        }
     }
 
     private static bool SelfTestProblemReport()

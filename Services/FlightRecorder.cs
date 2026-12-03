@@ -20,6 +20,7 @@ internal enum FlightSource
 internal enum FlightCode
 {
     Started,
+    TaskFailed,
     Hotkey,
     Suspended,
     Resumed,

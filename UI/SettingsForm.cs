@@ -68,6 +68,9 @@ internal sealed record CardLine(string Title, string Hint, string Button, Action
     public bool Primary { get; init; }
     public bool Shine { get; init; }
     public float Opacity { get; init; } = 1;
+
+    // Set for a line that holds a switch instead of a button.
+    public bool? On { get; init; }
     public int HintLines { get; init; } = 1;
 }
 
@@ -886,6 +889,12 @@ internal sealed class SettingsForm : Form
 
     private RectangleF DrawCardButton(Graphics graphics, CardLine line, float right, float centerY)
     {
+        if (line.On is { } on)
+        {
+            DrawToggle(graphics, new ToggleRow(line.Title, () => on, _ => line.Click()), right, centerY);
+            return new RectangleF(right - Px(32), centerY - Px(8.5f), Px(32), Px(17));
+        }
+
         var height = Px(28);
         var width = MeasureText(graphics, line.Button, line.Primary ? _cardBoldFont : _cardFont) + Px(24);
         var button = new RectangleF(right - width, centerY - height / 2f, width, height);

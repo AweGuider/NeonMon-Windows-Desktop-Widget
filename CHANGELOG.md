@@ -2,6 +2,15 @@
 
 Release notes for each version. When a version tag is pushed, the Release workflow copies the matching section into the GitHub release. The [devlog](docs/devlog.md) has the longer story with screenshots.
 
+## v0.14.1
+
+### Fixes
+
+- **Codex CLI:** **Open Codex CLI** works with Codex installed through winget. Before, it could stop with "this CLI has no complete local package".
+- **Menus:** Switching **Menu style** to Windows and back to NeonMon dark takes effect right away instead of after a restart.
+- **Memory:** The standalone build uses about 40 MB less memory. The download is about the same size, but it takes about 60 MB more disk space once installed.
+
+**Full Changelog**: https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/compare/v0.14.0...v0.14.1
 ## v0.14.0
 
 ### What's new

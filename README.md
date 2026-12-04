@@ -42,7 +42,7 @@ It has four pulses, each on its own tab:
 - **System pulse** shows uptime, CPU and GPU load and temperature, memory, free disk space, the busiest process, and recent GPU-timeout diagnostics.
 - **Quota pulse** shows Claude Code and Codex 5-hour and weekly limits side by side, counting down from 100%, with reset times, a weekly pace marker, and Codex reset credits. Its min-max mode turns the week into a daily quest, so less quota goes unused, and a Results view shows quests this week, last week's result, and the last 8 weeks.
 - **Launcher pulse** (optional) is a grid of tiles for the apps, shortcuts, files, folders and links you open often. An **Always** row stays in every profile, and up to five colored profiles (Work, Gaming…) switch the rest with a click or **Ctrl+Alt+L**.
-- **Notes pulse** (optional) keeps quick notes on the screen edge, with Markdown headings as titles, pins, colors, multi-select, search and an archive, and **Ctrl+Alt+N** starts one from any app.
+- **Notes pulse** (optional) keeps quick notes on the screen edge, with a reading view, Markdown headings as titles, lists, pins, colors, multi-select, search and an archive, and **Ctrl+Alt+N** starts one from any app.
 
 ![Launcher pulse with app, folder, file and link tiles](docs/images/launcher-medium.png)
 

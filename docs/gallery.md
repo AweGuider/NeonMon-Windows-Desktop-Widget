@@ -44,7 +44,7 @@ The Daily quest column is min-max mode: what's left of the weekly limit, divided
 
 ## Launcher pulse
 
-Tiles for apps, shortcuts, files, folders, web links and app links. The **Always** row stays the same in every profile; below it, the profile pills switch the rest. Up to five profiles each have their own color and tiles, and one tile can be in several profiles. Small, Medium and Large show 4, 6 or 8 tiles per row: one row of Always and up to two of the profile, and the pulse fits each profile's height. Click a pill or press **Ctrl+Alt+L** to switch, **+** to add a profile, and right-click a pill to rename, recolor, move or delete it; with the Launcher clicked, **Ctrl+Left** and **Ctrl+Right** move the selected profile. Drop files or links onto the Always row or the profile area to add them there, and drag tiles to reorder or between the two. Right-click a tile for **Show in** (Always or which profiles) and **Show in Peek**, or Ctrl+click it to put it in Peek or take it out. A tile whose target is gone is outlined in red and marked, and tiles in Peek carry a lit corner in their row's color. The Launcher is off until you turn it on in **Settings → General → Pulses**.
+Tiles for apps, shortcuts, files, folders, web links and app links. The **Always** row stays the same in every profile; below it, the profile pills switch the rest. Up to five profiles each have their own color and tiles, and one tile can be in several profiles. Small, Medium and Large show 4, 6 or 8 tiles per row: one row of Always and up to two of the profile, and the pulse fits each profile's height. Click a pill or press **Ctrl+Alt+L** to switch, **+** to add a profile, and right-click a pill to rename, recolor, move or delete it; with the Launcher clicked, **Ctrl+Left** and **Ctrl+Right** move the selected profile. Drop files or links onto the Always row or the profile area to add them there, or right-click to add them, and drag tiles to reorder or between the two. Right-click a tile for **Show in** (Always or which profiles) and **Show in Peek**, or Ctrl+click it to put it in Peek or take it out. A tile whose target is gone is outlined in red and marked, and tiles in Peek carry a lit corner in their row's color. The Launcher is off until you turn it on in **Settings → General → Pulses**.
 
 **Large**
 
@@ -60,7 +60,7 @@ Tiles for apps, shortcuts, files, folders, web links and app links. The **Always
 
 ## Notes pulse
 
-Quick notes on the screen edge. Type straight into the strip, pin notes to the top, drag to reorder or pick a sort, tag with nine colors and filter by several at once, search, and archive with undo. A line starting with `#`, `##` or `###` becomes a heading as you type, and the first heading is the note's title on its card. Cards show up to three lines; **Ctrl+wheel** scrolls a longer one in place. **Ctrl+Alt+N** starts a new note from anywhere. Small and Large are fixed sizes; Custom is dragged from the grip and keeps the same share of each monitor. Notes is off until you turn it on in **Settings → General → Pulses**.
+Quick notes on the screen edge. Click a note to read it, pin notes to the top, drag to reorder or pick a sort, tag with nine colors and filter by several at once, search, and archive with undo. A line starting with `#`, `##` or `###` becomes a heading as you type, and the first heading is the note's title on its card. Space after a marker such as `-` or `1.` starts a list. Cards show up to three lines; **Ctrl+wheel** scrolls a longer one in place. **Ctrl+Alt+N** starts a new note from anywhere. Small and Large are fixed sizes; Custom is dragged from the grip and keeps the same share of each monitor. Notes is off until you turn it on in **Settings → General → Pulses**.
 
 **Large**
 
@@ -70,9 +70,15 @@ Quick notes on the screen edge. Type straight into the strip, pin notes to the t
 
 ![Notes pulse, small layout](images/notes-small.png)
 
+**Reading a note**
+
+A click opens the note over the whole panel. Its text can be selected and copied; **Edit** or **E** starts typing, and **Back** or **Esc** returns to the list.
+
+![Notes pulse reading a note over the whole panel](images/notes-read.png)
+
 **Typing a note**
 
-Headings show their size while you type. The dots under the note set its color, and **Alt+0…9** does the same from the keyboard.
+Headings show their size while you type. The dots under the note set its color, and **Alt+0…9** does the same from the keyboard. The number next to "saved" counts the characters.
 
 ![Notes pulse, typing a note with headings and the color dots](images/notes-edit.png)
 

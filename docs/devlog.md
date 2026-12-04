@@ -4,6 +4,22 @@ How NeonMon grew from a single system-monitor strip into a desktop widget with f
 
 [Back to the README](../README.md)
 
+## December 3, 2026: reading notes (v0.15.0)
+
+Opening a note used to mean editing it, and anything longer than the three lines on its card could only be read through the editor. A click now opens the note over the whole panel to read it: the text can be selected like any other, and Edit or E turns the same view into the editor without moving the text. Back and the note's actions sit in their own row under the header, because the header's tabs and buttons belong to the pulse, not to the note.
+
+![Notes pulse reading a note over the whole panel](images/history-notes-reading.png)
+
+Typing got lists. They start the moment you press Space after a marker, like headings do, with an indent and a cyan marker so you can see it happened; a line that only looks like a list stays as it is. Keeping one plain is a Ctrl+Z away, and NeonMon remembers that with the escape Markdown already has for it. The first version drew the caret in front of the marker, because the text box places it before the indent changes, and slowed typing in a long list to a crawl until a timing run caught it.
+
+Notes also count their characters now. Going over the limit does not block typing or lose the whole edit: the number shows how far over you are, and only the part past the limit is left out, with an Undo that brings it back. While notes are selected, the color filter fades and locks, because it was too easy to click it instead of the colors that recolor them.
+
+In the Launcher, links could only be added from Settings. Right-clicking the pulse, a tile or a profile pill now adds a file, folder or link to the place you clicked.
+
+## December 2, 2026: fixes from another PC (v0.14.1)
+
+Running NeonMon on another PC turned up three things. Codex from winget refused to start from Setup: newer winget versions add `codex.exe` as a second name for the program, and Codex only recognizes its own package under the original name. NeonMon now starts it by that name. The dark menu style did not come back after trying the Windows one, because WinForms ignored being given the same renderer twice. And the standalone build used far more memory than the one NeonMon is developed with: its files were compressed inside the exe, so they had to be unpacked into memory and stayed there. Leaving them uncompressed took one render from about 73 MB to about 32 MB, and barely changes the download, which is compressed anyway.
+
 ## December 2, 2026: Launcher profiles (v0.14.0)
 
 The Launcher held one list of up to 24 tiles, and the tiles that matter at work are not the ones that matter for a game night. Rather than more room, it got profiles: an **Always** row that never changes, and up to five profiles below it, each with its own color and tiles. A tile can sit in several profiles without being copied, and the pills between the two rows switch profiles with one click. Ctrl+Alt+L does the same from any app and briefly peeks the Launcher with the new profile's name, so a switch never happens out of sight.

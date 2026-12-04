@@ -11,6 +11,30 @@ Release notes for each version. When a version tag is pushed, the Release workfl
 - **Crash offers.** If NeonMon crashes, it keeps a small record on your PC and offers once, at the next start, to report it. **Settings → Support → Offer to report crashes** turns that off.
 - The **Support** page is grouped into Help, Support NeonMon and Project.
 
+## v0.15.0
+
+### What's new
+
+- **Read notes before editing.** A click opens a note over the whole Notes panel to read and scroll. Drag to select text, double-click for a word, triple-click for the whole note. **Edit** or **E** starts typing in the same place; **Back** or **Esc** returns to the list. New notes still open ready to type.
+- **Lists in Notes.** Press Space after `-`, `*`, `+`, `•`, `1.` or `1)` and the line becomes a list item; **Shift+Enter** starts the next one, and an empty item ends the list. **Ctrl+Z** right after keeps it plain text.
+- **Character count.** The number next to "saved" turns amber near the 4,000-character limit and red at it. You can type past it; only the first 4,000 characters are saved, and a message with **Undo** gives the rest back.
+- **Add to the Launcher from its menu.** Right-click the pulse, a tile or a profile pill to add a file, folder or link right there, with undo.
+
+### Improvements
+
+- **Notes:** the color filter fades and locks while notes are selected, so it can't be mistaken for the colors that recolor them. Notes you recolor stay in the list until the selection ends.
+- **Notes:** undo messages no longer let clicks through to the notes under them.
+
+**Full Changelog**: https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/compare/v0.14.1...v0.15.0
+## v0.14.1
+
+### Fixes
+
+- **Codex CLI:** **Open Codex CLI** works with Codex installed through winget. Before, it could stop with "this CLI has no complete local package".
+- **Menus:** Switching **Menu style** to Windows and back to NeonMon dark takes effect right away instead of after a restart.
+- **Memory:** The standalone build uses about 40 MB less memory. The download is about the same size, but it takes about 60 MB more disk space once installed.
+
+**Full Changelog**: https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/compare/v0.14.0...v0.14.1
 ## v0.14.0
 
 ### What's new

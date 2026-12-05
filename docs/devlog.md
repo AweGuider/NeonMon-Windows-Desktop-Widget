@@ -4,6 +4,16 @@ How NeonMon grew from a single system-monitor strip into a desktop widget with f
 
 [Back to the README](../README.md)
 
+## December 5, 2026: reporting a problem (v0.16.0)
+
+Problems on other PCs took a long time to solve: a Codex setup error, high memory and odd uptime all came in as screenshots and guesses. NeonMon can now report a problem itself. Ctrl+Alt+Shift+D, any pulse's menu, the tray or Settings opens a short form: what went wrong, how bad it is, and pictures if you like. The report then becomes a file to send, or a GitHub issue that opens filled in for you to finish.
+
+![The report window with a title, details, severity and a picture](images/history-problem-report.png)
+
+What a report holds is a list of allowed facts, not a dump: the app and its version, Windows, the monitors, the pulses' state, how the last Codex and Claude reads went, and a short in-memory record of recent events. Notes, Launcher items, accounts and your user name never get in, and a self-test checks that private text cannot. Nothing leaves the PC by itself; every section can be read before sharing. If NeonMon crashes, it keeps a small record without messages or paths and offers once, at the next start, to report it.
+
+Because this runs alongside everything else, it was measured before release: three runs each of the old and new build, ten minutes each with the PC idle, showed no added cost while the pulses are hidden.
+
 ## December 3, 2026: reading notes (v0.15.0)
 
 Opening a note used to mean editing it, and anything longer than the three lines on its card could only be read through the editor. A click now opens the note over the whole panel to read it: the text can be selected like any other, and Edit or E turns the same view into the editor without moving the text. Back and the note's actions sit in their own row under the header, because the header's tabs and buttons belong to the pulse, not to the note.

@@ -2,7 +2,7 @@
 
 Release notes for each version. When a version tag is pushed, the Release workflow copies the matching section into the GitHub release. The [devlog](docs/devlog.md) has the longer story with screenshots.
 
-## Unreleased
+## v0.16.0
 
 ### What's new
 
@@ -11,6 +11,7 @@ Release notes for each version. When a version tag is pushed, the Release workfl
 - **Crash offers.** If NeonMon crashes, it keeps a small record on your PC and offers once, at the next start, to report it. **Settings → Support → Offer to report crashes** turns that off.
 - The **Support** page is grouped into Help, Support NeonMon and Project.
 
+**Full Changelog**: https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/compare/v0.15.0...v0.16.0
 ## v0.15.0
 
 ### What's new

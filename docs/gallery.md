@@ -120,6 +120,12 @@ The hidden state is a small tab hanging off the screen edge: a dark body with br
 
 ## Settings
 
+**Report a problem**
+
+**Ctrl+Alt+Shift+D** or **Report a problem** in any menu opens a short form. NeonMon saves a report file or opens a filled-in GitHub issue; nothing is sent by itself.
+
+![The report window](images/report.png)
+
 **Settings…** in any menu opens a window with general options, interaction sounds, support links, and a page for each pulse, split into sub-pages such as Strip, Peek, Min-max, and one per quota provider. The right-click menus can also switch to a dark style there.
 
 ![Settings window, Quota pulse Min-max page](images/settings.png)

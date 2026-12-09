@@ -24,6 +24,9 @@ internal sealed class NotesPulseForm : WidgetForm
 
     // A note with a second line shows it muted under the first, in a taller card.
     private const int SecondLineHeight = 16;
+    // The row of tag chips under a list card's text.
+    private const int TagRowHeight = 21;
+    private const int TagChipHeight = 16;
     private const int FooterHeight = 40;
     private const int DetailRow = 42;
     private const int EditorMeta = 28;
@@ -315,7 +318,11 @@ internal sealed class NotesPulseForm : WidgetForm
         var notes = _data.Notes.Where(note => note.Archived == _archiveView);
         if (_search.Length > 0)
         {
-            notes = notes.Where(note => note.Text.Contains(_search, StringComparison.CurrentCultureIgnoreCase));
+            // "#tag" alone finds notes with exactly that tag, not every note whose text merely contains it.
+            var tag = NoteMarkdown.Tags(_search) is [var only] && _search.TrimStart('#').Equals(only, StringComparison.OrdinalIgnoreCase) ? only : null;
+            notes = tag is null
+                ? notes.Where(note => note.Text.Contains(_search, StringComparison.CurrentCultureIgnoreCase))
+                : notes.Where(note => note.Tags.Contains(tag, StringComparer.OrdinalIgnoreCase));
         }
 
         if (_archiveView)
@@ -416,7 +423,8 @@ internal sealed class NotesPulseForm : WidgetForm
         var y = _listBounds.Top - _scroll;
         foreach (var note in visible)
         {
-            var height = Px(CardHeight + (Math.Min(PreviewLines, WrappedLines(note).Count) - 1) * SecondLineHeight);
+            var height = Px(CardHeight + (Math.Min(PreviewLines, WrappedLines(note).Count) - 1) * SecondLineHeight
+                + (note.Tags.Count > 0 ? TagRowHeight : 0));
             _cards.Add((note, new Rectangle(_listBounds.Left, y, _listBounds.Width, height)));
             y += height + Px(CardGap);
         }
@@ -887,14 +895,57 @@ internal sealed class NotesPulseForm : WidgetForm
                 new RectangleF(x, textTop + i * Px(SecondLineHeight), Math.Max(0, lineRight - x), Px(18)));
         }
 
+        var chipRow = note.Tags.Count > 0 ? Px(TagRowHeight) : 0;
+        if (chipRow > 0)
+        {
+            DrawTagChips(graphics, note, x - (note.Pinned && !_archiveView ? Px(14) : 0), card.Right - Px(10), card.Bottom - Px(6) - Px(TagChipHeight), fade);
+        }
+
         // More lines than fit: a thin bar on the card's right edge shows where the preview is; the wheel scrolls it.
         if (lines.Count > PreviewLines)
         {
             var trackTop = card.Top + Px(6) + sticky * Px(SecondLineHeight);
-            var track = new RectangleF(card.Right - Px(5), trackTop, Px(2), card.Bottom - Px(6) - trackTop);
+            var track = new RectangleF(card.Right - Px(5), trackTop, Px(2), card.Bottom - Px(6) - chipRow - trackTop);
             var thumbHeight = Math.Max(Px(8), track.Height * (PreviewLines - sticky) / (lines.Count - sticky));
             var thumbTop = track.Top + (track.Height - thumbHeight) * offset / (lines.Count - PreviewLines);
             FillPill(graphics, Faded(Color.FromArgb(170, Cyan), fade), new RectangleF(track.X, thumbTop, track.Width, thumbHeight));
+        }
+    }
+
+    private static Color TagTint(Note note) => note.Color == NoteColor.None ? Ice : TagColor(note.Color);
+
+    // Glass chips tinted by the note's color (ice when it has none). Only whole chips are drawn; what doesn't fit is
+    // counted at the end, so a chip is never cut.
+    private void DrawTagChips(Graphics graphics, Note note, int left, int right, int top, float fade)
+    {
+        var tint = TagTint(note);
+        var tags = note.Tags;
+        var height = Px(TagChipHeight);
+        var x = left;
+        for (var i = 0; i < tags.Count; i++)
+        {
+            var label = "#" + tags[i];
+            var width = TextRenderer.MeasureText(label, _hintFont, Size.Empty, TextFormatFlags.NoPadding).Width + Px(14);
+            var rest = tags.Count - i - 1;
+            var moreWidth = rest > 0 ? TextRenderer.MeasureText($"+{rest}", _hintFont, Size.Empty, TextFormatFlags.NoPadding).Width + Px(6) : 0;
+            if (x + width + moreWidth > right && i > 0 || x + width > right)
+            {
+                var more = $"+{tags.Count - i}";
+                DrawText(graphics, more, _hintFont, Faded(Muted, fade), new RectangleF(x, top, right - x + Px(2), height));
+                return;
+            }
+
+            var chip = new RectangleF(x + 0.5f, top + 0.5f, width - 1, height - 1);
+            using var path = RoundedRectangle(chip, height / 2f);
+            using var fill = new System.Drawing.Drawing2D.LinearGradientBrush(chip,
+                Faded(Color.FromArgb(30, 255, 255, 255), fade), Faded(Color.FromArgb(40, tint), fade), 90f);
+            using var border = new Pen(Faded(Color.FromArgb(150, tint), fade));
+            using var shine = new Pen(Faded(Color.FromArgb(46, 255, 255, 255), fade));
+            graphics.FillPath(fill, path);
+            graphics.DrawLine(shine, chip.Left + height / 2f, chip.Top + 1, chip.Right - height / 2f, chip.Top + 1);
+            graphics.DrawPath(border, path);
+            DrawCenteredText(graphics, label, _hintFont, Faded(Foreground, fade), Rectangle.Round(chip));
+            x += width + Px(5);
         }
     }
 
@@ -938,6 +989,11 @@ internal sealed class NotesPulseForm : WidgetForm
         for (var i = 0; i < paragraphs.Count; i++)
         {
             if (i == title)
+            {
+                continue;
+            }
+
+            if (NoteMarkdown.IsTagLine(paragraphs[i].Text))
             {
                 continue;
             }
@@ -2233,7 +2289,8 @@ internal sealed class NotesPulseForm : WidgetForm
             new OverlayTextOptions(Multiline: true, SaveOnDeactivate: true, MaxLength: 100000, PadX: 11, PadY: 7, SelectAll: false, Outline: false, Fill: true))
         {
             ReadOnly = !edit,
-            StyleMenu = StyleMenu
+            StyleMenu = StyleMenu,
+            TagTint = TagTint(note)
         };
         editor.Changed += text =>
         {
@@ -2503,6 +2560,11 @@ internal sealed class NotesPulseForm : WidgetForm
     private void SetColor(Note note, NoteColor color)
     {
         note.Color = color;
+        if (_editor is { } editor && ReferenceEquals(_detail, note))
+        {
+            editor.TagTint = TagTint(note);
+        }
+
         Save();
         Invalidate();
     }

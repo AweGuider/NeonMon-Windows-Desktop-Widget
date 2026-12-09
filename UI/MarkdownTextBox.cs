@@ -95,6 +95,7 @@ internal sealed class MarkdownTextBox : RichTextBox
         var readOnly = ReadOnly;
         ReadOnly = false;
         Load(markdown);
+        RefreshCaret();
         ReadOnly = readOnly;
     }
 
@@ -136,8 +137,161 @@ internal sealed class MarkdownTextBox : RichTextBox
             }
         }
 
+        const int paint = 0x000F;
+        if (message.Msg == paint && GetUpdateRect(Handle, out var update, false))
+        {
+            base.WndProc(ref message);
+            PaintTags(Rectangle.FromLTRB(update.Left, update.Top, update.Right, update.Bottom));
+            return;
+        }
+
         base.WndProc(ref message);
     }
+
+    private Color _tagTint = Color.FromArgb(117, 241, 255);
+
+    // The color of the note being edited, so its tags look like the chips on its card.
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Color TagTint
+    {
+        get => _tagTint;
+        set
+        {
+            _tagTint = value;
+            Invalidate();
+        }
+    }
+
+    // Tags get a chip outline drawn over the text after the box paints, so the document's own formatting, which the
+    // styling code reads back as state, never changes. Drawing stays inside the repainted area, so a tint never stacks.
+    private void PaintTags(Rectangle area)
+    {
+        var text = Text;
+        var lineHeight = Font.Height;
+        using var graphics = Graphics.FromHwnd(Handle);
+        graphics.SetClip(area);
+        // The box never clears its left margin, where a chip's left edge sits, so outlines drawn there would pile up.
+        using (var background = new SolidBrush(BackColor))
+        {
+            graphics.FillRectangle(background, 0, 0, TagMargin, ClientSize.Height);
+        }
+
+        graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using var fill = new SolidBrush(Color.FromArgb(34, _tagTint));
+        using var border = new Pen(Color.FromArgb(150, _tagTint));
+        foreach (var (start, length) in NoteMarkdown.TagRanges(text))
+        {
+            var from = GetPositionFromCharIndex(start);
+            if (from.Y > ClientSize.Height || from.Y + lineHeight < 0)
+            {
+                continue;
+            }
+
+            var last = start + length - 1;
+            var lastAt = GetPositionFromCharIndex(last);
+            var to = lastAt.X + TextRenderer.MeasureText(text[last].ToString(), Font, Size.Empty, TextFormatFlags.NoPadding).Width;
+            // A tag that wraps across lines keeps plain text rather than a broken outline.
+            if (lastAt.Y != from.Y || to <= from.X)
+            {
+                continue;
+            }
+
+            var chip = new RectangleF(from.X - TagPad + 0.5f, from.Y + 0.5f, to - from.X + 2 * TagPad - 1, lineHeight);
+            using var path = new System.Drawing.Drawing2D.GraphicsPath();
+            var radius = chip.Height;
+            path.AddArc(chip.Left, chip.Top, radius, radius, 90, 180);
+            path.AddArc(chip.Right - radius, chip.Top, radius, radius, 270, 180);
+            path.CloseFigure();
+            graphics.FillPath(fill, path);
+            graphics.DrawPath(border, path);
+        }
+    }
+
+    // A chip's room on each side of its text, in pixels.
+    private float TagPad => 5f * DeviceDpi / 96;
+
+    // Room left of the text, so a chip on a line's first word is not cut by the box edge. The overlay moves the box left
+    // by the same amount, so text stays where it was.
+    internal int TagMargin => (int)Math.Ceiling(TagPad) + 1;
+
+    private bool _tagsSpaced;
+
+    // Letter spacing makes room for each chip. Spacing always follows a character, so the room before '#' goes on the
+    // character before it, and the room after a tag on the space after it; the caret at a tag's end then sits right
+    // after its last letter, inside the outline. With no space after (a comma, the end), the last letter carries it.
+    // Only characters whose spacing is wrong are changed, and the caret is then redrawn where the text now is.
+    // Normalize reads only font, size and color, so spacing never looks like a format change to it.
+    private void SpaceTags(string text)
+    {
+        // 5 logical px in points, whatever the DPI.
+        const float spacing = 3.75f;
+        var wanted = new SortedDictionary<int, float>();
+        void Add(int at) => wanted[at] = wanted.GetValueOrDefault(at) + spacing;
+        foreach (var (start, length) in NoteMarkdown.TagRanges(text))
+        {
+            if (start > 0 && text[start - 1] != '\n')
+            {
+                Add(start - 1);
+            }
+
+            var end = start + length;
+            Add(end < text.Length && text[end] is ' ' or '\t' ? end : end - 1);
+        }
+
+        if (_document is null || (wanted.Count == 0 && !_tagsSpaced))
+        {
+            return;
+        }
+
+        var changed = false;
+        var readOnly = ReadOnly;
+        ReadOnly = false;
+        // Frozen, the text reflows once for all spacing changes instead of once per character.
+        _document.Freeze();
+        try
+        {
+            WithoutUndo(() =>
+            {
+                var from = 0;
+                foreach (var (at, value) in wanted.Append(KeyValuePair.Create(text.Length + 1, 0f)))
+                {
+                    if (at > from && (float)_document.Range(from, at).Font.Spacing != 0f)
+                    {
+                        _document.Range(from, at).Font.Spacing = 0f;
+                        changed = true;
+                    }
+
+                    if (at <= text.Length && Math.Abs((float)_document.Range(at, at + 1).Font.Spacing - value) > 0.01f)
+                    {
+                        _document.Range(at, at + 1).Font.Spacing = value;
+                        changed = true;
+                    }
+
+                    from = at + 1;
+                }
+            });
+        }
+        finally
+        {
+            _document.Unfreeze();
+            ReadOnly = readOnly;
+        }
+
+        _tagsSpaced = wanted.Count > 0;
+        _caretStale |= changed && SelectionLength == 0;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetUpdateRect(nint window, out NativeRect rect, bool erase);
 
     internal void UndoEdit()
     {
@@ -191,16 +345,24 @@ internal sealed class MarkdownTextBox : RichTextBox
             Marshal.Release(pointer);
         }
 
+        const int emSetMargins = 0x00D3;
+        const int leftMargin = 0x0001;
+        SendMessage(Handle, emSetMargins, leftMargin, TagMargin);
         _bodyFamily = Font.Name;
         _inkColor = ColorTranslator.ToWin32(ForeColor);
         Load(_markdown);
     }
 
+    // Set while the box saves its text on closing, when its caret no longer matters.
+    private bool _closing;
+
     protected override void OnHandleDestroyed(EventArgs args)
     {
         if (IsHandleCreated)
         {
+            _closing = true;
             _markdown = BuildMarkdown();
+            _closing = false;
         }
 
         if (_document is not null)
@@ -312,7 +474,21 @@ internal sealed class MarkdownTextBox : RichTextBox
         var paragraphs = Paragraphs();
         if (_levels.Count != paragraphs.Count)
         {
-            Normalize();
+            // Normalize may restyle a line, which a read-only box refuses with E_ACCESSDENIED.
+            var readOnly = ReadOnly;
+            ReadOnly = false;
+            try
+            {
+                Normalize();
+                if (!_closing)
+                {
+                    RefreshCaret();
+                }
+            }
+            finally
+            {
+                ReadOnly = readOnly;
+            }
         }
 
         return string.Join("\r\n", paragraphs.Select((paragraph, i) =>
@@ -442,6 +618,8 @@ internal sealed class MarkdownTextBox : RichTextBox
                 _levels.Add(level);
                 _lists.Add(marker is not null);
             }
+
+            SpaceTags(text);
         }
         finally
         {
@@ -555,6 +733,7 @@ internal sealed class MarkdownTextBox : RichTextBox
         }
 
         RefreshCaret();
+        RepaintTags();
         if (raise)
         {
             base.OnTextChanged(EventArgs.Empty);
@@ -570,12 +749,29 @@ internal sealed class MarkdownTextBox : RichTextBox
 
         Normalize();
         RefreshCaret();
+        RepaintTags();
         base.OnTextChanged(args);
+    }
+
+    // The box draws typed text and selections straight to the screen, outside WM_PAINT, which wipes the chip outlines
+    // under them. Repainting the whole box at once brings them back before the change is ever shown without them.
+    private void RepaintTags()
+    {
+        if (_tagsSpaced && IsHandleCreated)
+        {
+            Invalidate();
+            Update();
+        }
     }
 
     protected override void OnSelectionChanged(EventArgs args)
     {
         base.OnSelectionChanged(args);
+        if (_updating == 0)
+        {
+            RepaintTags();
+        }
+
         if (_updating == 0 && _previewStart >= 0)
         {
             var paragraphs = Paragraphs();

@@ -45,6 +45,8 @@ internal sealed class NeonMonContext : ApplicationContext
     private (IReadOnlyList<DiagnosticSection> Sections, DateTime At)? _pendingReport;
     private bool _kofiThanked;
     private float _kofiOpacity = 1;
+    // Read when Settings opens or gets focus, since the switch is drawn on every paint and the files can change outside NeonMon.
+    private bool _notesSkillInstalled;
     private System.Windows.Forms.Timer? _kofiTimer;
     private bool _recordingHotkey;
     private HotkeyTarget _recordingTarget;
@@ -1017,12 +1019,14 @@ internal sealed class NeonMonContext : ApplicationContext
         _kofiOpacity = 1;
         RefreshStartupState();
         RefreshCliAvailability();
+        _notesSkillInstalled = NotesAgentSkill.IsInstalled();
         _settingsForm = new SettingsForm(BuildSettingsPages, _trayIcon)
         {
             LauncherDrop = (targets, at) => AddLauncherEntries([.. targets.Select(target => (target, LauncherTargets.DefaultName(target)))], at)
         };
         _settingsForm.Activated += (_, _) =>
         {
+            _notesSkillInstalled = NotesAgentSkill.IsInstalled();
             RefreshCliAvailability();
             RefreshVersions();
         };
@@ -1052,6 +1056,7 @@ internal sealed class NeonMonContext : ApplicationContext
         if (sampleStatusLine is null)
         {
             RefreshStartupState();
+            _notesSkillInstalled = NotesAgentSkill.IsInstalled();
         }
         using var form = new SettingsForm(BuildSettingsPages, _trayIcon);
         form.SavePreview(path, page);
@@ -1935,8 +1940,29 @@ internal sealed class NeonMonContext : ApplicationContext
         .. IsDefaultNotesHotkey
             ? Array.Empty<SettingsRow>()
             : [new ActionRow("Default", () => HotkeyWindow.Describe(NotesSettings.DefaultHotkeyModifiers, NotesSettings.DefaultHotkeyKey),
-                "Reset", ResetNotesHotkey)]
+                "Reset", ResetNotesHotkey)],
+        new SectionRow("Claude Code and Codex", "Say \"check my notes\" in any project. They only read, never change notes."),
+        new ToggleRow("Let them read my notes", () => _notesSkillInstalled, SetNotesSkill,
+            "Adds a neonmon-notes skill to .claude\\skills and .agents\\skills.")
     ];
+
+    private void SetNotesSkill(bool on)
+    {
+        var error = !on ? NotesAgentSkill.Remove()
+            : NotesAgentSkill.SourcePath() is { } source ? NotesAgentSkill.Install(source)
+            : "The notes skill is missing next to NeonMon.exe.";
+        _notesSkillInstalled = NotesAgentSkill.IsInstalled();
+        if (error is not null)
+        {
+            ShowNotice(error);
+        }
+        else
+        {
+            PlaySound(SoundCue.Success);
+        }
+
+        _settingsForm?.Invalidate();
+    }
 
     private string? NotesHotkeyHint() => RecordingNotesHotkey
         ? _hotkeyRecordingHint ?? "Hold Ctrl, Alt, Shift or Win and press a key. Esc cancels."

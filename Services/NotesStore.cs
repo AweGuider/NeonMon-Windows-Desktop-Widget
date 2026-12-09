@@ -12,7 +12,7 @@ internal static class NotesStore
         Converters = { new JsonStringEnumConverter() }
     };
 
-    private static readonly string NotesPath = Path.Combine(
+    internal static readonly string NotesPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NeonMon", "notes.json");
 
     // A file that cannot be read is moved aside rather than overwritten by the next save, so notes are never lost to a parse error.

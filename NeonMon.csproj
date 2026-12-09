@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <None Include="tools\neonmon-statusline.js" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="tools\skills\neonmon-notes\SKILL.md" CopyToOutputDirectory="PreserveNewest" />
     <None Include="THIRD-PARTY-NOTICES.md" CopyToOutputDirectory="PreserveNewest" />
     <EmbeddedResource Include="Assets\*.png" />
     <EmbeddedResource Include="Assets\Sounds\*.wav" />

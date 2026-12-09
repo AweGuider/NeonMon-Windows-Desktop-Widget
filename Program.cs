@@ -83,6 +83,11 @@ internal static class Program
         using var bridge = new MetricsBridge(() => telemetry.Latest, () => quota.Latest, () => settings.HtmlBridgeAllowedOrigins);
         using var updates = new UpdateChecker(() => settings.CheckForUpdates, Application.ProductVersion);
         var crashes = instance is null ? null : new CrashLog(CrashLog.DefaultDirectory, Application.ProductVersion);
+        if (instance is not null)
+        {
+            NotesAgentSkill.Refresh();
+        }
+
         if (crashes is not null)
         {
             WatchForCrashes(crashes);
@@ -300,6 +305,11 @@ internal static class Program
                 if (!SelfTestCrashLog())
                 {
                     return 22;
+                }
+
+                if (!SelfTestNotesAgentSkill())
+                {
+                    return 23;
                 }
 
                 if (!SelfTestProblemReport())
@@ -876,6 +886,44 @@ internal static class Program
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern nint SendMessage(nint window, int message, nint wParam, nint lParam);
+
+    // Installs into a temporary home: both folders get the shipped file with the real notes path, and removing it keeps
+    // the user's own files there.
+    private static bool SelfTestNotesAgentSkill()
+    {
+        var home = Path.Combine(Path.GetTempPath(), $"neonmon-selftest-{Guid.NewGuid():N}");
+        try
+        {
+            if (NotesAgentSkill.SourcePath() is not { } source || !File.ReadAllText(source).ReplaceLineEndings("\n").StartsWith("---\nname: neonmon-notes\n", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            const string notes = @"D:\Profile\AppData\Local\NeonMon\notes.json";
+            var installed = NotesAgentSkill.Install(source, home, notes) is null && NotesAgentSkill.IsInstalled(home)
+                && NotesAgentSkill.Targets(home).All(target => File.ReadAllText(target) is var text
+                    && text.Contains($"File: `{notes}`", StringComparison.Ordinal) && !text.Contains("%LOCALAPPDATA%", StringComparison.Ordinal));
+            var own = Path.Combine(Path.GetDirectoryName(NotesAgentSkill.Targets(home)[0])!, "mine.md");
+            File.WriteAllText(own, "mine");
+            var removed = NotesAgentSkill.Remove(home) is null && !NotesAgentSkill.IsInstalled(home) && File.Exists(own)
+                && !Directory.Exists(Path.GetDirectoryName(NotesAgentSkill.Targets(home)[1]));
+            return installed && removed;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(home, recursive: true);
+            }
+            catch
+            {
+            }
+        }
+    }
 
     // Connects in a temporary folder: other settings and their text survive, the old file is backed up, and the
     // status line is replaced; a file with comments is refused untouched.

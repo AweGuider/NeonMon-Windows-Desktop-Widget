@@ -18,6 +18,7 @@ Read only. Never write, move or rename `notes.json`: the running NeonMon keeps n
 ## Sort
 
 - Related: the note names the current project, repo or folder, its features or files, or what the user asked about. Project instructions (`AGENTS.md`, `CLAUDE.md`) may say which colour marks this project's notes; follow them.
+- A `#word` in a note is a tag, such as `#neonmon`; it can mark the whole note or one paragraph. A tag that names the project is the surest sign a note belongs to it.
 - List notes you are not sure about as "unsure", and every other note in one short line.
 - With no project context (for example a home folder), list all open notes briefly, grouped by topic.
 

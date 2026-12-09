@@ -39,6 +39,24 @@ internal static partial class NoteMarkdown
         return (match.Value, match.Groups[1].Value + bullet + match.Groups[5].Value);
     }
 
+    // A tag is '#' and a word that starts with a letter, so headings ("# x"), issue numbers ("#3"), escapes ("\#x")
+    // and link anchors ("page#part") never count.
+    [GeneratedRegex(@"(?<![\p{L}\p{N}_#&/\\])#(\p{L}[\p{L}\p{N}_-]{0,31})(?![\p{L}\p{N}_])")]
+    private static partial Regex TagPattern();
+
+    // Each tag once, in the order it first appears, spelled as it first appears.
+    internal static List<string> Tags(string text) =>
+        [.. TagPattern().Matches(text).Select(match => match.Groups[1].Value.TrimEnd('-', '_'))
+            .Where(tag => tag.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase)];
+
+    // Where each tag sits in the text, '#' included, for drawing it as a chip.
+    internal static IEnumerable<(int Start, int Length)> TagRanges(string text) =>
+        TagPattern().Matches(text).Select(match => (match.Index, 1 + match.Groups[1].Value.TrimEnd('-', '_').Length)).Where(range => range.Item2 > 1);
+
+    // A line that holds tags and nothing else; previews leave it out, since the card shows its tags as chips.
+    internal static bool IsTagLine(string line) =>
+        TagPattern().IsMatch(line) && TagPattern().Replace(line, "").Trim().Length == 0;
+
     // The most a note saves, counting each line break as one character.
     internal const int MaxLength = 4000;
 

@@ -881,7 +881,10 @@ internal static class Program
             && NotesPulseForm.CountText(5000, -1000, true) == "\u22121K"
             && NotesPulseForm.CountText(5550, -1550, true) == "\u22121.5K"
             && NotesPulseForm.CountText(3875, 125, false) == "3,875";
-        return model && loaded && typed && plain && tag && numbered && ended && bulleted && styled && limit && byAction && counts;
+        var tags = NoteMarkdown.Tags("# Title\nFix #NeonMon and #ui-polish, see #3, page#part, \\#not, ##x\n#neonmon #Bug") is ["NeonMon", "ui-polish", "Bug"]
+            && NoteMarkdown.IsTagLine("  #neonmon #bug ") && !NoteMarkdown.IsTagLine("Fix #bug") && !NoteMarkdown.IsTagLine("# Title")
+            && new Note { Text = "#work\nCall the bank" }.Headline == "Call the bank";
+        return model && loaded && typed && plain && tag && numbered && ended && bulleted && styled && limit && byAction && counts && tags;
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]

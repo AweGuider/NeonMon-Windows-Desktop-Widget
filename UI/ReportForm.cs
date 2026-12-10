@@ -420,7 +420,7 @@ internal sealed class ReportForm : Form
         {
             NewGroup();
             Label("Where");
-            Chips("area", ["Whole app", "System", "Quota", "Launcher", "Notes"], _report.Area, false, value => _report.Area = value);
+            Chips("area", ["Whole app", "System", "Quota", "Launcher", "Notes"], _report.Area, true, value => _report.Area = value);
             NewGroup();
             Label("How often");
             Chips("often", ProblemReport.Frequencies, _report.Frequency, true, value => _report.Frequency = value);

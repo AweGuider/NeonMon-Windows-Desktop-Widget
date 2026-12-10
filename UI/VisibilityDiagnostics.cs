@@ -55,7 +55,8 @@ internal static class VisibilityDiagnostics
             text.AppendLine($"{name}: enabled {form.Settings.Enabled} visible {form.Visible} shown-to-windows {IsWindowVisible(handle)} "
                 + $"cloaked {IsCloaked(handle)} topmost {(exStyle & WsExTopmost) != 0} state {form.State} animating {form.Animating} dpi {form.DeviceDpi}");
             text.AppendLine($"  bounds {Format(actual)} expected {Format(form.ExpectedBounds)} on-monitor {OnMonitorPercent(actual)}% "
-                + $"dock {form.Settings.DockEdge} offset {form.Settings.DockOffset:0.000} follow-mouse {form.Settings.FollowMouse} "
+                + $"dock {form.Settings.DockEdge}{(form.Settings.ChosenDockEdge is { } chosen && chosen != form.Settings.DockEdge ? $" (chose {chosen})" : "")} "
+                + $"shared-edge {form.OnSharedEdge} offset {form.Settings.DockOffset:0.000} follow-mouse {form.Settings.FollowMouse} "
                 + $"screen {form.DockScreen.DeviceName} work {Format(form.DockScreen.WorkingArea)}");
             text.AppendLine($"  redraw failures {form.RenderFailures}"
                 + (form.LastRenderFailure is { } failed ? $", last error {form.LastRenderError} at {failed:HH:mm:ss}" : ""));

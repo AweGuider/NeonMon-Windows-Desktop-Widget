@@ -89,6 +89,7 @@ internal static class DiagnosticReport
             text.AppendLine($"CPU {cpu?.GetValue("ProcessorNameString")?.ToString()?.Trim()}, {Environment.ProcessorCount} threads");
         }
 
+        var gpus = new List<string>();
         using (var adapters = Registry.LocalMachine.OpenSubKey(DisplayClass))
         {
             foreach (var name in (adapters?.GetSubKeyNames() ?? []).Where(name => name.Length == 4 && name.All(char.IsAsciiDigit)))
@@ -98,13 +99,19 @@ internal static class DiagnosticReport
                     using var adapter = adapters!.OpenSubKey(name);
                     if (adapter?.GetValue("DriverDesc") is string description)
                     {
-                        text.AppendLine($"GPU {description}, driver {adapter.GetValue("DriverVersion")}");
+                        gpus.Add($"GPU {description}, driver {adapter.GetValue("DriverVersion")}");
                     }
                 }
                 catch (Exception exception) when (exception is System.Security.SecurityException or UnauthorizedAccessException)
                 {
                 }
             }
+        }
+
+        // Remote sessions add one display adapter per connection, all alike.
+        foreach (var gpu in gpus.GroupBy(line => line))
+        {
+            text.AppendLine(gpu.Count() > 1 ? $"{gpu.Key} x{gpu.Count()}" : gpu.Key);
         }
 
         var memory = new NativeMethods.MemoryStatusEx();

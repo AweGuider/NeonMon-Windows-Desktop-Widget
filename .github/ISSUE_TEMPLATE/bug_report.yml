@@ -12,6 +12,11 @@ body:
     attributes:
       label: What happened?
       description: What were you doing, and what did you expect instead?
+  - type: markdown
+    attributes:
+      value: |
+        ---
+        **Reporting here on GitHub?** Pick from these three lists. NeonMon reports fill in the matching fields further down instead.
   - type: dropdown
     id: area
     attributes:
@@ -39,6 +44,27 @@ body:
         - Every time
         - Sometimes
         - Once
+  - type: markdown
+    attributes:
+      value: |
+        ---
+        **Filled in by NeonMon.** GitHub can't preselect the lists above from a link, so NeonMon writes its answers here. Reporting here? Leave these empty.
+  - type: input
+    id: neonmon-area
+    attributes:
+      label: Area (from NeonMon)
+  - type: input
+    id: neonmon-impact
+    attributes:
+      label: How bad is it? (from NeonMon)
+  - type: input
+    id: neonmon-frequency
+    attributes:
+      label: How often? (from NeonMon)
+  - type: markdown
+    attributes:
+      value: |
+        ---
   - type: input
     id: version
     attributes:

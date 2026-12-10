@@ -9,6 +9,7 @@ internal enum FlightSource
     App,
     Display,
     Pulse,
+    Layout,
     Codex,
     CodexLog,
     ClaudeStatusline,
@@ -46,7 +47,11 @@ internal enum FlightCode
     Failed,
     SampleFailed,
     SensorFailed,
-    EventLogFailed
+    EventLogFailed,
+    TurnedOn,
+    TurnedOff,
+    EdgeChosen,
+    MovedToFreeEdge
 }
 
 // The last few hundred events, in memory only, for a diagnostics snapshot. An entry is a code and a number, never
@@ -61,6 +66,9 @@ internal static class FlightRecorder
     private static readonly List<Entry> Entries = new(MaxEntries);
     private static readonly Queue<(DateTime At, long PrivateMb)> Memory = new();
     private static long _nextMemory;
+
+    // Layout events carry the pulse's place in this list instead of its name.
+    internal static string[] PulseNames { get; set; } = [];
 
     // A source that keeps reporting the same thing extends its last entry, so polling never pushes other events out.
     public static void Add(FlightSource source, FlightCode code, int? number = null)
@@ -128,7 +136,9 @@ internal static class FlightRecorder
                 }
 
                 text.Append($" {entry.Source} {entry.Code}");
-                text.AppendLine(entry.Number is { } number ? $" {number}" : "");
+                text.AppendLine(entry.Number is not { } number ? ""
+                    : entry.Source == FlightSource.Layout && number >= 0 && number < PulseNames.Length ? $" {PulseNames[number]}"
+                    : $" {number}");
             }
 
             return text.Length == 0 ? "none" : text.ToString().TrimEnd();

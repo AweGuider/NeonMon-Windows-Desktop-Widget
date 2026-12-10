@@ -44,7 +44,11 @@ internal sealed class Note
     [JsonIgnore]
     public string? Title => NoteMarkdown.Parse(Text).FirstOrDefault(line => line.Level > 0 && line.Text.Trim().Length > 0).Text?.Trim();
 
-    // What names the note in one line: its title, or else its first line.
+    // Tags live in the text as #words; nothing else stores them.
+    [JsonIgnore]
+    public List<string> Tags => NoteMarkdown.Tags(Text);
+
+    // What names the note in one line: its title, or else its first line that is not only tags.
     [JsonIgnore]
     public string Headline
     {
@@ -55,9 +59,9 @@ internal sealed class Note
                 return title;
             }
 
-            var text = Text.TrimStart();
-            var end = text.IndexOfAny(['\r', '\n']);
-            return NoteMarkdown.ParseLine(end < 0 ? text : text[..end]).Text;
+            var lines = Text.TrimStart().Split('\n').Select(line => line.TrimEnd('\r'));
+            var first = lines.FirstOrDefault(line => line.Trim().Length > 0 && !NoteMarkdown.IsTagLine(line)) ?? lines.First();
+            return NoteMarkdown.ParseLine(first).Text;
         }
     }
 
@@ -86,9 +90,9 @@ internal sealed class NotesData
         Notes =
         [
             new() { Text = "Call dentist before Fri", Color = NoteColor.Amber, Pinned = true, Created = now.AddDays(-3), Edited = now.AddHours(-2) },
-            new() { Text = "# Release checklist\ndotnet build -c Release -o C:\\tmp\\nm\nthen run --self-test and check exit 0\n## Renders\nrender before and after\ncompare every view", Color = NoteColor.Cyan, Created = now.AddDays(-2), Edited = now.AddDays(-1) },
-            new() { Text = "Milk, eggs, coffee beans", Created = now.AddDays(-1), Edited = now.AddDays(-1) },
-            new() { Text = "Idea: weekly quota recap in Results, with the best week and the longest streak", Color = NoteColor.Violet, Created = now.AddDays(-5), Edited = now.AddDays(-3) },
+            new() { Text = "# Release checklist\ndotnet build -c Release -o C:\\tmp\\nm\nthen run --self-test and check exit 0\n## Renders\nrender before and after\ncompare every view\n#work #release", Color = NoteColor.Cyan, Created = now.AddDays(-2), Edited = now.AddDays(-1) },
+            new() { Text = "Milk, eggs, coffee beans #home", Created = now.AddDays(-1), Edited = now.AddDays(-1) },
+            new() { Text = "Idea: weekly quota recap in Results, with the best week and the longest streak #ideas", Color = NoteColor.Violet, Created = now.AddDays(-5), Edited = now.AddDays(-3) },
             new() { Text = "Renew domain (expires 3 Dec)", Color = NoteColor.Red, Created = now.AddDays(-6), Edited = now.AddDays(-4) },
             new() { Text = "Gift ideas for the holidays", Created = now.AddDays(-8), Edited = now.AddDays(-6) },
             new() { Text = "Wi-Fi guest: ask at the front desk", Color = NoteColor.Ice, Created = now.AddDays(-20), Edited = now.AddDays(-14) },

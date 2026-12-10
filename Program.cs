@@ -83,6 +83,11 @@ internal static class Program
         using var bridge = new MetricsBridge(() => telemetry.Latest, () => quota.Latest, () => settings.HtmlBridgeAllowedOrigins);
         using var updates = new UpdateChecker(() => settings.CheckForUpdates, Application.ProductVersion);
         var crashes = instance is null ? null : new CrashLog(CrashLog.DefaultDirectory, Application.ProductVersion);
+        if (instance is not null)
+        {
+            NotesAgentSkill.Refresh();
+        }
+
         if (crashes is not null)
         {
             WatchForCrashes(crashes);
@@ -307,6 +312,11 @@ internal static class Program
                 if (!SelfTestCrashLog())
                 {
                     return 22;
+                }
+
+                if (!SelfTestNotesAgentSkill())
+                {
+                    return 23;
                 }
 
                 if (!SelfTestProblemReport())
@@ -800,10 +810,13 @@ internal static class Program
         var link = url.Length <= ProblemReport.MaxUrl && Uri.TryCreate(url, UriKind.Absolute, out _)
             && url.Contains("title=Notes%20%26%20tabs%20%231", StringComparison.Ordinal) && url.Contains("area=Notes%20pulse", StringComparison.Ordinal)
             && url.Contains("report%20file", StringComparison.Ordinal) && !url.Contains(contact, StringComparison.Ordinal)
+            && url.Contains("neonmon-area=Notes%20pulse", StringComparison.Ordinal)
             && !url.Contains("version=", StringComparison.Ordinal);
         var fallback = new ProblemReport { Area = 4 };
         var title = !fallback.Ready && fallback.EffectiveTitle == "Notes pulse: problem"
-            && new ProblemReport { Details = "first\nsecond" }.EffectiveTitle == "first";
+            && new ProblemReport { Details = "first\nsecond" }.EffectiveTitle == "first"
+            && new ProblemReport().EffectiveTitle == "NeonMon: problem"
+            && new ProblemReport { Impact = 1 }.IssueUrl("https://github.com/owner/repo", "0.0.0").Contains("&neonmon-impact=Can%27t%20use%20it", StringComparison.Ordinal);
 
         var folder = Path.Combine(Path.GetTempPath(), $"NeonMon-report-test-{Environment.ProcessId}");
         try
@@ -970,11 +983,52 @@ internal static class Program
             && NotesPulseForm.CountText(5000, -1000, true) == "\u22121K"
             && NotesPulseForm.CountText(5550, -1550, true) == "\u22121.5K"
             && NotesPulseForm.CountText(3875, 125, false) == "3,875";
-        return model && loaded && typed && plain && tag && numbered && ended && bulleted && styled && limit && byAction && counts;
+        var tags = NoteMarkdown.Tags("# Title\nFix #NeonMon and #ui-polish, see #3, page#part, \\#not, ##x\n#neonmon #Bug") is ["NeonMon", "ui-polish", "Bug"]
+            && NoteMarkdown.IsTagLine("  #neonmon #bug ") && !NoteMarkdown.IsTagLine("Fix #bug") && !NoteMarkdown.IsTagLine("# Title")
+            && new Note { Text = "#work\nCall the bank" }.Headline == "Call the bank";
+        return model && loaded && typed && plain && tag && numbered && ended && bulleted && styled && limit && byAction && counts && tags;
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern nint SendMessage(nint window, int message, nint wParam, nint lParam);
+
+    // Installs into a temporary home: both folders get the shipped file with the real notes path, and removing it keeps
+    // the user's own files there.
+    private static bool SelfTestNotesAgentSkill()
+    {
+        var home = Path.Combine(Path.GetTempPath(), $"neonmon-selftest-{Guid.NewGuid():N}");
+        try
+        {
+            if (NotesAgentSkill.SourcePath() is not { } source || !File.ReadAllText(source).ReplaceLineEndings("\n").StartsWith("---\nname: neonmon-notes\n", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            const string notes = @"D:\Profile\AppData\Local\NeonMon\notes.json";
+            var installed = NotesAgentSkill.Install(source, home, notes) is null && NotesAgentSkill.IsInstalled(home)
+                && NotesAgentSkill.Targets(home).All(target => File.ReadAllText(target) is var text
+                    && text.Contains($"File: `{notes}`", StringComparison.Ordinal) && !text.Contains("%LOCALAPPDATA%", StringComparison.Ordinal));
+            var own = Path.Combine(Path.GetDirectoryName(NotesAgentSkill.Targets(home)[0])!, "mine.md");
+            File.WriteAllText(own, "mine");
+            var removed = NotesAgentSkill.Remove(home) is null && !NotesAgentSkill.IsInstalled(home) && File.Exists(own)
+                && !Directory.Exists(Path.GetDirectoryName(NotesAgentSkill.Targets(home)[1]));
+            return installed && removed;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(home, recursive: true);
+            }
+            catch
+            {
+            }
+        }
+    }
 
     // Connects in a temporary folder: other settings and their text survive, the old file is backed up, and the
     // status line is replaced; a file with comments is refused untouched.
@@ -1284,7 +1338,7 @@ internal static class Program
             && LauncherTargets.DefaultName(@"D:\Notes.txt") == "Notes.txt"
             && LauncherTargets.DefaultName(@"D:\Projects\") == "Projects"
             && LauncherTargets.DefaultName("shell:Downloads") == "Downloads"
-            && new LauncherSettings().Enabled == false
+            && new LauncherSettings().Enabled && new NotesSettings().Enabled
             && LauncherSettings.Capacity(WidgetSize.Small) == 12 && LauncherSettings.Capacity(WidgetSize.Large) == 24
             && LauncherSettings.MaxEntries == 24
             && LauncherSettings.OverflowNotice(WidgetSize.Small, 12) is null
@@ -1306,7 +1360,21 @@ internal static class Program
             && X(0.55, Span(400, 500)) is >= 500 and <= 501
             && X(0.5, Span(400, 500), Span(520, 620)) is >= 299 and <= 300
             && X(250 / 900.0, Span(200, 300), Span(420, 520)) is >= 300 and <= 301
-            && X(0.5, Span(0, 450), Span(450, 1000)) is null;
+            && X(0.5, Span(0, 450), Span(450, 1000)) is null
+            && SelfTestFreeEdges();
+    }
+
+    // A portrait monitor left of a 4K primary, with monitors beside both: their touching edges are not free.
+    private static bool SelfTestFreeEdges()
+    {
+        Rectangle portrait = new(-1200, 62, 1200, 1920), primary = new(0, 0, 3840, 2160), right = new(3840, 766, 1920, 1200), left = new(-3120, 609, 1920, 1200);
+        Rectangle Work(Rectangle bounds) => bounds with { Height = bounds.Height - 30 };
+        return WidgetForm.FreeEdge(portrait, Work(portrait), DockEdge.Right, 0.5, [primary, right, left]) == DockEdge.Top
+            && WidgetForm.FreeEdge(primary, Work(primary), DockEdge.Right, 0.5, [portrait, right, left]) == DockEdge.Top
+            && WidgetForm.FreeEdge(right, Work(right), DockEdge.Right, 0.5, [portrait, primary, left]) == DockEdge.Right
+            && WidgetForm.FreeEdge(primary, Work(primary), DockEdge.Bottom, 0.5, [portrait, right, left]) == DockEdge.Bottom
+            && WidgetForm.FreeEdge(primary, Work(primary), DockEdge.Left, 0.5, []) == DockEdge.Left
+            && WidgetForm.EdgeShared(portrait, Work(portrait), DockEdge.Right, 0.5, [primary]);
     }
 
     // Every cue has an embedded 48 kHz mono clip that stays short, and only hover and click play by default.

@@ -29,6 +29,7 @@ internal sealed class NeonMonContext : ApplicationContext
     private readonly ContextMenuStrip _launcherPillMenu;
     private readonly LauncherSettings _launcherSettings;
     private readonly bool _launcherSettingsCreated;
+    private readonly bool _notesSettingsCreated;
     private readonly ContextMenuStrip _notesMenu;
     private readonly ContextMenuStrip _focusMenu;
     private readonly ContextMenuStrip _trayMenu;
@@ -47,6 +48,8 @@ internal sealed class NeonMonContext : ApplicationContext
     private (IReadOnlyList<DiagnosticSection> Sections, DateTime At)? _pendingReport;
     private bool _kofiThanked;
     private float _kofiOpacity = 1;
+    // Read when Settings opens or gets focus, since the switch is drawn on every paint and the files can change outside NeonMon.
+    private bool _notesSkillInstalled;
     private System.Windows.Forms.Timer? _kofiTimer;
     private bool _recordingHotkey;
     private HotkeyTarget _recordingTarget;
@@ -99,6 +102,7 @@ internal sealed class NeonMonContext : ApplicationContext
         _launcherSettingsCreated = settings.Launcher is null;
         _launcherSettings = settings.Launcher ??= new LauncherSettings { DockEdge = settings.DockEdge, DockOffset = 0.2 };
         _launcherSettings.Normalize();
+        _notesSettingsCreated = settings.Notes is null;
         _notesSettings = settings.Notes ??= new NotesSettings();
         _focusSettings = settings.Focus ??= new FocusSettings();
         _sounds = new InteractionSounds(() => Audio);
@@ -118,6 +122,7 @@ internal sealed class NeonMonContext : ApplicationContext
         FocusForm = new FocusPulseForm(_focusSettings, SaveSettings) { StyleMenu = ApplyMenuStyle };
         _pulses = [(SystemForm, "System pulse"), (QuotaForm, "Quota pulse"), (LauncherForm, "Launcher pulse"), (NotesForm, "Notes pulse"),
             (FocusForm, "Focus pulse")];
+        FlightRecorder.PulseNames = [.. _pulses.Select(pulse => pulse.Name)];
         _forms = [.. _pulses.Select(pulse => pulse.Form)];
         UpdateNotesHotkeyText();
         _groupReveal = new GroupReveal(() => Forms);
@@ -127,6 +132,7 @@ internal sealed class NeonMonContext : ApplicationContext
             form.RevealStateChanged += OnRevealStateChanged;
             form.LayoutCommitted += ResolveSpacing;
             form.PulseName = Pulses.First(pulse => ReferenceEquals(pulse.Form, form)).Name;
+            form.PulseIndex = Array.FindIndex(Pulses, pulse => ReferenceEquals(pulse.Form, form));
             form.TurnOffRequested += () => SetPulseEnabled(form, false);
             form.NoticeRequested += ShowNotice;
             form.SoundRequested += PlaySound;
@@ -231,9 +237,17 @@ internal sealed class NeonMonContext : ApplicationContext
         }
 
         _quota.Start();
+        foreach (var (form, created) in new (WidgetForm, bool)[] { (QuotaForm, _quotaSettingsCreated), (LauncherForm, _launcherSettingsCreated), (NotesForm, _notesSettingsCreated) })
+        {
+            if (created)
+            {
+                form.DockToFreeEdge();
+            }
+        }
+
         ShowStrips();
 
-        if (_quotaSettingsCreated || _launcherSettingsCreated)
+        if (_quotaSettingsCreated || _launcherSettingsCreated || _notesSettingsCreated)
         {
             SaveSettings();
         }
@@ -738,7 +752,7 @@ internal sealed class NeonMonContext : ApplicationContext
             return;
         }
 
-        OpenReport(sections, 0, DateTime.Now);
+        OpenReport(sections, -1, DateTime.Now);
     }
 
     // Once for each crash, and never over a fullscreen app.
@@ -807,14 +821,13 @@ internal sealed class NeonMonContext : ApplicationContext
         }
 
         _pendingReport = null;
-        OpenReport(pending.Sections, 0, pending.At);
+        OpenReport(pending.Sections, -1, pending.At);
     }
 
-    private void OpenReportFromMenu(WidgetForm? pulse)
+    private void OpenReportFromMenu()
     {
         var inputs = _menuInputs ?? DiagnosticInputs("menu");
-        var area = pulse is null ? 0 : Array.FindIndex(Pulses, entry => ReferenceEquals(entry.Form, pulse)) + 1;
-        OpenReport(DiagnosticReport.Build(inputs), area, _menuInputs is null ? DateTime.Now : _menuCapturedAt);
+        OpenReport(DiagnosticReport.Build(inputs), -1, _menuInputs is null ? DateTime.Now : _menuCapturedAt);
     }
 
     private void OpenReport(IReadOnlyList<DiagnosticSection> sections, int area, DateTime capturedAt, CrashRecord? crash = null)
@@ -990,7 +1003,7 @@ internal sealed class NeonMonContext : ApplicationContext
         menu.Items.Add(pulses);
         menu.Items.Add("Settings…", null, (_, _) => ShowSettings());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(new BugMenuItem(ReportHotkeyText, (_, _) => OpenReportFromMenu(pulse)));
+        menu.Items.Add(new BugMenuItem(ReportHotkeyText, (_, _) => OpenReportFromMenu()));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => Exit());
     }
@@ -1025,12 +1038,14 @@ internal sealed class NeonMonContext : ApplicationContext
         _kofiOpacity = 1;
         RefreshStartupState();
         RefreshCliAvailability();
+        _notesSkillInstalled = NotesAgentSkill.IsInstalled();
         _settingsForm = new SettingsForm(BuildSettingsPages, _trayIcon)
         {
             LauncherDrop = (targets, at) => AddLauncherEntries([.. targets.Select(target => (target, LauncherTargets.DefaultName(target)))], at)
         };
         _settingsForm.Activated += (_, _) =>
         {
+            _notesSkillInstalled = NotesAgentSkill.IsInstalled();
             RefreshCliAvailability();
             RefreshVersions();
         };
@@ -1060,6 +1075,7 @@ internal sealed class NeonMonContext : ApplicationContext
         if (sampleStatusLine is null)
         {
             RefreshStartupState();
+            _notesSkillInstalled = NotesAgentSkill.IsInstalled();
         }
         using var form = new SettingsForm(BuildSettingsPages, _trayIcon);
         form.SavePreview(path, page);
@@ -1652,7 +1668,7 @@ internal sealed class NeonMonContext : ApplicationContext
         });
     }
 
-    private void OpenReportFromSettings() => OpenReport(DiagnosticReport.Build(DiagnosticInputs("settings")), 0, DateTime.Now);
+    private void OpenReportFromSettings() => OpenReport(DiagnosticReport.Build(DiagnosticInputs("settings")), -1, DateTime.Now);
 
     private static string UninstallerPath => Path.Combine(AppContext.BaseDirectory, "unins000.exe");
 
@@ -1999,8 +2015,29 @@ internal sealed class NeonMonContext : ApplicationContext
         .. IsDefaultNotesHotkey
             ? Array.Empty<SettingsRow>()
             : [new ActionRow("Default", () => HotkeyWindow.Describe(NotesSettings.DefaultHotkeyModifiers, NotesSettings.DefaultHotkeyKey),
-                "Reset", ResetNotesHotkey)]
+                "Reset", ResetNotesHotkey)],
+        new SectionRow("Claude Code and Codex", "Say \"check my notes\" in any project. They only read, never change notes."),
+        new ToggleRow("Let them read my notes", () => _notesSkillInstalled, SetNotesSkill,
+            "Adds a neonmon-notes skill to .claude\\skills and .agents\\skills.")
     ];
+
+    private void SetNotesSkill(bool on)
+    {
+        var error = !on ? NotesAgentSkill.Remove()
+            : NotesAgentSkill.SourcePath() is { } source ? NotesAgentSkill.Install(source)
+            : "The notes skill is missing next to NeonMon.exe.";
+        _notesSkillInstalled = NotesAgentSkill.IsInstalled();
+        if (error is not null)
+        {
+            ShowNotice(error);
+        }
+        else
+        {
+            PlaySound(SoundCue.Success);
+        }
+
+        _settingsForm?.Invalidate();
+    }
 
     private string? NotesHotkeyHint() => RecordingNotesHotkey
         ? _hotkeyRecordingHint ?? "Hold Ctrl, Alt, Shift or Win and press a key. Esc cancels."
@@ -2273,6 +2310,12 @@ internal sealed class NeonMonContext : ApplicationContext
         }
 
         form.Settings.Enabled = enabled;
+        FlightRecorder.Add(FlightSource.Layout, enabled ? FlightCode.TurnedOn : FlightCode.TurnedOff, form.PulseIndex);
+        if (enabled)
+        {
+            form.DockToFreeEdge();
+        }
+
         SaveSettings();
         UpdateQuotaWork();
         ApplyNotesHotkey();
@@ -2286,6 +2329,7 @@ internal sealed class NeonMonContext : ApplicationContext
         {
             form.Show();
             ArrangePulses();
+            form.BeginInvoke(form.PeekBriefly);
         }
     }
 
@@ -2679,7 +2723,7 @@ internal sealed class NeonMonContext : ApplicationContext
             return;
         }
 
-        foreach (var other in Others(form).Where(other => other.Visible && other.State != RevealState.Hidden && !other.Settings.KeepOpen))
+        foreach (var other in Others(form).Where(other => other.Visible && other.State != RevealState.Hidden && !other.Settings.KeepOpen && !other.Glimpsing))
         {
             other.SetRevealState(RevealState.Hidden);
         }

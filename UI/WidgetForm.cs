@@ -39,6 +39,8 @@ internal abstract class WidgetForm : Form
     private readonly System.Windows.Forms.Timer _collapseTimer;
     private readonly System.Windows.Forms.Timer _hoverTimer;
     private readonly System.Windows.Forms.Timer _dwellTimer;
+    private readonly System.Windows.Forms.Timer _glimpseTimer = new() { Interval = 3000 };
+    private bool _glimpsing;
     private readonly ToolTip _toolTip;
     private readonly Dictionary<WidgetSize, Rectangle> _sizeHitAreas = [];
     private Rectangle _dockHitArea;
@@ -120,6 +122,7 @@ internal abstract class WidgetForm : Form
             TextRenderer.DrawText(args.Graphics, args.ToolTipText, TooltipFont, new Point(TooltipPadX, TooltipPadY), Foreground, TextFormatFlags.NoPadding);
         };
 
+        _glimpseTimer.Tick += (_, _) => EndGlimpse();
         _hoverTimer = new System.Windows.Forms.Timer { Interval = HiddenHoverInterval };
         _hoverTimer.Tick += (_, _) => EvaluatePointerState();
         _dwellTimer = new System.Windows.Forms.Timer { Interval = RevealDwell };
@@ -172,6 +175,8 @@ internal abstract class WidgetForm : Form
 
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal string PulseName { get; set; } = "this pulse";
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal int PulseIndex { get; set; }
     internal RevealState State => _state;
     internal Screen DockScreen => _dockScreen;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -355,6 +360,8 @@ internal abstract class WidgetForm : Form
     internal void SetDockEdge(DockEdge edge)
     {
         Settings.DockEdge = edge;
+        Settings.ChosenDockEdge = edge;
+        FlightRecorder.Add(FlightSource.Layout, FlightCode.EdgeChosen, PulseIndex);
         LayoutCommitted?.Invoke(this);
         SaveSettings();
         SetRevealState(_state, true);
@@ -390,6 +397,7 @@ internal abstract class WidgetForm : Form
     private void MoveToScreen(Screen screen)
     {
         _dockScreen = screen;
+        DockToFreeEdge();
         LayoutCommitted?.Invoke(this);
         if (!IsHandleCreated)
         {
@@ -823,6 +831,94 @@ internal abstract class WidgetForm : Form
             Bounds = _animationTarget;
             ApplyWindowRegion();
         }
+    }
+
+    // Peeks for a moment where the pulse docks, so turning it on shows where it went.
+    internal void PeekBriefly()
+    {
+        if (_state != RevealState.Hidden || !Visible || !CanRevealNow())
+        {
+            return;
+        }
+
+        _glimpsing = true;
+        PeekHeld = true;
+        SetRevealState(RevealState.Peek);
+        _glimpseTimer.Stop();
+        _glimpseTimer.Start();
+    }
+
+    private void EndGlimpse()
+    {
+        _glimpseTimer.Stop();
+        if (!_glimpsing)
+        {
+            return;
+        }
+
+        _glimpsing = false;
+        PeekHeld = false;
+        if (_state == RevealState.Peek && !GetHoverBounds().Contains(Cursor.Position) && !IsMenuVisible && !HoldsOpen)
+        {
+            SetRevealState(RevealState.Hidden);
+        }
+    }
+
+    internal bool Glimpsing => _glimpsing;
+
+    internal bool OnSharedEdge => EdgeShared(_dockScreen.Bounds, _dockScreen.WorkingArea, Settings.DockEdge, Settings.DockOffset, OtherScreens());
+
+    // The pointer passes over an edge that another monitor touches, so a hidden tab there is easy to miss. The pulse
+    // docks to its chosen edge where that is free, else to the first free edge of its monitor. Returns whether it moved.
+    internal bool DockToFreeEdge()
+    {
+        var chosen = Settings.ChosenDockEdge ?? Settings.DockEdge;
+        var edge = FreeEdge(_dockScreen.Bounds, _dockScreen.WorkingArea, chosen, Settings.DockOffset, OtherScreens());
+        if (edge == Settings.DockEdge)
+        {
+            return false;
+        }
+
+        Settings.ChosenDockEdge = chosen;
+        Settings.DockEdge = edge;
+        FlightRecorder.Add(FlightSource.Layout, FlightCode.MovedToFreeEdge, PulseIndex);
+        SaveSettings();
+        return true;
+    }
+
+    private List<Rectangle> OtherScreens() =>
+        [.. Screen.AllScreens.Where(screen => screen.DeviceName != _dockScreen.DeviceName).Select(screen => screen.Bounds)];
+
+    internal static DockEdge FreeEdge(Rectangle bounds, Rectangle area, DockEdge chosen, double offset, IReadOnlyList<Rectangle> others)
+    {
+        var opposite = chosen switch
+        {
+            DockEdge.Top => DockEdge.Bottom,
+            DockEdge.Bottom => DockEdge.Top,
+            DockEdge.Left => DockEdge.Right,
+            _ => DockEdge.Left
+        };
+        DockEdge[] order = [chosen, opposite, DockEdge.Top, DockEdge.Bottom, DockEdge.Left, DockEdge.Right];
+        return order.FirstOrDefault(edge => !EdgeShared(bounds, area, edge, offset, others), chosen);
+    }
+
+    // Looks just past the monitor at the tab's middle and both its ends.
+    internal static bool EdgeShared(Rectangle bounds, Rectangle area, DockEdge edge, double offset, IReadOnlyList<Rectangle> others)
+    {
+        const int reach = 70;
+        var horizontal = edge is DockEdge.Top or DockEdge.Bottom;
+        var along = horizontal ? area.Left + (int)(area.Width * offset) : area.Top + (int)(area.Height * offset);
+        return new[] { along - reach, along, along + reach }.Any(at =>
+        {
+            var point = edge switch
+            {
+                DockEdge.Top => new Point(at, bounds.Top - 1),
+                DockEdge.Bottom => new Point(at, bounds.Bottom),
+                DockEdge.Left => new Point(bounds.Left - 1, at),
+                _ => new Point(bounds.Right, at)
+            };
+            return others.Any(other => other.Contains(point));
+        });
     }
 
     private Rectangle CalculateBounds(RevealState state) => CalculateBounds(GetTargetSize(state), Settings.DockOffset);
@@ -1708,6 +1804,7 @@ internal abstract class WidgetForm : Form
             _collapseTimer.Dispose();
             _hoverTimer.Dispose();
             _dwellTimer.Dispose();
+            _glimpseTimer.Dispose();
             _toolTip.Dispose();
             _surface?.Dispose();
             DisposeFonts();

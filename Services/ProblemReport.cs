@@ -38,7 +38,7 @@ internal sealed class ProblemReport
     public string Title { get; set; } = "";
     public string Details { get; set; } = "";
     public string Contact { get; set; } = "";
-    public int Area { get; set; }
+    public int Area { get; set; } = -1;
     public int Impact { get; set; } = -1;
     public int Frequency { get; set; } = -1;
     public bool AppNames { get; set; }
@@ -56,7 +56,7 @@ internal sealed class ProblemReport
         get
         {
             var first = Title.Trim() is { Length: > 0 } title ? title : Details.Trim().Split('\n')[0].Trim();
-            return first.Length == 0 ? $"{Areas[Area]}: problem" : first.Length > MaxTitle ? Cut(first, MaxTitle) : first;
+            return first.Length == 0 ? $"{(Area < 0 ? "NeonMon" : Areas[Area])}: problem" : first.Length > MaxTitle ? Cut(first, MaxTitle) : first;
         }
     }
 
@@ -173,7 +173,7 @@ internal sealed class ProblemReport
         var text = new StringBuilder();
         text.AppendLine(EffectiveTitle);
         text.AppendLine();
-        text.AppendLine($"Area: {Areas[Area]}");
+        text.AppendLine($"Area: {(Area < 0 ? "not stated" : Areas[Area])}");
         text.AppendLine($"Impact: {(Impact < 0 ? "not stated" : Impacts[Impact])}");
         text.AppendLine($"How often: {(Frequency < 0 ? "not stated" : Frequencies[Frequency])}");
         if (contact && Contact.Trim().Length > 0)
@@ -268,9 +268,10 @@ internal sealed class ProblemReport
         }
 
         Field("title", EffectiveTitle);
-        Field("area", Areas[Area]);
-        Field("impact", Impact < 0 ? null : Impacts[Impact]);
-        Field("frequency", Frequency < 0 ? null : Frequencies[Frequency]);
+        // GitHub leaves dropdowns empty when they come from a link, so the answers go to their own text fields.
+        Field("neonmon-area", Area < 0 ? null : Areas[Area]);
+        Field("neonmon-impact", Impact < 0 ? null : Impacts[Impact]);
+        Field("neonmon-frequency", Frequency < 0 ? null : Frequencies[Frequency]);
         Field("version", Includes("App") ? version : null);
         var build = Environment.OSVersion.Version.Build;
         Field("windows", Includes("Windows and PC") ? $"Windows {(build >= 22000 ? 11 : 10)}, build {build}" : null);

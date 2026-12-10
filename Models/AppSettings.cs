@@ -8,6 +8,8 @@ internal class StripSettings
     public WidgetSize Size { get; set; } = WidgetSize.Medium;
     public DockEdge DockEdge { get; set; } = DockEdge.Top;
     public double DockOffset { get; set; } = 0.5;
+    // The edge last picked by hand; DockEdge moves off it while it borders another monitor.
+    public DockEdge? ChosenDockEdge { get; set; }
     public bool KeepOpen { get; set; }
     // Older settings saved a GDI name, which only means something in the session that saved it.
     public string? Monitor { get; set; }
@@ -55,7 +57,6 @@ internal sealed class NotesSettings : StripSettings
 {
     public NotesSettings()
     {
-        Enabled = false;
         Size = WidgetSize.Small;
         DockEdge = DockEdge.Right;
     }
@@ -143,12 +144,6 @@ internal sealed record LauncherRemoval(LauncherEntry Entry, bool Always, string 
 
 internal sealed class LauncherSettings : StripSettings
 {
-    // An optional pulse: it starts off until it is turned on.
-    public LauncherSettings()
-    {
-        Enabled = false;
-    }
-
     // Entries stays the store of every entry, so a version without profiles still shows them all.
     public List<LauncherEntry> Entries { get; set; } = [];
     public List<string> Always { get; set; } = [];

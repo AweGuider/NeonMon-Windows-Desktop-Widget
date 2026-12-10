@@ -229,6 +229,18 @@ internal sealed class OverlayTextBox : Form
         }
     }
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Color TagTint
+    {
+        set
+        {
+            if (_box is MarkdownTextBox markdown)
+            {
+                markdown.TagTint = value;
+            }
+        }
+    }
+
     // Asked first when the box would end; true keeps it open.
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Func<OverlayTextEnd, bool>? Intercept { get; set; }
@@ -335,7 +347,8 @@ internal sealed class OverlayTextBox : Form
     {
         if (_options.Multiline)
         {
-            _box.SetBounds(PadX, PadY + _shift, Math.Max(1, Width - 2 * PadX), Math.Max(1, Height - 2 * PadY));
+            var margin = (_box as MarkdownTextBox)?.TagMargin ?? 0;
+            _box.SetBounds(PadX - margin, PadY + _shift, Math.Max(1, Width - 2 * PadX + margin), Math.Max(1, Height - 2 * PadY));
         }
         else
         {

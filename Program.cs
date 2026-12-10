@@ -711,10 +711,13 @@ internal static class Program
         var link = url.Length <= ProblemReport.MaxUrl && Uri.TryCreate(url, UriKind.Absolute, out _)
             && url.Contains("title=Notes%20%26%20tabs%20%231", StringComparison.Ordinal) && url.Contains("area=Notes%20pulse", StringComparison.Ordinal)
             && url.Contains("report%20file", StringComparison.Ordinal) && !url.Contains(contact, StringComparison.Ordinal)
+            && url.Contains("neonmon-area=Notes%20pulse", StringComparison.Ordinal)
             && !url.Contains("version=", StringComparison.Ordinal);
         var fallback = new ProblemReport { Area = 4 };
         var title = !fallback.Ready && fallback.EffectiveTitle == "Notes pulse: problem"
-            && new ProblemReport { Details = "first\nsecond" }.EffectiveTitle == "first";
+            && new ProblemReport { Details = "first\nsecond" }.EffectiveTitle == "first"
+            && new ProblemReport().EffectiveTitle == "NeonMon: problem"
+            && new ProblemReport { Impact = 1 }.IssueUrl("https://github.com/owner/repo", "0.0.0").Contains("&neonmon-impact=Can%27t%20use%20it", StringComparison.Ordinal);
 
         var folder = Path.Combine(Path.GetTempPath(), $"NeonMon-report-test-{Environment.ProcessId}");
         try
@@ -1258,7 +1261,21 @@ internal static class Program
             && X(0.55, Span(400, 500)) is >= 500 and <= 501
             && X(0.5, Span(400, 500), Span(520, 620)) is >= 299 and <= 300
             && X(250 / 900.0, Span(200, 300), Span(420, 520)) is >= 300 and <= 301
-            && X(0.5, Span(0, 450), Span(450, 1000)) is null;
+            && X(0.5, Span(0, 450), Span(450, 1000)) is null
+            && SelfTestFreeEdges();
+    }
+
+    // A portrait monitor left of a 4K primary, with monitors beside both: their touching edges are not free.
+    private static bool SelfTestFreeEdges()
+    {
+        Rectangle portrait = new(-1200, 62, 1200, 1920), primary = new(0, 0, 3840, 2160), right = new(3840, 766, 1920, 1200), left = new(-3120, 609, 1920, 1200);
+        Rectangle Work(Rectangle bounds) => bounds with { Height = bounds.Height - 30 };
+        return WidgetForm.FreeEdge(portrait, Work(portrait), DockEdge.Right, 0.5, [primary, right, left]) == DockEdge.Top
+            && WidgetForm.FreeEdge(primary, Work(primary), DockEdge.Right, 0.5, [portrait, right, left]) == DockEdge.Top
+            && WidgetForm.FreeEdge(right, Work(right), DockEdge.Right, 0.5, [portrait, primary, left]) == DockEdge.Right
+            && WidgetForm.FreeEdge(primary, Work(primary), DockEdge.Bottom, 0.5, [portrait, right, left]) == DockEdge.Bottom
+            && WidgetForm.FreeEdge(primary, Work(primary), DockEdge.Left, 0.5, []) == DockEdge.Left
+            && WidgetForm.EdgeShared(portrait, Work(portrait), DockEdge.Right, 0.5, [primary]);
     }
 
     // Every cue has an embedded 48 kHz mono clip that stays short, and only hover and click play by default.

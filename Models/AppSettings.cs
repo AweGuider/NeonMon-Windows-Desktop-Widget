@@ -8,6 +8,8 @@ internal class StripSettings
     public WidgetSize Size { get; set; } = WidgetSize.Medium;
     public DockEdge DockEdge { get; set; } = DockEdge.Top;
     public double DockOffset { get; set; } = 0.5;
+    // The edge last picked by hand; DockEdge moves off it while it borders another monitor.
+    public DockEdge? ChosenDockEdge { get; set; }
     public bool KeepOpen { get; set; }
     // Older settings saved a GDI name, which only means something in the session that saved it.
     public string? Monitor { get; set; }

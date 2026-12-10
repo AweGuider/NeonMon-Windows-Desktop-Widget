@@ -15,44 +15,105 @@ process.stdin.on('end', () => {
 
   const limits = payload && payload.rate_limits;
   if (limits) {
-    try { save(limits, payload.version || null); } catch {}
+    try { save(payload); } catch {}
   }
 
   process.stdout.write(format(limits));
 });
 
-// Every open session redraws its status line with the last limits it saw, so an idle session would
-// roll the saved numbers back. Merge per window instead: a later resets_at wins, within one window the
-// higher usage wins. Windows that have already reset are kept: NeonMon shows them as fully available.
-function save(incoming, version) {
-  let stored = {};
-  try { stored = JSON.parse(fs.readFileSync(target, 'utf8')).rate_limits || {}; } catch {}
+// Every open session redraws its status line with the last limits it saw, so the newest write can be stale.
+// Each session is kept apart instead. A session is fresh when it just got an API response: its API time grew
+// or its numbers changed. Each window shows the session that was fresh most recently, so a lower reading after
+// an early reset wins, and readings from different accounts are not mixed when one session holds both windows.
+// Sessions never seen fresh only count while none was, merged the old way: a later resets_at wins, within one
+// window the higher usage wins. Windows that have already reset are kept: NeonMon shows them as fully available.
+const forgetAfterMs = 24 * 60 * 60 * 1000;
+const seenStepMs = 60 * 60 * 1000;
 
-  const nowSeconds = Date.now() / 1000;
-  const merged = {};
-  let current = false;
-  for (const name of new Set([...Object.keys(stored), ...Object.keys(incoming)])) {
-    const mine = valid(incoming[name]);
-    const best = pick(valid(stored[name]), mine);
-    if (best) merged[name] = best;
-    if (mine && best === mine && mine.resets_at > nowSeconds) current = true;
+function save(payload) {
+  let stored = {};
+  try { stored = JSON.parse(fs.readFileSync(target, 'utf8')) || {}; } catch {}
+
+  const now = Date.now();
+  const sessions = {};
+  for (const [id, session] of Object.entries(stored.sessions || {})) {
+    if (session && now - session.seenAt < forgetAfterMs) sessions[id] = session;
   }
 
+  const id = String(payload.session_id || 'unknown');
+  const incoming = windows(payload.rate_limits);
+  const api = payload.cost && typeof payload.cost.total_api_duration_ms === 'number'
+    ? payload.cost.total_api_duration_ms : null;
+  const previous = sessions[id];
+  const fresh = previous != null && (
+    (api != null && previous.api != null && api > previous.api)
+    || Object.keys(incoming).some(name => !same(incoming[name], previous.limits[name])));
+  const session = {
+    seenAt: previous && now - previous.seenAt < seenStepMs ? previous.seenAt : now,
+    observedAt: fresh ? now : previous ? previous.observedAt : null,
+    api,
+    limits: { ...(previous ? previous.limits : {}), ...incoming }
+  };
+  sessions[id] = session;
+
+  const carried = windows(stored.rate_limits);
+  const merged = {};
+  let current = false;
+  for (const name of new Set([...Object.keys(carried), ...Object.values(sessions).flatMap(s => Object.keys(s.limits))])) {
+    const [source, best] = choose(name, sessions, carried[name]);
+    if (best) merged[name] = best;
+    if (source === id && best.resets_at > now / 1000) current = true;
+  }
+
+  const changed = JSON.stringify(merged) !== JSON.stringify(carried)
+    || JSON.stringify(previous) !== JSON.stringify(session);
   // A stale session neither changes the numbers nor refreshes savedAt.
-  if (!current && JSON.stringify(merged) === JSON.stringify(stored)) return;
+  if (!current && !changed) return;
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const temporary = `${target}.${process.pid}.tmp`;
   try {
     fs.writeFileSync(temporary, JSON.stringify({
-      savedAt: new Date().toISOString(),
-      version,
-      rate_limits: merged
+      savedAt: current || !stored.savedAt ? new Date(now).toISOString() : stored.savedAt,
+      version: payload.version || null,
+      rate_limits: merged,
+      sessions
     }));
     fs.renameSync(temporary, target);
   } catch (error) {
     try { fs.unlinkSync(temporary); } catch {}
     throw error;
   }
+}
+
+// Returns the id of the session the window comes from (null when carried over) and the window.
+function choose(name, sessions, carried) {
+  let freshest = null;
+  for (const [id, session] of Object.entries(sessions)) {
+    const window = session.limits[name];
+    if (window && session.observedAt != null && (!freshest || session.observedAt > freshest[2])) {
+      freshest = [id, window, session.observedAt];
+    }
+  }
+  if (freshest) return [freshest[0], freshest[1]];
+
+  let best = [null, carried];
+  for (const [id, session] of Object.entries(sessions)) {
+    const window = session.limits[name];
+    if (window && pick(best[1], window) === window) best = [id, window];
+  }
+  return best;
+}
+
+function windows(limits) {
+  const result = {};
+  for (const [name, window] of Object.entries(limits || {})) {
+    if (valid(window)) result[name] = window;
+  }
+  return result;
+}
+
+function same(a, b) {
+  return !!a && !!b && a.used_percentage === b.used_percentage && Math.abs(a.resets_at - b.resets_at) <= 60;
 }
 
 function valid(window) {

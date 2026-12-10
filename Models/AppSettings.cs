@@ -54,7 +54,6 @@ internal sealed class NotesSettings : StripSettings
 {
     public NotesSettings()
     {
-        Enabled = false;
         Size = WidgetSize.Small;
         DockEdge = DockEdge.Right;
     }
@@ -128,12 +127,6 @@ internal sealed record LauncherRemoval(LauncherEntry Entry, bool Always, string 
 
 internal sealed class LauncherSettings : StripSettings
 {
-    // An optional pulse: it starts off until it is turned on.
-    public LauncherSettings()
-    {
-        Enabled = false;
-    }
-
     // Entries stays the store of every entry, so a version without profiles still shows them all.
     public List<LauncherEntry> Entries { get; set; } = [];
     public List<string> Always { get; set; } = [];

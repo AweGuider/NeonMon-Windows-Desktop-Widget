@@ -1236,7 +1236,7 @@ internal static class Program
             && LauncherTargets.DefaultName(@"D:\Notes.txt") == "Notes.txt"
             && LauncherTargets.DefaultName(@"D:\Projects\") == "Projects"
             && LauncherTargets.DefaultName("shell:Downloads") == "Downloads"
-            && new LauncherSettings().Enabled == false
+            && new LauncherSettings().Enabled && new NotesSettings().Enabled
             && LauncherSettings.Capacity(WidgetSize.Small) == 12 && LauncherSettings.Capacity(WidgetSize.Large) == 24
             && LauncherSettings.MaxEntries == 24
             && LauncherSettings.OverflowNotice(WidgetSize.Small, 12) is null

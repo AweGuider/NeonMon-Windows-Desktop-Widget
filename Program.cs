@@ -13,7 +13,7 @@ internal static class Program
     private const string InstanceMutexName = @"Local\NeonMon.Instance";
     private const string OpenSignalName = @"Local\NeonMon.Open";
     private const string ExitSignalName = @"Local\NeonMon.Exit";
-    private static readonly string[] ToolArguments = ["--render-settings", "--render-preview", "--render-statusline-confirm", "--render-launcher-dialog", "--render-report", "--render-crash-offer", "--render-peek-preview", "--self-test", "--dump-quota", "--dump-monitors", "--export-icon"];
+    private static readonly string[] ToolArguments = ["--render-settings", "--render-preview", "--render-statusline-confirm", "--render-launcher-dialog", "--render-report", "--render-crash-offer", "--render-peek-preview", "--render-focus-overlay", "--show-focus-overlay", "--self-test", "--dump-quota", "--dump-monitors", "--export-icon"];
 
     [STAThread]
     private static int Main(string[] args)
@@ -119,6 +119,26 @@ internal static class Program
         if (ArgumentValue(args, "--render-report") is { } reportPath)
         {
             context.SaveReportPreview(reportPath, ArgumentValue(args, "--state") ?? "filled");
+            return 0;
+        }
+
+        if (ArgumentValue(args, "--render-focus-overlay") is { } overlayPath)
+        {
+            PrepareFocusPreview(context.FocusForm, null, true);
+            using var picture = context.FocusForm.RenderOverlayPreview(null);
+            picture.Save(overlayPath, System.Drawing.Imaging.ImageFormat.Png);
+            return 0;
+        }
+
+        // Shows the sample card's overlay in the middle of the primary screen for a few seconds, to check the glass live.
+        if (args.Contains("--show-focus-overlay", StringComparer.OrdinalIgnoreCase))
+        {
+            PrepareFocusPreview(context.FocusForm, null, true);
+            using var closeTimer = new System.Windows.Forms.Timer { Interval = 6000 };
+            closeTimer.Tick += (_, _) => Application.ExitThread();
+            closeTimer.Start();
+            context.FocusForm.ShowOverlayDemo();
+            Application.Run();
             return 0;
         }
 
@@ -443,7 +463,29 @@ internal static class Program
 
     // The board file as the vault exporter writes it reads back with its boxes, dates and flags; moves save and reload;
     // chips and links follow their rules.
-    private static bool SelfTestFocusBoard()
+    private static bool SelfTestFocusBoard() => SelfTestFocusSubtasks() && SelfTestFocusBoardFile();
+
+    // Twelve subtasks, some nested: the overlay keeps three open ones, fills with the latest done ones, and never shows a
+    // nested done subtask without its parent.
+    private static bool SelfTestFocusSubtasks()
+    {
+        int[] depths = [0, 1, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0];
+        List<FocusSubtask> Done(int count) => [.. depths.Select((depth, index) => new FocusSubtask { Text = $"{index}", Depth = depth, Done = index < count })];
+        var eight = FocusSubtaskView.Pick(Done(8));
+        var nine = FocusSubtaskView.Pick(Done(9));
+        var none = FocusSubtaskView.Pick(Done(0));
+        var shortList = FocusSubtaskView.Pick(Done(8)[..5]);
+        var openChild = Done(8);
+        openChild[7].Done = null;
+        var child = FocusSubtaskView.Pick(openChild);
+        return eight.Shown.SequenceEqual([3, 4, 5, 6, 7, 8, 9, 10]) && eight is { MoreOpen: 1, EarlierDone: 3 }
+            && nine.Shown.SequenceEqual([5, 6, 7, 8, 9, 10, 11]) && nine is { MoreOpen: 0, EarlierDone: 5 }
+            && none.Shown.SequenceEqual([0, 1, 2, 3, 4, 5, 6, 7]) && none is { MoreOpen: 4, EarlierDone: 0 }
+            && shortList.Shown.Count == 5 && shortList is { MoreOpen: 0, EarlierDone: 0 }
+            && child.Shown.Contains(6) && child.Shown.Contains(7) && child.Shown.Count <= FocusSubtaskView.Lines;
+    }
+
+    private static bool SelfTestFocusBoardFile()
     {
         var folder = Path.Combine(Path.GetTempPath(), $"neonmon-focus-{Guid.NewGuid():N}");
         try

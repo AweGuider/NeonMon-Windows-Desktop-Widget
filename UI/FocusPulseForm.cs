@@ -47,6 +47,9 @@ internal sealed class FocusPulseForm : WidgetForm
     private Rectangle _favBox;
     private Rectangle _unsortedHeader;
     private bool _unsortedOpen;
+    private FocusCardOverlay? _overlay;
+    private FocusCard? _overlayCard;
+    private readonly System.Windows.Forms.Timer _overlayTimer = new() { Interval = 400 };
     private bool _refreshing;
     private FocusCard? _drag;
     private Point _dragPoint;
@@ -222,6 +225,12 @@ internal sealed class FocusPulseForm : WidgetForm
     protected override void OnRevealStateChanged(RevealState state)
     {
         base.OnRevealStateChanged(state);
+        if (state != RevealState.Open)
+        {
+            HideOverlay();
+            _overlayCard = null;
+        }
+
         if (state == RevealState.Open && !string.IsNullOrWhiteSpace(_focus.RefreshCommand)
             && (_board?.GeneratedAt is not { } made || DateTimeOffset.Now - made > StaleAfter))
         {
@@ -377,10 +386,119 @@ internal sealed class FocusPulseForm : WidgetForm
 
     // ---- drawing: hidden and peek ----
 
+    protected override Size GetLogicalHiddenSize(bool horizontal) => horizontal ? new Size(132, TwoLineTabThickness) : new Size(TwoLineTabThickness, 132);
+
+    // Bookends: a glowing violet cap while Favourites has cards, the four boxes as one bar measured by count (Do and Plan
+    // filled, Hand off and Drop outlined, a white ring while a Do card is due within two days), and a dashed box while
+    // tasks wait unsorted. Without a board, one long dashed outline.
     protected override void DrawHidden(Graphics graphics)
     {
-        var core = DrawHiddenTab(graphics);
-        FillPill(graphics, CardsIn(FocusBox.Do).Count > 0 ? Critical : Cyan, core);
+        const float cap = 5, capGap = 6, gap = 3, unsortedSize = 9, unsortedGap = 4, minSegment = 5, inset = 3.5f;
+        var core = DrawHiddenTab(graphics, 7f);
+        var scale = DeviceDpi / 96f;
+        var start = (IsHorizontal ? core.Left : core.Top) + inset * scale;
+        var end = (IsHorizontal ? core.Right : core.Bottom) - inset * scale;
+        RectangleF Span(float from, float length) =>
+            IsHorizontal ? new RectangleF(from, core.Top, length, core.Height) : new RectangleF(core.Left, from, core.Width, length);
+
+        if (_board is null)
+        {
+            var length = 39 * scale;
+            DrawDashed(graphics, Span((start + end - length) / 2f, length), EmptyDash, scale);
+            return;
+        }
+
+        if (Favourites.Count > 0)
+        {
+            var favourite = Span(start, cap * scale);
+            // Stacked faint layers add up to a soft falloff: strong at the cap, fading over about 4 px.
+            for (var layer = 8; layer >= 1; layer--)
+            {
+                var glow = favourite;
+                glow.Inflate(layer * 0.5f * scale, layer * 0.5f * scale);
+                using var glowBrush = new SolidBrush(Color.FromArgb(44, Violet));
+                using var glowPath = RoundedRectangle(glow, (2 + layer * 0.5f) * scale);
+                graphics.FillPath(glowBrush, glowPath);
+            }
+
+            using (var brush = new SolidBrush(Violet))
+            using (var path = RoundedRectangle(favourite, 2 * scale))
+            {
+                graphics.FillPath(brush, path);
+            }
+
+            start += (cap + capGap) * scale;
+        }
+
+        if (CardsIn(FocusBox.Unsorted).Count > 0)
+        {
+            DrawDashed(graphics, Span(end - unsortedSize * scale, unsortedSize * scale), DropGrey, scale, filled: true);
+            end -= (unsortedSize + unsortedGap) * scale;
+        }
+
+        var segments = GridBoxes.Select(box => (Box: box, Count: CardsIn(box).Count)).Where(segment => segment.Count > 0).ToList();
+        if (segments.Count == 0)
+        {
+            return;
+        }
+
+        var room = end - start - (segments.Count - 1) * gap * scale;
+        var total = segments.Sum(segment => segment.Count);
+        var today = DateOnly.FromDateTime(Clock());
+        var dueSoon = CardsIn(FocusBox.Do).Any(card => card.Late || Chip(card, today, false) is { Tone: ChipTone.Hot });
+        foreach (var (box, count) in segments)
+        {
+            var bounds = Span(start, Math.Max(minSegment * scale, room * count / total));
+            using (var path = RoundedRectangle(bounds, 1.6f * scale))
+            {
+                if (box is FocusBox.Do or FocusBox.Plan)
+                {
+                    using var brush = new SolidBrush(BoxColor(box));
+                    graphics.FillPath(brush, path);
+                }
+                else
+                {
+                    // A faint fill keeps the outlined boxes from reading as holes when they hold most of the board.
+                    using var fill = new SolidBrush(Color.FromArgb(56, BoxColor(box)));
+                    graphics.FillPath(fill, path);
+                    var outline = bounds;
+                    outline.Inflate(-0.75f * scale, -0.75f * scale);
+                    using var outlinePath = RoundedRectangle(outline, 1.6f * scale);
+                    using var pen = new Pen(BoxColor(box), 1.5f * scale);
+                    graphics.DrawPath(pen, outlinePath);
+                }
+            }
+
+            if (box == FocusBox.Do && dueSoon)
+            {
+                var ring = bounds;
+                ring.Inflate(0.5f * scale, 0.5f * scale);
+                using var ringPath = RoundedRectangle(ring, 2f * scale);
+                using var ringPen = new Pen(Foreground, 2f * scale);
+                graphics.DrawPath(ringPen, ringPath);
+            }
+
+            start += (IsHorizontal ? bounds.Width : bounds.Height) + gap * scale;
+        }
+    }
+
+    private static readonly Color EmptyDash = Color.FromArgb(58, 81, 88);
+
+    // Unsorted looks like Drop, dashed: a faint fill and a 1.5 px outline. The empty board keeps a thin outline only.
+    private static void DrawDashed(Graphics graphics, RectangleF bounds, Color color, float scale, bool filled = false)
+    {
+        if (filled)
+        {
+            using var fillPath = RoundedRectangle(bounds, 1.6f * scale);
+            using var fill = new SolidBrush(Color.FromArgb(56, color));
+            graphics.FillPath(fill, fillPath);
+        }
+
+        var width = filled ? 1.5f : 1f;
+        bounds.Inflate(-width / 2 * scale, -width / 2 * scale);
+        using var path = RoundedRectangle(bounds, 1.6f * scale);
+        using var pen = new Pen(color, width * scale) { DashPattern = filled ? [1.6f, 1.1f] : [2f, 1.6f] };
+        graphics.DrawPath(pen, path);
     }
 
     protected override void DrawPeek(Graphics graphics)
@@ -791,33 +909,94 @@ internal sealed class FocusPulseForm : WidgetForm
 
     protected override string? GetBodyTooltip(Point point) =>
         _refreshArea.Contains(point) ? string.IsNullOrWhiteSpace(_focus.RefreshCommand) ? "Reload the board file" : "Refresh the board"
-        : _board is not null && CardAt(point) is { } card ? Wrap(card.Title, 60) + (card.Step is { Length: > 0 } ? $"\n→ {card.Step}" : "")
         : null;
 
-    // A long task reads as a short paragraph instead of one screen-wide line.
-    internal static string Wrap(string text, int width)
+    // ---- card overlay ----
+
+    // The full task appears after the pointer rests on a card, and goes when it leaves, scrolls, clicks or drags.
+    protected override void OnMouseMove(MouseEventArgs args)
     {
-        var lines = new List<string>();
-        var line = "";
-        foreach (var word in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        base.OnMouseMove(args);
+        var card = State == RevealState.Open && _board is not null ? CardAt(args.Location) : null;
+        if (ReferenceEquals(card, _overlayCard))
         {
-            if (line.Length > 0 && line.Length + 1 + word.Length > width)
-            {
-                lines.Add(line);
-                line = word;
-            }
-            else
-            {
-                line = line.Length == 0 ? word : line + " " + word;
-            }
+            return;
         }
 
-        lines.Add(line);
-        return string.Join("\n", lines);
+        HideOverlay();
+        _overlayCard = card;
+        if (card is not null)
+        {
+            if (_overlayTimer.Tag is null)
+            {
+                _overlayTimer.Tag = true;
+                _overlayTimer.Tick += (_, _) => ShowOverlay();
+            }
+
+            _overlayTimer.Start();
+        }
+    }
+
+    protected override void OnMouseLeave(EventArgs args)
+    {
+        base.OnMouseLeave(args);
+        HideOverlay();
+        _overlayCard = null;
+    }
+
+    protected override void OnMouseDown(MouseEventArgs args)
+    {
+        HideOverlay();
+        base.OnMouseDown(args);
+    }
+
+    private void ShowOverlay()
+    {
+        _overlayTimer.Stop();
+        if (_overlayCard is not { } card || State != RevealState.Open || !Visible
+            || !ReferenceEquals(CardAt(PointToClient(Cursor.Position)), card))
+        {
+            return;
+        }
+
+        var bounds = _hits.Last(hit => ReferenceEquals(hit.Card, card)).Bounds;
+        var chip = Chip(card, DateOnly.FromDateTime(Clock()), IsMoved(card)) is { } shown ? (shown.Text, shown.Tone == ChipTone.Hot) : ((string, bool)?)null;
+        _overlay ??= new FocusCardOverlay();
+        _overlay.ShowFor(card, chip, RectangleToScreen(bounds), Bounds, DeviceDpi);
+    }
+
+    private void HideOverlay()
+    {
+        _overlayTimer.Stop();
+        _overlay?.Hide();
+    }
+
+    internal void ShowOverlayDemo()
+    {
+        var card = _board?.Cards.FirstOrDefault(card => card.Subtasks.Count > 0);
+        if (card is null || Screen.PrimaryScreen is not { } screen)
+        {
+            return;
+        }
+
+        var chip = Chip(card, DateOnly.FromDateTime(Clock()), false) is { } shown ? (shown.Text, shown.Tone == ChipTone.Hot) : ((string, bool)?)null;
+        _overlay ??= new FocusCardOverlay();
+        var middle = new Rectangle(screen.WorkingArea.Left + screen.WorkingArea.Width / 2, screen.WorkingArea.Top + screen.WorkingArea.Height / 3, 1, 1);
+        _overlay.ShowFor(card, chip, middle, middle, 96);
+        _overlay.ShowFor(card, chip, middle, middle, _overlay.DeviceDpi);
+    }
+
+    internal Bitmap RenderOverlayPreview(Image? behind)
+    {
+        var card = _board?.Cards.FirstOrDefault(card => card.Subtasks.Count > 0) ?? _board?.Cards.FirstOrDefault() ?? new FocusCard { Title = "No board" };
+        var chip = Chip(card, DateOnly.FromDateTime(Clock()), false) is { } shown ? (shown.Text, shown.Tone == ChipTone.Hot) : ((string, bool)?)null;
+        using var overlay = new FocusCardOverlay();
+        return overlay.Render(card, chip, DeviceDpi, behind);
     }
 
     protected override void OnMouseWheel(MouseEventArgs args)
     {
+        HideOverlay();
         base.OnMouseWheel(args);
         if (State != RevealState.Open || _board is null)
         {
@@ -943,6 +1122,8 @@ internal sealed class FocusPulseForm : WidgetForm
         {
             _watcher?.Dispose();
             _menu?.Dispose();
+            _overlayTimer.Dispose();
+            _overlay?.Dispose();
             foreach (var scroll in _scrolls.Values)
             {
                 scroll.Dispose();

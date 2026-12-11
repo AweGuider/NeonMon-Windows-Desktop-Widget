@@ -48,6 +48,12 @@ internal sealed class FocusPulseForm : WidgetForm
     private Rectangle _unsortedHeader;
     private bool _unsortedOpen;
     private FocusCardOverlay? _overlay;
+    private bool _example;
+    private bool _exampleOverBoard;
+    private string? _flash;
+    private readonly System.Windows.Forms.Timer _flashTimer = new() { Interval = 2200 };
+    private readonly List<(Rectangle Bounds, string Action, string Label, bool Main)> _buttons = [];
+    private string? _hoverButton;
     private FocusCard? _overlayCard;
     private readonly System.Windows.Forms.Timer _overlayTimer = new() { Interval = 400 };
     private bool _refreshing;
@@ -78,6 +84,120 @@ internal sealed class FocusPulseForm : WidgetForm
     }
 
     protected override string Title => "FOCUS";
+
+    internal const string GuideUrl = "https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/blob/main/docs/focus.md";
+
+    // Opens Settings on the Focus board page.
+    internal event Action? SettingsRequested;
+
+    // A plain outlined label after the title: Beta always for now, Example while the sample board shows.
+    private void DrawTitleLabels(Graphics graphics)
+    {
+        var x = Px(24) + TextRenderer.MeasureText(graphics, Title, HeaderFont, Size.Empty, TextFormatFlags.NoPadding).Width + Px(8);
+        foreach (var (text, color) in _example ? [("BETA", Foreground), ("EXAMPLE", Ice)] : new[] { ("BETA", Foreground) })
+        {
+            var width = TextRenderer.MeasureText(graphics, text, _monoFont, Size.Empty, TextFormatFlags.NoPadding).Width + Px(8);
+            var label = new RectangleF(x, Px(7), width, Px(14));
+            using (var pen = new Pen(Color.FromArgb(color == Ice ? 255 : 90, color), Math.Max(1, DpiScale)))
+            using (var path = RoundedRectangle(label, Px(3)))
+            {
+                graphics.DrawPath(pen, path);
+            }
+
+            DrawText(graphics, text, _monoFont, color, new RectangleF(x + Px(4), Px(7), width, Px(14)));
+            x += (int)width + Px(5);
+        }
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool Example => _example;
+
+    // The sample board, marked as such, until the user leaves it. Started without a board, it also ends when a real board
+    // file appears; started over a real board (from Settings), it stays until left. Moves stay in memory.
+    internal void ShowExample()
+    {
+        if (!_example)
+        {
+            _exampleOverBoard = _board is not null;
+        }
+
+        _example = true;
+        _board = FocusBoard.Sample(Clock());
+        _overrides = new FocusOverrides();
+        ContentSizeChanged();
+        Invalidate();
+    }
+
+    internal void LeaveExample()
+    {
+        _example = false;
+        _exampleOverBoard = false;
+        Reload();
+        ContentSizeChanged();
+    }
+
+    private void CopyPrompt()
+    {
+        try
+        {
+            Clipboard.SetText(FocusSetupPrompt.Text(BoardPath));
+            Flash("Prompt copied. Paste it into Claude Code or Codex.");
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+            Flash("The clipboard is busy. Try again.");
+        }
+    }
+
+    // A short line inside the pulse that confirms an action, then fades out.
+    private void Flash(string text)
+    {
+        _flash = text;
+        if (_flashTimer.Tag is null)
+        {
+            _flashTimer.Tag = true;
+            _flashTimer.Tick += (_, _) =>
+            {
+                _flashTimer.Stop();
+                _flash = null;
+                Invalidate();
+            };
+        }
+
+        _flashTimer.Stop();
+        _flashTimer.Start();
+        Invalidate();
+    }
+
+    private void RunButton(string action)
+    {
+        switch (action)
+        {
+            case "example":
+                ShowExample();
+                break;
+            case "leave":
+                LeaveExample();
+                break;
+            case "prompt":
+                CopyPrompt();
+                break;
+            case "settings":
+                SettingsRequested?.Invoke();
+                break;
+            case "guide":
+                try
+                {
+                    Process.Start(new ProcessStartInfo(GuideUrl) { UseShellExecute = true });
+                }
+                catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
+                {
+                    Flash("The guide could not be opened.");
+                }
+
+                break;
+        }
+    }
 
     internal override IReadOnlyList<WidgetSize> SizeChoices { get; } = [WidgetSize.Small, WidgetSize.Medium, WidgetSize.Large];
 
@@ -135,7 +255,14 @@ internal sealed class FocusPulseForm : WidgetForm
 
     internal void Reload()
     {
-        _board = FocusBoardStore.Read(BoardPath);
+        var board = FocusBoardStore.Read(BoardPath);
+        if (_example && (board is null || _exampleOverBoard))
+        {
+            return;
+        }
+
+        _example = false;
+        _board = board;
         _overrides = FocusBoardStore.ReadOverrides(OverridesPath);
         Invalidate();
     }
@@ -159,7 +286,7 @@ internal sealed class FocusPulseForm : WidgetForm
             _overrides.Overrides[card.Id] = box.Value;
         }
 
-        if (!StoreOverrides(_overrides))
+        if (!_example && !StoreOverrides(_overrides))
         {
             ShowNotice("The Focus move could not be saved. Check that the NeonMon folder in AppData can be written.");
         }
@@ -231,7 +358,7 @@ internal sealed class FocusPulseForm : WidgetForm
             _overlayCard = null;
         }
 
-        if (state == RevealState.Open && !string.IsNullOrWhiteSpace(_focus.RefreshCommand)
+        if (state == RevealState.Open && !_example && !string.IsNullOrWhiteSpace(_focus.RefreshCommand)
             && (_board?.GeneratedAt is not { } made || DateTimeOffset.Now - made > StaleAfter))
         {
             RefreshNow();
@@ -393,7 +520,7 @@ internal sealed class FocusPulseForm : WidgetForm
     // tasks wait unsorted. Without a board, one long dashed outline.
     protected override void DrawHidden(Graphics graphics)
     {
-        const float cap = 5, capGap = 6, gap = 3, unsortedSize = 9, unsortedGap = 4, minSegment = 5, inset = 3.5f;
+        const float cap = 8, capGap = 6, gap = 3, unsortedSize = 9, unsortedGap = 4, minSegment = 5, inset = 3.5f;
         var core = DrawHiddenTab(graphics, 7f);
         var scale = DeviceDpi / 96f;
         var start = (IsHorizontal ? core.Left : core.Top) + inset * scale;
@@ -411,13 +538,13 @@ internal sealed class FocusPulseForm : WidgetForm
         if (Favourites.Count > 0)
         {
             var favourite = Span(start, cap * scale);
-            // Stacked faint layers add up to a soft falloff: strong at the cap, fading over about 4 px.
-            for (var layer = 8; layer >= 1; layer--)
+            // A tight glow around a crisp cap: the shape stays sharp and the light sits just outside its edge.
+            foreach (var (spread, alpha) in new[] { (3f, 50), (2f, 95), (1f, 160) })
             {
                 var glow = favourite;
-                glow.Inflate(layer * 0.5f * scale, layer * 0.5f * scale);
-                using var glowBrush = new SolidBrush(Color.FromArgb(44, Violet));
-                using var glowPath = RoundedRectangle(glow, (2 + layer * 0.5f) * scale);
+                glow.Inflate(spread * scale, spread * scale);
+                using var glowBrush = new SolidBrush(Color.FromArgb(alpha, Violet));
+                using var glowPath = RoundedRectangle(glow, (2 + spread) * scale);
                 graphics.FillPath(glowBrush, glowPath);
             }
 
@@ -425,6 +552,14 @@ internal sealed class FocusPulseForm : WidgetForm
             using (var path = RoundedRectangle(favourite, 2 * scale))
             {
                 graphics.FillPath(brush, path);
+            }
+
+            var edge = favourite;
+            edge.Inflate(-0.5f * scale, -0.5f * scale);
+            using (var edgePath = RoundedRectangle(edge, 1.8f * scale))
+            using (var edgePen = new Pen(Color.FromArgb(232, 216, 255), 2f * scale))
+            {
+                graphics.DrawPath(edgePen, edgePath);
             }
 
             start += (cap + capGap) * scale;
@@ -566,6 +701,7 @@ internal sealed class FocusPulseForm : WidgetForm
     protected override void DrawTitle(Graphics graphics)
     {
         base.DrawTitle(graphics);
+        DrawTitleLabels(graphics);
         LayOut();
         var hot = _refreshing;
         DrawCenteredText(graphics, "⟳", _symbolFont, hot ? Cyan : Muted, _refreshArea);
@@ -575,6 +711,7 @@ internal sealed class FocusPulseForm : WidgetForm
     {
         LayOut();
         _hits.Clear();
+        _buttons.Clear();
         var today = DateOnly.FromDateTime(Clock());
         if (_board is null)
         {
@@ -593,13 +730,74 @@ internal sealed class FocusPulseForm : WidgetForm
         DrawDragged(graphics, today);
     }
 
+    // First use: what Focus is, then three ways forward and the guide.
     private void DrawNoBoard(Graphics graphics)
     {
-        var area = Rectangle.FromLTRB(Px(Inset + 8), Px(28 + Inset + 30), Width - Px(Inset + 8), Height - Px(Footer));
-        DrawText(graphics, "No board file yet", _cardFont, Foreground, new RectangleF(area.Left, area.Top, area.Width, Px(20)));
-        DrawText(graphics, "A tool of yours writes focus-board.json in the NeonMon folder.", _stepFont, Muted, new RectangleF(area.Left, area.Top + Px(26), area.Width, Px(18)));
-        DrawText(graphics, string.IsNullOrWhiteSpace(_focus.RefreshCommand) ? "Set its refresh command in Settings, then press ⟳." : "Press ⟳ to run the refresh command.",
-            _stepFont, Muted, new RectangleF(area.Left, area.Top + Px(46), area.Width, Px(18)));
+        var left = Px(Inset + 12);
+        var width = Width - 2 * left;
+        var y = (float)Px(28 + Inset + 18);
+        DrawText(graphics, "Your next task, always on top", _cardFont, Foreground, new RectangleF(left, y, width, Px(20)));
+        y += Px(28);
+        foreach (var line in new[]
+        {
+            "Focus sorts tasks into four boxes: Do, Plan, Hand off and Drop. Every card shows a first step that takes under a minute, so starting is easy.",
+            "It reads a board file that a tool of yours writes. NeonMon only reads it and never changes your tasks."
+        })
+        {
+            y += DrawWrapped(graphics, line, _stepFont, Muted, left, y, Math.Min(width, Px(460))) + Px(6);
+        }
+
+        y += Px(8);
+        var x = left;
+        foreach (var (action, label, main) in new[] { ("example", "Try the example", true), ("prompt", "Copy a prompt for your AI agent", false), ("settings", "Set the refresh command", false) })
+        {
+            var buttonWidth = TextRenderer.MeasureText(graphics, label, _stepFont, Size.Empty, TextFormatFlags.NoPadding).Width + Px(22);
+            if (x + buttonWidth > left + width)
+            {
+                x = left;
+                y += Px(36);
+            }
+
+            AddButton(graphics, new Rectangle(x, (int)y, buttonWidth, Px(28)), action, label, main);
+            x += buttonWidth + Px(8);
+        }
+
+        y += Px(40);
+        var guideWidth = TextRenderer.MeasureText(graphics, "How Focus works", _stepFont, Size.Empty, TextFormatFlags.NoPadding).Width + Px(2);
+        var guide = new Rectangle(left, (int)y, guideWidth, Px(18));
+        _buttons.Add((guide, "guide", "How Focus works", false));
+        DrawText(graphics, "How Focus works", _stepFont, Ice, guide);
+        if (_flash is { } flash)
+        {
+            DrawText(graphics, flash, _stepFont, Cyan, new RectangleF(left, y + Px(28), width, Px(18)));
+        }
+    }
+
+    private float DrawWrapped(Graphics graphics, string text, Font font, Color color, float left, float top, float width)
+    {
+        using var format = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.Word };
+        var size = graphics.MeasureString(text, font, (int)width, format);
+        using var brush = new SolidBrush(color);
+        graphics.DrawString(text, font, brush, new RectangleF(left, top, width, size.Height + 1), format);
+        return size.Height;
+    }
+
+    private void AddButton(Graphics graphics, Rectangle bounds, string action, string label, bool main)
+    {
+        _buttons.Add((bounds, action, label, main));
+        var outline = new RectangleF(bounds.X + 0.5f, bounds.Y + 0.5f, bounds.Width - 1, bounds.Height - 1);
+        var hovered = _hoverButton == action;
+        using (var fill = new SolidBrush(hovered ? Color.FromArgb(255, 20, 44, 50) : Color.FromArgb(255, 15, 29, 35)))
+        using (var path = RoundedRectangle(outline, Px(6)))
+        using (var pen = new Pen(main || hovered ? Cyan : Color.FromArgb(96, 75, 226, 246), Math.Max(1, DpiScale)))
+        {
+            graphics.FillPath(fill, path);
+            graphics.DrawPath(pen, path);
+        }
+
+        var textWidth = TextRenderer.MeasureText(graphics, label, _stepFont, Size.Empty, TextFormatFlags.NoPadding).Width;
+        DrawText(graphics, label, _stepFont, main ? Cyan : Foreground,
+            new RectangleF(bounds.X + (bounds.Width - textWidth) / 2f, bounds.Y + (bounds.Height - _stepFont.Height) / 2f, textWidth + Px(2), _stepFont.Height + 1));
     }
 
     private void DrawBoxFrame(Graphics graphics, Rectangle bounds, Color color, bool important)
@@ -783,6 +981,21 @@ internal sealed class FocusPulseForm : WidgetForm
         using var line = new Pen(Color.FromArgb(38, 75, 226, 246));
         graphics.DrawLine(line, Px(Inset), top, Width - Px(Inset), top);
         var textTop = top + Px(8);
+        if (_example)
+        {
+            DrawText(graphics, _flash ?? "Example board, not your tasks", _monoFont, _flash is null ? Muted : Cyan, new RectangleF(Px(Inset), textTop, Width / 2f, Px(16)));
+            var right = Width - Px(Inset);
+            foreach (var (action, label) in new[] { ("leave", "Leave example"), ("prompt", "Copy AI prompt") })
+            {
+                var buttonWidth = TextRenderer.MeasureText(graphics, label, _hintFont, Size.Empty, TextFormatFlags.NoPadding).Width + Px(16);
+                right -= buttonWidth;
+                AddSmallButton(graphics, new Rectangle(right, top + Px(5), buttonWidth, Px(Footer - 10)), action, label);
+                right -= Px(6);
+            }
+
+            return;
+        }
+
         var made = _board?.GeneratedAt is { } at ? $"Board updated {at.ToLocalTime():HH:mm}" : "Board time unknown";
         if (_refreshing)
         {
@@ -794,6 +1007,23 @@ internal sealed class FocusPulseForm : WidgetForm
         var counts = $"{sorted} sorted | {CardsIn(FocusBox.Unsorted).Count} unsorted";
         var width = TextRenderer.MeasureText(counts, _monoFont).Width;
         DrawText(graphics, counts, _monoFont, Muted, new RectangleF(Width - Px(Inset) - width, textTop, width + Px(2), Px(16)));
+    }
+
+    private void AddSmallButton(Graphics graphics, Rectangle bounds, string action, string label)
+    {
+        _buttons.Add((bounds, action, label, false));
+        var hovered = _hoverButton == action;
+        using (var path = RoundedRectangle(new RectangleF(bounds.X + 0.5f, bounds.Y + 0.5f, bounds.Width - 1, bounds.Height - 1), Px(4)))
+        using (var fill = new SolidBrush(hovered ? Color.FromArgb(255, 20, 44, 50) : Color.FromArgb(255, 15, 29, 35)))
+        using (var pen = new Pen(hovered ? Cyan : Color.FromArgb(110, 75, 226, 246), Math.Max(1, DpiScale)))
+        {
+            graphics.FillPath(fill, path);
+            graphics.DrawPath(pen, path);
+        }
+
+        var textWidth = TextRenderer.MeasureText(graphics, label, _hintFont, Size.Empty, TextFormatFlags.NoPadding).Width;
+        DrawText(graphics, label, _hintFont, hovered ? Cyan : Foreground,
+            new RectangleF(bounds.X + (bounds.Width - textWidth) / 2f, bounds.Y + (bounds.Height - _hintFont.Height) / 2f, textWidth + Px(2), _hintFont.Height + 1));
     }
 
     private void DrawDragged(Graphics graphics, DateOnly today)
@@ -856,6 +1086,15 @@ internal sealed class FocusPulseForm : WidgetForm
             return true;
         }
 
+        foreach (var button in _buttons)
+        {
+            if (button.Bounds.Contains(point))
+            {
+                RunButton(button.Action);
+                return true;
+            }
+        }
+
         if (_board is null || point.Y < Px(28))
         {
             return false;
@@ -871,6 +1110,12 @@ internal sealed class FocusPulseForm : WidgetForm
 
         if (CardAt(point) is { } card)
         {
+            if (_example)
+            {
+                Flash("Example card: in your board, a click opens the task.");
+                return true;
+            }
+
             OpenLink(card);
             return true;
         }
@@ -902,6 +1147,7 @@ internal sealed class FocusPulseForm : WidgetForm
 
     protected override string? GetBodyAction(Point point) =>
         _refreshArea.Contains(point) ? "refresh"
+        : _buttons.FirstOrDefault(button => button.Bounds.Contains(point)) is { Action: { } action } ? action
         : _board is null ? null
         : _unsortedHeader.Contains(point) ? "unsorted"
         : CardAt(point) is { } card ? $"card {card.Id}"
@@ -917,6 +1163,13 @@ internal sealed class FocusPulseForm : WidgetForm
     protected override void OnMouseMove(MouseEventArgs args)
     {
         base.OnMouseMove(args);
+        var hover = _buttons.FirstOrDefault(button => button.Bounds.Contains(args.Location)).Action;
+        if (hover != _hoverButton)
+        {
+            _hoverButton = hover;
+            Invalidate();
+        }
+
         var card = State == RevealState.Open && _board is not null ? CardAt(args.Location) : null;
         if (ReferenceEquals(card, _overlayCard))
         {
@@ -940,6 +1193,12 @@ internal sealed class FocusPulseForm : WidgetForm
     protected override void OnMouseLeave(EventArgs args)
     {
         base.OnMouseLeave(args);
+        if (_hoverButton is not null)
+        {
+            _hoverButton = null;
+            Invalidate();
+        }
+
         HideOverlay();
         _overlayCard = null;
     }
@@ -1123,6 +1382,7 @@ internal sealed class FocusPulseForm : WidgetForm
             _watcher?.Dispose();
             _menu?.Dispose();
             _overlayTimer.Dispose();
+            _flashTimer.Dispose();
             _overlay?.Dispose();
             foreach (var scroll in _scrolls.Values)
             {

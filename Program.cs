@@ -75,6 +75,10 @@ internal static class Program
         }
 
         var settings = rendering && useSample ? SampleSettings() : settingsStore.Load();
+        if (rendering && useSample && SettingsPreviewPage(args)?.StartsWith("Focus", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            settings.Focus = new FocusSettings { Enabled = true };
+        }
         using var telemetry = new TelemetryService();
         using var quota = new QuotaService(
             () => settings.Quota?.ClaudeEndpointFallback == true,
@@ -103,6 +107,11 @@ internal static class Program
             if (useSample && pageName.StartsWith("Launcher", StringComparison.OrdinalIgnoreCase))
             {
                 context.UseLauncherSample(int.TryParse(ArgumentValue(args, "--entries"), out var sampleEntries) ? Math.Clamp(sampleEntries, 0, 24) : 10, ArgumentValue(args, "--profile"));
+            }
+
+            if (useSample)
+            {
+                context.FocusForm.BoardPath = Path.Combine(Path.GetTempPath(), "neonmon-preview-none", "focus-board.json");
             }
 
             context.SaveSettingsPreview(args[settingsPreviewIndex + 1], pageName, useSample ? "updated 12 min ago" : null);
@@ -431,6 +440,12 @@ internal static class Program
         }
     }
 
+    private static string? SettingsPreviewPage(string[] args)
+    {
+        var index = Array.FindIndex(args, argument => argument.Equals("--render-settings", StringComparison.OrdinalIgnoreCase));
+        return index >= 0 && index + 2 < args.Length ? args[index + 2] : null;
+    }
+
     private static AppSettings SampleSettings() => new()
     {
         FollowMouse = true,
@@ -459,11 +474,25 @@ internal static class Program
             ? new FocusOverrides { Overrides = { ["Tidy dashboard links"] = FocusBox.Handoff } }
             : new FocusOverrides();
         form.PreviewUnsortedOpen = string.Equals(view, "unsorted", StringComparison.OrdinalIgnoreCase);
+        if (string.Equals(view, "example", StringComparison.OrdinalIgnoreCase))
+        {
+            form.Board = null;
+            form.ShowExample();
+        }
     }
 
     // The board file as the vault exporter writes it reads back with its boxes, dates and flags; moves save and reload;
     // chips and links follow their rules.
-    private static bool SelfTestFocusBoard() => SelfTestFocusSubtasks() && SelfTestFocusBoardFile();
+    private static bool SelfTestFocusBoard() => SelfTestFocusSubtasks() && SelfTestFocusBoardFile() && SelfTestFocusPrompt();
+
+    // The setup prompt names the real board file and the fields the reader expects.
+    private static bool SelfTestFocusPrompt()
+    {
+        var text = FocusSetupPrompt.Text(@"C:\Users\you\AppData\Local\NeonMon\focus-board.json");
+        return text.Contains(@"C:\Users\you\AppData\Local\NeonMon\focus-board.json", StringComparison.Ordinal)
+            && new[] { "\"id\"", "\"title\"", "\"auto\"", "\"step\"", "\"subtasks\"", "\"depth\"", "\"late\"" }.All(field => text.Contains(field, StringComparison.Ordinal))
+            && !text.Contains("{{", StringComparison.Ordinal);
+    }
 
     // Twelve subtasks, some nested: the overlay keeps three open ones, fills with the latest done ones, and never shows a
     // nested done subtask without its parent.

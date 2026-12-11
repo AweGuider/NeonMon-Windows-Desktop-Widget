@@ -122,6 +122,11 @@ internal sealed class NeonMonContext : ApplicationContext
         FocusForm = new FocusPulseForm(_focusSettings, SaveSettings) { StyleMenu = ApplyMenuStyle };
         _pulses = [(SystemForm, "System pulse"), (QuotaForm, "Quota pulse"), (LauncherForm, "Launcher pulse"), (NotesForm, "Notes pulse"),
             (FocusForm, "Focus pulse")];
+        FocusForm.SettingsRequested += () =>
+        {
+            ShowSettings();
+            _settingsForm?.ShowPage("Focus/Board");
+        };
         FlightRecorder.PulseNames = [.. _pulses.Select(pulse => pulse.Name)];
         _forms = [.. _pulses.Select(pulse => pulse.Form)];
         UpdateNotesHotkeyText();
@@ -1084,7 +1089,7 @@ internal sealed class NeonMonContext : ApplicationContext
     private IReadOnlyList<SettingsPage> BuildSettingsPages()
     {
         var general = new List<SettingsRow> { new SectionRow("Pulses") };
-        general.AddRange(Pulses.Select(pulse => new ToggleRow(pulse.Name, () => pulse.Form.Settings.Enabled, on => SetPulseEnabled(pulse.Form, on))));
+        general.AddRange(Pulses.Select(pulse => new ToggleRow(PulseLabel(pulse.Form), () => pulse.Form.Settings.Enabled, on => SetPulseEnabled(pulse.Form, on))));
         general.AddRange(
         [
             new SectionRow("Behaviour"),
@@ -1469,9 +1474,13 @@ internal sealed class NeonMonContext : ApplicationContext
 
     // A turned-off pulse keeps only its Strip page, which holds the switch to turn it back on.
     // leading pages come before Strip, so Quota pulse opens on Setup.
+    // Focus is labelled beta in Settings until its guide and docs are out.
+    private string PulseLabel(WidgetForm form) =>
+        Pulses.First(pulse => pulse.Form == form).Name + (ReferenceEquals(form, FocusForm) ? " (beta)" : "");
+
     private IEnumerable<SettingsPage> PulsePages(WidgetForm form, SettingsPage[] leading, params SettingsPage[] pages)
     {
-        var group = Pulses.First(pulse => pulse.Form == form).Name;
+        var group = PulseLabel(form);
         if (!form.Settings.Enabled)
         {
             return [new SettingsPage("Strip", StripRows(form), group)];
@@ -1960,8 +1969,47 @@ internal sealed class NeonMonContext : ApplicationContext
         new SectionRow("Refresh command", "Runs on the refresh button, and when the board opens on a file older than 15 min."),
         new ActionRow("Command", () => string.IsNullOrWhiteSpace(_focusSettings.RefreshCommand) ? "Not set" : _focusSettings.RefreshCommand!,
             string.IsNullOrWhiteSpace(_focusSettings.RefreshCommand) ? "Paste" : "Clear", SetFocusCommandFromClipboard,
-            string.IsNullOrWhiteSpace(_focusSettings.RefreshCommand) ? "Copy the command, then press Paste." : null)
+            string.IsNullOrWhiteSpace(_focusSettings.RefreshCommand) ? "Copy the command, then press Paste." : null),
+        new SectionRow("Set up", "No exporter yet? An AI agent can write one for wherever you keep tasks."),
+        new ActionRow("AI prompt", () => DateTime.Now - _focusPromptCopiedAt < TimeSpan.FromSeconds(4)
+            ? "Copied. Paste it into your agent." : "For Claude Code or Codex", "Copy", CopyFocusPrompt),
+        new ActionRow("Example", () => FocusForm.Example ? "Showing in the pulse" : "See Focus with sample tasks",
+            FocusForm.Example ? "Leave" : "Show", ToggleFocusExample),
+        new ActionRow("Guide", () => "How Focus works", "Open", () => OpenUrl(FocusPulseForm.GuideUrl))
     ];
+
+    private DateTime _focusPromptCopiedAt;
+
+    private void CopyFocusPrompt()
+    {
+        try
+        {
+            Clipboard.SetText(FocusSetupPrompt.Text(FocusForm.BoardPath));
+            _focusPromptCopiedAt = DateTime.Now;
+            _settingsForm?.Invalidate();
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+        }
+    }
+
+    private void ToggleFocusExample()
+    {
+        if (FocusForm.Example)
+        {
+            FocusForm.LeaveExample();
+        }
+        else
+        {
+            FocusForm.ShowExample();
+            if (FocusForm.Visible)
+            {
+                FocusForm.SetRevealState(RevealState.Open);
+            }
+        }
+
+        _settingsForm?.Invalidate();
+    }
 
     private static void OpenFocusFolder()
     {

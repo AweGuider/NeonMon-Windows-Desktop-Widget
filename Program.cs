@@ -13,7 +13,7 @@ internal static class Program
     private const string InstanceMutexName = @"Local\NeonMon.Instance";
     private const string OpenSignalName = @"Local\NeonMon.Open";
     private const string ExitSignalName = @"Local\NeonMon.Exit";
-    private static readonly string[] ToolArguments = ["--render-settings", "--render-preview", "--render-statusline-confirm", "--render-launcher-dialog", "--render-report", "--render-crash-offer", "--render-peek-preview", "--self-test", "--dump-quota", "--dump-monitors", "--export-icon"];
+    private static readonly string[] ToolArguments = ["--render-settings", "--render-preview", "--render-statusline-confirm", "--render-launcher-dialog", "--render-report", "--render-crash-offer", "--render-peek-preview", "--render-focus-overlay", "--show-focus-overlay", "--self-test", "--dump-quota", "--dump-monitors", "--export-icon"];
 
     [STAThread]
     private static int Main(string[] args)
@@ -75,6 +75,10 @@ internal static class Program
         }
 
         var settings = rendering && useSample ? SampleSettings() : settingsStore.Load();
+        if (rendering && useSample && SettingsPreviewPage(args)?.StartsWith("Focus", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            settings.Focus = new FocusSettings { Enabled = true };
+        }
         using var telemetry = new TelemetryService();
         using var quota = new QuotaService(
             () => settings.Quota?.ClaudeEndpointFallback == true,
@@ -105,6 +109,11 @@ internal static class Program
                 context.UseLauncherSample(int.TryParse(ArgumentValue(args, "--entries"), out var sampleEntries) ? Math.Clamp(sampleEntries, 0, 24) : 10, ArgumentValue(args, "--profile"));
             }
 
+            if (useSample)
+            {
+                context.FocusForm.BoardPath = Path.Combine(Path.GetTempPath(), "neonmon-preview-none", "focus-board.json");
+            }
+
             context.SaveSettingsPreview(args[settingsPreviewIndex + 1], pageName, useSample ? "updated 12 min ago" : null);
             return 0;
         }
@@ -119,6 +128,26 @@ internal static class Program
         if (ArgumentValue(args, "--render-report") is { } reportPath)
         {
             context.SaveReportPreview(reportPath, ArgumentValue(args, "--state") ?? "filled");
+            return 0;
+        }
+
+        if (ArgumentValue(args, "--render-focus-overlay") is { } overlayPath)
+        {
+            PrepareFocusPreview(context.FocusForm, null, true);
+            using var picture = context.FocusForm.RenderOverlayPreview(null);
+            picture.Save(overlayPath, System.Drawing.Imaging.ImageFormat.Png);
+            return 0;
+        }
+
+        // Shows the sample card's overlay in the middle of the primary screen for a few seconds, to check the glass live.
+        if (args.Contains("--show-focus-overlay", StringComparer.OrdinalIgnoreCase))
+        {
+            PrepareFocusPreview(context.FocusForm, null, true);
+            using var closeTimer = new System.Windows.Forms.Timer { Interval = 6000 };
+            closeTimer.Tick += (_, _) => Application.ExitThread();
+            closeTimer.Start();
+            context.FocusForm.ShowOverlayDemo();
+            Application.Run();
             return 0;
         }
 
@@ -141,10 +170,17 @@ internal static class Program
                 ? context.LauncherForm
                 : string.Equals(previewStrip, "notes", StringComparison.OrdinalIgnoreCase)
                     ? context.NotesForm
-                    : context.SystemForm;
+                    : string.Equals(previewStrip, "focus", StringComparison.OrdinalIgnoreCase)
+                        ? context.FocusForm
+                        : context.SystemForm;
         if (ReferenceEquals(previewTarget, context.LauncherForm))
         {
             context.UseLauncherSample(int.TryParse(ArgumentValue(args, "--entries"), out var previewEntries) ? Math.Clamp(previewEntries, 0, 24) : 10, ArgumentValue(args, "--profile"));
+        }
+
+        if (rendering && ReferenceEquals(previewTarget, context.FocusForm))
+        {
+            PrepareFocusPreview(context.FocusForm, ArgumentValue(args, "--view"), useSample);
         }
 
         if (rendering && ReferenceEquals(previewTarget, context.NotesForm))
@@ -317,6 +353,11 @@ internal static class Program
                     return 21;
                 }
 
+                if (!SelfTestFocusBoard())
+                {
+                    return 23;
+                }
+
                 if (!(CliVersions.IsNewer("2.1.323", "2.1.310") && CliVersions.IsNewer("0.169.0", "0.130.0-alpha.5")
                       && CliVersions.IsNewer("1.0.0", "1.0.0-beta") && !CliVersions.IsNewer("1.0.0", "1.0.0")
                       && !CliVersions.IsNewer("0.167.2", "0.169.0") && !CliVersions.IsNewer("unknown", "1.0.0")
@@ -399,6 +440,12 @@ internal static class Program
         }
     }
 
+    private static string? SettingsPreviewPage(string[] args)
+    {
+        var index = Array.FindIndex(args, argument => argument.Equals("--render-settings", StringComparison.OrdinalIgnoreCase));
+        return index >= 0 && index + 2 < args.Length ? args[index + 2] : null;
+    }
+
     private static AppSettings SampleSettings() => new()
     {
         FollowMouse = true,
@@ -410,8 +457,131 @@ internal static class Program
             ClaudeCliDirectory = @"C:\Users\you\Projects",
             CodexCliDirectory = @"C:\Users\you"
         },
-        Notes = new NotesSettings { Enabled = true, FollowMouse = true, BackgroundOpacity = 100 }
+        Notes = new NotesSettings { Enabled = true, FollowMouse = true, BackgroundOpacity = 100 },
+        Focus = new FocusSettings { Enabled = true, FollowMouse = true, BackgroundOpacity = 100 }
     };
+
+    // Renders never read or write the real board or moves. Views: unsorted (the Unsorted box open), moved (one card
+    // moved by hand), empty (no board file yet).
+    private static void PrepareFocusPreview(FocusPulseForm form, string? view, bool useSample)
+    {
+        form.StoreOverrides = _ => true;
+        form.BoardPath = Path.Combine(Path.GetTempPath(), "neonmon-preview-none", "focus-board.json");
+        var now = TelemetrySnapshot.Sample.CapturedAt.LocalDateTime;
+        form.Clock = () => now;
+        form.Board = useSample && !string.Equals(view, "empty", StringComparison.OrdinalIgnoreCase) ? FocusBoard.Sample(now) : null;
+        form.Overrides = string.Equals(view, "moved", StringComparison.OrdinalIgnoreCase)
+            ? new FocusOverrides { Overrides = { ["Tidy dashboard links"] = FocusBox.Handoff } }
+            : new FocusOverrides();
+        form.PreviewUnsortedOpen = string.Equals(view, "unsorted", StringComparison.OrdinalIgnoreCase);
+        if (string.Equals(view, "example", StringComparison.OrdinalIgnoreCase))
+        {
+            form.Board = null;
+            form.ShowExample();
+        }
+    }
+
+    // The board file as the vault exporter writes it reads back with its boxes, dates and flags; moves save and reload;
+    // chips and links follow their rules.
+    private static bool SelfTestFocusBoard() => SelfTestFocusSubtasks() && SelfTestFocusBoardFile() && SelfTestFocusPrompt();
+
+    // The setup prompt names the real board file and the fields the reader expects.
+    private static bool SelfTestFocusPrompt()
+    {
+        var text = FocusSetupPrompt.Text(@"C:\Users\you\AppData\Local\NeonMon\focus-board.json");
+        return text.Contains(@"C:\Users\you\AppData\Local\NeonMon\focus-board.json", StringComparison.Ordinal)
+            && new[] { "\"id\"", "\"title\"", "\"auto\"", "\"step\"", "\"subtasks\"", "\"depth\"", "\"late\"" }.All(field => text.Contains(field, StringComparison.Ordinal))
+            && !text.Contains("{{", StringComparison.Ordinal);
+    }
+
+    // Twelve subtasks, some nested: the overlay keeps three open ones, fills with the latest done ones, and never shows a
+    // nested done subtask without its parent.
+    private static bool SelfTestFocusSubtasks()
+    {
+        int[] depths = [0, 1, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0];
+        List<FocusSubtask> Done(int count) => [.. depths.Select((depth, index) => new FocusSubtask { Text = $"{index}", Depth = depth, Done = index < count })];
+        var eight = FocusSubtaskView.Pick(Done(8));
+        var nine = FocusSubtaskView.Pick(Done(9));
+        var none = FocusSubtaskView.Pick(Done(0));
+        var shortList = FocusSubtaskView.Pick(Done(8)[..5]);
+        var openChild = Done(8);
+        openChild[7].Done = null;
+        var child = FocusSubtaskView.Pick(openChild);
+        return eight.Shown.SequenceEqual([3, 4, 5, 6, 7, 8, 9, 10]) && eight is { MoreOpen: 1, EarlierDone: 3 }
+            && nine.Shown.SequenceEqual([5, 6, 7, 8, 9, 10, 11]) && nine is { MoreOpen: 0, EarlierDone: 5 }
+            && none.Shown.SequenceEqual([0, 1, 2, 3, 4, 5, 6, 7]) && none is { MoreOpen: 4, EarlierDone: 0 }
+            && shortList.Shown.Count == 5 && shortList is { MoreOpen: 0, EarlierDone: 0 }
+            && child.Shown.Contains(6) && child.Shown.Contains(7) && child.Shown.Count <= FocusSubtaskView.Lines;
+    }
+
+    private static bool SelfTestFocusBoardFile()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"neonmon-focus-{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(folder);
+            var boardPath = Path.Combine(folder, "focus-board.json");
+            File.WriteAllText(boardPath, """
+                { "version": 1, "generated_at": "2026-12-06T10:00:00+00:00", "today": "2026-12-06",
+                  "counts": { "do": 1 },
+                  "cards": [
+                    { "id": "a", "title": "Apply", "auto": "do", "box": "plan", "fav": false, "step": "open the post",
+                      "date": "2026-12-08", "goal": "job", "link": "obsidian://open?vault=V&file=Note" },
+                    { "id": "b", "title": "Later", "auto": "handoff", "box": "handoff", "fav": true, "date": "2026-09-01", "late": true },
+                    { "id": "", "title": "no id" } ] }
+                """);
+            if (FocusBoardStore.Read(boardPath) is not { Cards: [var a, var b] } board || board.GeneratedAt is null
+                || a.Auto != FocusBox.Do || a.Step != "open the post" || a.Day != new DateOnly(2026, 12, 8) || a.Goal != "job"
+                || b.Auto != FocusBox.Handoff || !b.Fav || !b.Late)
+            {
+                return false;
+            }
+
+            File.WriteAllText(boardPath, "{ broken");
+            if (FocusBoardStore.Read(boardPath) is not null || FocusBoardStore.Read(Path.Combine(folder, "missing.json")) is not null)
+            {
+                return false;
+            }
+
+            var overridesPath = Path.Combine(folder, "focus-overrides.json");
+            var overrides = new FocusOverrides { Overrides = { ["a"] = FocusBox.Plan } };
+            if (!FocusBoardStore.SaveOverrides(overrides, overridesPath)
+                || !File.ReadAllText(overridesPath).Contains("\"a\": \"plan\"", StringComparison.Ordinal)
+                || FocusBoardStore.ReadOverrides(overridesPath).Overrides.GetValueOrDefault("a") != FocusBox.Plan)
+            {
+                return false;
+            }
+
+            var today = new DateOnly(2026, 12, 6);
+            static FocusCard Dated(string? date, bool late = false, string? goal = null) => new() { Id = "x", Title = "x", Date = date, Late = late, Goal = goal };
+            var chips = FocusPulseForm.Chip(Dated("2026-12-07"), today, false) == ("Mon", FocusPulseForm.ChipTone.Hot)
+                && FocusPulseForm.Chip(Dated("2026-12-11"), today, false) == ("Fri", FocusPulseForm.ChipTone.Plain)
+                && FocusPulseForm.Chip(Dated("2026-12-20"), today, false) == ("Dec 20", FocusPulseForm.ChipTone.Plain)
+                && FocusPulseForm.Chip(Dated("2026-12-01"), today, false) == ("overdue", FocusPulseForm.ChipTone.Hot)
+                && FocusPulseForm.Chip(Dated("2026-09-01", late: true), today, false) == ("late", FocusPulseForm.ChipTone.Plain)
+                && FocusPulseForm.Chip(Dated(null, goal: "job"), today, false) == ("job", FocusPulseForm.ChipTone.Plain)
+                && FocusPulseForm.Chip(Dated(null), today, false) is null
+                && FocusPulseForm.Chip(Dated("2026-12-07"), today, true) == ("manual", FocusPulseForm.ChipTone.Manual);
+            var links = FocusPulseForm.IsOpenableLink("obsidian://open?vault=V&file=N") && FocusPulseForm.IsOpenableLink("https://example.com")
+                && !FocusPulseForm.IsOpenableLink(@"C:\Windows\System32\calc.exe") && !FocusPulseForm.IsOpenableLink("file:///C:/x.exe")
+                && !FocusPulseForm.IsOpenableLink(null);
+            return chips && links;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(folder, true);
+            }
+            catch
+            {
+            }
+        }
+    }
 
     // Renders never write notes. Sample notes use a fixed clock, so the ages in screenshots stay the same.
     private static void PrepareNotesPreview(NotesPulseForm form, string? view, bool useSample)

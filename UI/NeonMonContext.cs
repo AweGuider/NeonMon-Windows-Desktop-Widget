@@ -9,6 +9,7 @@ internal sealed class NeonMonContext : ApplicationContext
     private readonly AppSettings _settings;
     private readonly QuotaSettings _quotaSettings;
     private readonly NotesSettings _notesSettings;
+    private readonly FocusSettings _focusSettings;
     private readonly SettingsStore _settingsStore;
     private readonly TelemetryService _telemetry;
     private readonly QuotaService _quota;
@@ -30,6 +31,7 @@ internal sealed class NeonMonContext : ApplicationContext
     private readonly bool _launcherSettingsCreated;
     private readonly bool _notesSettingsCreated;
     private readonly ContextMenuStrip _notesMenu;
+    private readonly ContextMenuStrip _focusMenu;
     private readonly ContextMenuStrip _trayMenu;
     private readonly DarkMenuRenderer _darkMenuRenderer = new();
     private readonly GroupReveal _groupReveal;
@@ -102,6 +104,7 @@ internal sealed class NeonMonContext : ApplicationContext
         _launcherSettings.Normalize();
         _notesSettingsCreated = settings.Notes is null;
         _notesSettings = settings.Notes ??= new NotesSettings();
+        _focusSettings = settings.Focus ??= new FocusSettings();
         _sounds = new InteractionSounds(() => Audio);
         WidgetForm.TooltipSize = settings.TooltipSize;
 
@@ -116,7 +119,14 @@ internal sealed class NeonMonContext : ApplicationContext
             _settingsForm?.Invalidate();
         };
         NotesForm = new NotesPulseForm(_notesSettings, SaveSettings) { Data = NotesStore.Load(), Store = NotesStore.Save, StyleMenu = ApplyMenuStyle };
-        _pulses = [(SystemForm, "System pulse"), (QuotaForm, "Quota pulse"), (LauncherForm, "Launcher pulse"), (NotesForm, "Notes pulse")];
+        FocusForm = new FocusPulseForm(_focusSettings, SaveSettings) { StyleMenu = ApplyMenuStyle };
+        _pulses = [(SystemForm, "System pulse"), (QuotaForm, "Quota pulse"), (LauncherForm, "Launcher pulse"), (NotesForm, "Notes pulse"),
+            (FocusForm, "Focus pulse")];
+        FocusForm.SettingsRequested += () =>
+        {
+            ShowSettings();
+            _settingsForm?.ShowPage("Focus/Board");
+        };
         FlightRecorder.PulseNames = [.. _pulses.Select(pulse => pulse.Name)];
         _forms = [.. _pulses.Select(pulse => pulse.Form)];
         UpdateNotesHotkeyText();
@@ -141,6 +151,7 @@ internal sealed class NeonMonContext : ApplicationContext
         _systemMenu = CreateMenu(SystemForm);
         _quotaMenu = CreateMenu(QuotaForm);
         _notesMenu = CreateMenu(NotesForm);
+        _focusMenu = CreateMenu(FocusForm);
         SystemForm.ContextMenuStrip = _systemMenu;
         QuotaForm.ContextMenuStrip = _quotaMenu;
         _launcherMenu = CreateMenu(LauncherForm);
@@ -151,6 +162,7 @@ internal sealed class NeonMonContext : ApplicationContext
         LauncherForm.TileMenu = _launcherTileMenu;
         LauncherForm.PillMenu = _launcherPillMenu;
         NotesForm.ContextMenuStrip = _notesMenu;
+        FocusForm.ContextMenuStrip = _focusMenu;
         _trayMenu = CreateTrayMenu();
 
         _trayIcon = TrayIcon.Create();
@@ -183,6 +195,7 @@ internal sealed class NeonMonContext : ApplicationContext
     public QuotaPulseForm QuotaForm { get; }
     public LauncherPulseForm LauncherForm { get; }
     public NotesPulseForm NotesForm { get; }
+    public FocusPulseForm FocusForm { get; }
 
     // Built once: the hidden hover check of every pulse reads these several times a second.
     private readonly (WidgetForm Form, string Name)[] _pulses;
@@ -1076,7 +1089,7 @@ internal sealed class NeonMonContext : ApplicationContext
     private IReadOnlyList<SettingsPage> BuildSettingsPages()
     {
         var general = new List<SettingsRow> { new SectionRow("Pulses") };
-        general.AddRange(Pulses.Select(pulse => new ToggleRow(pulse.Name, () => pulse.Form.Settings.Enabled, on => SetPulseEnabled(pulse.Form, on))));
+        general.AddRange(Pulses.Select(pulse => new ToggleRow(PulseLabel(pulse.Form), () => pulse.Form.Settings.Enabled, on => SetPulseEnabled(pulse.Form, on))));
         general.AddRange(
         [
             new SectionRow("Behaviour"),
@@ -1120,6 +1133,8 @@ internal sealed class NeonMonContext : ApplicationContext
             .. PulsePages(LauncherForm, [], new SettingsPage("Entries", LauncherRows())),
             .. PulsePages(NotesForm, [],
                 new SettingsPage("Notes", NotesRows())),
+            .. PulsePages(FocusForm, [],
+                new SettingsPage("Board", FocusRows())),
             new SettingsPage("Audio", AudioRows()),
             new SettingsPage("Support", SupportRows())
         ];
@@ -1459,9 +1474,13 @@ internal sealed class NeonMonContext : ApplicationContext
 
     // A turned-off pulse keeps only its Strip page, which holds the switch to turn it back on.
     // leading pages come before Strip, so Quota pulse opens on Setup.
+    // Focus is labelled beta in Settings until its guide and docs are out.
+    private string PulseLabel(WidgetForm form) =>
+        Pulses.First(pulse => pulse.Form == form).Name + (ReferenceEquals(form, FocusForm) ? " (beta)" : "");
+
     private IEnumerable<SettingsPage> PulsePages(WidgetForm form, SettingsPage[] leading, params SettingsPage[] pages)
     {
-        var group = Pulses.First(pulse => pulse.Form == form).Name;
+        var group = PulseLabel(form);
         if (!form.Settings.Enabled)
         {
             return [new SettingsPage("Strip", StripRows(form), group)];
@@ -1941,6 +1960,99 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private bool IsDefaultNotesHotkey => _notesSettings.HotkeyModifiers == NotesSettings.DefaultHotkeyModifiers
         && _notesSettings.HotkeyKey == NotesSettings.DefaultHotkeyKey;
+
+    private List<SettingsRow> FocusRows() =>
+    [
+        new SectionRow("Board file", "Another tool writes focus-board.json in the NeonMon folder; the pulse only reads it."),
+        new ActionRow("File", () => File.Exists(FocusForm.BoardPath) ? $"Updated {File.GetLastWriteTime(FocusForm.BoardPath):d MMM HH:mm}" : "Not found yet",
+            "Open folder", () => OpenFocusFolder()),
+        new SectionRow("Refresh command", "Runs on the refresh button, and when the board opens on a file older than 15 min."),
+        new ActionRow("Command", () => string.IsNullOrWhiteSpace(_focusSettings.RefreshCommand) ? "Not set" : _focusSettings.RefreshCommand!,
+            string.IsNullOrWhiteSpace(_focusSettings.RefreshCommand) ? "Paste" : "Clear", SetFocusCommandFromClipboard,
+            string.IsNullOrWhiteSpace(_focusSettings.RefreshCommand) ? "Copy the command, then press Paste." : null),
+        new SectionRow("Set up", "No exporter yet? An AI agent can write one for wherever you keep tasks."),
+        new ActionRow("AI prompt", () => DateTime.Now - _focusPromptCopiedAt < TimeSpan.FromSeconds(4)
+            ? "Copied. Paste it into your agent." : "For Claude Code or Codex", "Copy", CopyFocusPrompt),
+        new ActionRow("Example", () => FocusForm.Example ? "Showing in the pulse" : "See Focus with sample tasks",
+            FocusForm.Example ? "Leave" : "Show", ToggleFocusExample),
+        new ActionRow("Guide", () => "How Focus works", "Open", () => OpenUrl(FocusPulseForm.GuideUrl))
+    ];
+
+    private DateTime _focusPromptCopiedAt;
+
+    private void CopyFocusPrompt()
+    {
+        try
+        {
+            Clipboard.SetText(FocusSetupPrompt.Text(FocusForm.BoardPath));
+            _focusPromptCopiedAt = DateTime.Now;
+            _settingsForm?.Invalidate();
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+        }
+    }
+
+    private void ToggleFocusExample()
+    {
+        if (FocusForm.Example)
+        {
+            FocusForm.LeaveExample();
+        }
+        else
+        {
+            FocusForm.ShowExample();
+            if (FocusForm.Visible)
+            {
+                FocusForm.SetRevealState(RevealState.Open);
+            }
+        }
+
+        _settingsForm?.Invalidate();
+    }
+
+    private static void OpenFocusFolder()
+    {
+        try
+        {
+            Directory.CreateDirectory(FocusBoardStore.Folder);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{FocusBoardStore.Folder}\"") { UseShellExecute = true });
+        }
+        catch
+        {
+        }
+    }
+
+    private void SetFocusCommandFromClipboard()
+    {
+        if (!string.IsNullOrWhiteSpace(_focusSettings.RefreshCommand))
+        {
+            _focusSettings.RefreshCommand = null;
+        }
+        else
+        {
+            string text;
+            try
+            {
+                text = Clipboard.GetText().Trim();
+            }
+            catch
+            {
+                text = "";
+            }
+
+            if (text.Length == 0 || text.Contains('\n'))
+            {
+                ShowNotice("Copy a one-line command first.");
+                return;
+            }
+
+            _focusSettings.RefreshCommand = text;
+        }
+
+        SaveSettings();
+        _settingsForm?.Invalidate();
+    }
 
     private List<SettingsRow> NotesRows() =>
     [
@@ -2779,6 +2891,7 @@ internal sealed class NeonMonContext : ApplicationContext
             SystemForm.Dispose();
             QuotaForm.Dispose();
             NotesForm.Dispose();
+            FocusForm.Dispose();
             _systemMenu.Dispose();
             _quotaMenu.Dispose();
             LauncherForm.Dispose();
@@ -2786,6 +2899,7 @@ internal sealed class NeonMonContext : ApplicationContext
             _launcherTileMenu.Dispose();
             _launcherPillMenu.Dispose();
             _notesMenu.Dispose();
+            _focusMenu.Dispose();
             _trayMenu.Dispose();
             _sounds.Dispose();
             _versions.Changed -= OnVersionsChanged;

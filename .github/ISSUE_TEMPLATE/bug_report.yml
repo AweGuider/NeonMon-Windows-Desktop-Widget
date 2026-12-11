@@ -27,6 +27,7 @@ body:
         - Quota pulse
         - Launcher pulse
         - Notes pulse
+        - Focus pulse
   - type: dropdown
     id: impact
     attributes:

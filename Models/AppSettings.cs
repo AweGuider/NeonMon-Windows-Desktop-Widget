@@ -49,6 +49,7 @@ internal sealed class AppSettings : StripSettings
     public QuotaSettings? Quota { get; set; }
     public LauncherSettings? Launcher { get; set; }
     public NotesSettings? Notes { get; set; }
+    public FocusSettings? Focus { get; set; }
     public AudioSettings? Audio { get; set; }
 }
 
@@ -70,6 +71,20 @@ internal sealed class NotesSettings : StripSettings
 
     public const HotkeyModifiers DefaultHotkeyModifiers = HotkeyModifiers.Control | HotkeyModifiers.Alt;
     public const Keys DefaultHotkeyKey = Keys.N;
+}
+
+internal sealed class FocusSettings : StripSettings
+{
+    public FocusSettings()
+    {
+        Enabled = false;
+        Size = WidgetSize.Large;
+        DockEdge = DockEdge.Right;
+        DockOffset = 0.3;
+    }
+
+    // Run by the refresh button and when the board is opened on an old file; whatever writes the board file.
+    public string? RefreshCommand { get; set; }
 }
 
 internal sealed class AudioSettings

@@ -31,7 +31,7 @@ internal sealed class ProblemReport
     internal const int MaxUrl = 3500;
     private const int KeptReports = 5;
 
-    public static string[] Areas { get; } = ["Whole app", "System pulse", "Quota pulse", "Launcher pulse", "Notes pulse"];
+    public static string[] Areas { get; } = ["Whole app", "System pulse", "Quota pulse", "Launcher pulse", "Notes pulse", "Focus pulse"];
     public static string[] Impacts { get; } = ["Crash or lost data", "Can't use it", "Annoying", "Cosmetic"];
     public static string[] Frequencies { get; } = ["Every time", "Sometimes", "Once"];
 

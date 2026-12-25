@@ -74,11 +74,11 @@ internal static class CliSetup
     // work when pasted into PowerShell.
     public static IReadOnlyList<(string Label, string Command, bool NeedsNpm)> OtherInstallCommands { get; } =
     [
-        ("Claude · Anthropic installer", "irm https://claude.ai/install.ps1 | iex", false),
-        ("Claude · npm", "npm.cmd install -g @anthropic-ai/claude-code", true),
-        ("Codex · OpenAI installer", "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"", false),
-        ("Codex · npm", "npm.cmd install -g @openai/codex", true),
-        ("Antigravity · Google installer", "irm https://antigravity.google/cli/install.ps1 | iex", false)
+        ("Claude, Anthropic installer", "irm https://claude.ai/install.ps1 | iex", false),
+        ("Claude, npm", "npm.cmd install -g @anthropic-ai/claude-code", true),
+        ("Codex, OpenAI installer", "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"", false),
+        ("Codex, npm", "npm.cmd install -g @openai/codex", true),
+        ("Antigravity, Google installer", "irm https://antigravity.google/cli/install.ps1 | iex", false)
     ];
 
     // Null when NeonMon has no safe one-click update for this install on this PC.

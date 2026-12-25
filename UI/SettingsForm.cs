@@ -6,20 +6,38 @@ using NeonMon.Models;
 
 namespace NeonMon.UI;
 
-// Pages that share a Group are listed as sub-pages under one navigation heading; a group with one page shows as a plain item.
-internal sealed record SettingsPage(string Title, IReadOnlyList<SettingsRow> Rows, string? Group = null);
+// Pages that share a Group are tabs on that group's page; a group with one page shows no tabs.
+internal sealed record SettingsPage(string Title, IReadOnlyList<SettingsRow> Rows, string? Group = null)
+{
+    public SettingsIcon Icon { get; init; }
+
+    // A pulse's own on/off switch, shown beside the page name on every tab.
+    public ToggleRow? Switch { get; init; }
+    public bool Beta { get; init; }
+    public string? Intro { get; init; }
+
+    public string Name => Group ?? Title;
+}
 
 internal abstract record SettingsRow(string Label, string? Hint = null);
 
-internal sealed record SectionRow(string Label, string? Hint = null) : SettingsRow(Label, Hint);
+// Starts a card: the rows after it, up to the next section, sit in one panel. Dim fades them and turns off their controls.
+internal sealed record SectionRow(string Label, SettingsIcon Icon, string? Hint = null, bool Dim = false) : SettingsRow(Label, Hint);
 
-internal sealed record ToggleRow(string Label, Func<bool> Get, Action<bool> Set, string? Hint = null) : SettingsRow(Label, Hint);
+internal sealed record ToggleRow(string Label, Func<bool> Get, Action<bool> Set, string? Hint = null) : SettingsRow(Label, Hint)
+{
+    public string? Value { get; init; }
+    public bool Beta { get; init; }
+}
 
 internal sealed record ChoiceRow(string Label, IReadOnlyList<string> Options, Func<int> Get, Action<int> Set, string? Hint = null)
     : SettingsRow(Label, Hint);
 
-internal sealed record ActionRow(string Label, Func<string> Value, string Button, Action Click, string? Hint = null,
-    Image? ButtonIcon = null, Image? HintIcon = null) : SettingsRow(Label, Hint);
+internal sealed record ActionRow(string Label, Func<string> Value, string Button, Action Click, string? Hint = null) : SettingsRow(Label, Hint)
+{
+    // The button says Copied for a moment instead of its own text.
+    public bool Copied { get; init; }
+}
 
 internal sealed record MonitorTile(Rectangle Bounds, string Name, bool Primary, Screen? Screen = null);
 
@@ -56,7 +74,7 @@ internal sealed record LauncherSetPill(string Name, Color Color, int Count, bool
 internal sealed record LauncherSetsRow(IReadOnlyList<LauncherSetPill> Sets, Action? AddProfile) : SettingsRow("Sets");
 
 // A group in a card: a heading and lines that each have a title, a hint, and a button.
-internal sealed record CardRow(string Label, IReadOnlyList<CardLine> Lines) : SettingsRow(Label);
+internal sealed record CardRow(string Label, SettingsIcon Icon, IReadOnlyList<CardLine> Lines) : SettingsRow(Label);
 
 internal sealed record CardLine(string Title, string Hint, string Button, Action Click)
 {
@@ -71,39 +89,56 @@ internal sealed record CardLine(string Title, string Hint, string Button, Action
 
     // Set for a line that holds a switch instead of a button.
     public bool? On { get; init; }
+
+    // The least room kept for the hint, so a text that changes does not move the page.
     public int HintLines { get; init; } = 1;
 }
 
 internal sealed class SettingsForm : Form
 {
-    private const int LogicalWidth = 640;
-    private const int LogicalHeight = 560;
-    private const int NavWidth = 150;
+    private const int LogicalWidth = 760;
+    private const int LogicalHeight = 600;
+    private const int NavWidth = 176;
+    private const int NavPadding = 12;
+    private const int NavItemHeight = 34;
+    private const int NavItemStep = 36;
+    private const int NavHeadingSpace = 20;
+    private const int NavHeadingHeight = 22;
     private const int PagePadding = 18;
-    private const int SectionHeight = 28;
-    private const int RowHeight = 32;
-    private const int HintHeight = 15;
+    private const int PageTop = 16;
+    private const int TitleHeight = 26;
+    private const int TabsHeight = 34;
+    private const int SectionIconSize = 20;
+    private const int SectionHeight = 27;
+    private const int SectionHintHeight = 19;
+    private const int SectionGap = 20;
+    private const int IntroHeight = 32;
+    private const int RowHeight = 34;
+    private const int CardRowHeight = 44;
+    private const int LabelHeight = 20;
+    private const int HintHeight = 16;
+    private const int ControlHeight = 28;
+    private const int ValueWidth = 210;
     private const int MapHeight = 88;
-    private const int SectionGap = 14;
-    private const int NavItemHeight = 30;
-    private const int NavItemStep = 34;
-    private const int NavSubItemHeight = 26;
-    private const int NavSubItemStep = 28;
-    private const int NavSubIndent = 14;
     private const int StepIndent = 20;
     private const int AddRowsGap = 12;
     private const int SizeLineHeight = 18;
-    private const int CardGap = 24;
-    private const int CardHeading = 28;
     private const int CardPadding = 16;
+    private const int HeartFillMs = 700;
+    private const int HeartDrainMs = 280;
 
     private static readonly Color Background = Color.FromArgb(7, 16, 21);
     private static readonly Color Foreground = Color.FromArgb(224, 246, 249);
     private static readonly Color Muted = Color.FromArgb(104, 147, 157);
+    private static readonly Color Soft = Color.FromArgb(143, 179, 187);
+    private static readonly Color NavHeading = Color.FromArgb(180, 208, 215);
     private static readonly Color Cyan = Color.FromArgb(49, 247, 210);
     private static readonly Color Ice = Color.FromArgb(117, 241, 255);
     private static readonly Color Line = Color.FromArgb(28, 75, 226, 246);
     private static readonly Color ControlBorder = Color.FromArgb(70, 75, 226, 246);
+    private static readonly Color CardFill = Color.FromArgb(9, 75, 226, 246);
+    private static readonly Color CardBorder = Color.FromArgb(51, 75, 226, 246);
+    private static readonly Color ButtonBorder = Color.FromArgb(110, 75, 226, 246);
 
     private readonly Func<IReadOnlyList<SettingsPage>> _pages;
     private readonly List<(Rectangle Area, Action Click)> _hitAreas = [];
@@ -121,22 +156,24 @@ internal sealed class SettingsForm : Form
     private Rectangle _identifiedArea;
     private (string? Group, string? Title) _selected;
     private float _scroll;
-    private float _navScroll;
-    private bool _revealSelectedNav;
+    private float _contentHeight;
+    private float _heartLevel;
+    private float _heartScale = 1;
+    private int _heartRun;
     private RectangleF _track;
     private RectangleF _thumb;
     private bool _draggingThumb;
     private Rectangle _hoveredArea;
     private float _dragStartY;
     private float _dragStartScroll;
+    private Font _titleFont = null!;
+    private Font _headingFont = null!;
     private Font _labelFont = null!;
+    private Font _controlFont = null!;
+    private Font _navHeadingFont = null!;
     private Font _hintFont = null!;
-    private Font _sectionFont = null!;
     private Font _valueFont = null!;
-    private Font _navSubFont = null!;
-    private Font _cardFont = null!;
-    private Font _cardBoldFont = null!;
-    private Font _cardHintFont = null!;
+    private Font _betaFont = null!;
     private readonly ButtonShine _shine;
 
     public SettingsForm(Func<IReadOnlyList<SettingsPage>> pages, Icon icon)
@@ -153,16 +190,26 @@ internal sealed class SettingsForm : Form
         AutoScaleMode = AutoScaleMode.None;
         AllowDrop = true;
         CreateFonts();
-        ClientSize = new Size(Px(LogicalWidth), Px(LogicalHeight));
+        ClientSize = WindowSize(Screen.FromPoint(Cursor.Position));
     }
 
-    // page is a page title or group prefix, optionally followed by /sub-page title: General, Quota, Quota/Min-max.
+    // At high scaling the full height may not fit the screen; the page scrolls, so a lower window still shows everything.
+    private Size WindowSize(Screen screen)
+    {
+        var height = Px(LogicalHeight);
+        var room = screen.WorkingArea.Height - Px(48);
+        return new Size(Px(LogicalWidth), RenderDpi is null ? Math.Min(height, room) : height);
+    }
+
+    // page is a page title or group prefix, optionally followed by /tab title: General, Quota, Quota/Min-max.
+    // A tab that does not exist opens the group's first one.
     internal void ShowPage(string page)
     {
         var pages = _pages();
         var parts = page.Split('/', 2);
-        Select(pages.FirstOrDefault(candidate => (candidate.Group ?? candidate.Title).StartsWith(parts[0], StringComparison.OrdinalIgnoreCase)
-            && (parts.Length == 1 || candidate.Title.Equals(parts[1], StringComparison.OrdinalIgnoreCase))) ?? pages[0]);
+        var group = pages.Where(candidate => candidate.Name.StartsWith(parts[0], StringComparison.OrdinalIgnoreCase)).ToList();
+        Select(group.FirstOrDefault(candidate => parts.Length > 1 && candidate.Title.Equals(parts[1], StringComparison.OrdinalIgnoreCase))
+            ?? group.FirstOrDefault() ?? pages[0]);
         Invalidate();
     }
 
@@ -205,7 +252,6 @@ internal sealed class SettingsForm : Form
             var pages = _pages();
             var step = keyData.HasFlag(Keys.Shift) ? -1 : 1;
             Select(pages[(SelectedIndex(pages) + step + pages.Count) % pages.Count]);
-            _revealSelectedNav = true;
             return true;
         }
 
@@ -230,8 +276,37 @@ internal sealed class SettingsForm : Form
 
     private void Select(SettingsPage page)
     {
+        var wasSupport = _selected.Title == SupportTitle;
         _selected = (page.Group, page.Title);
         _scroll = 0;
+        if (wasSupport != (page.Title == SupportTitle))
+        {
+            AnimateHeart(page.Title == SupportTitle);
+        }
+    }
+
+    internal const string SupportTitle = "Support";
+
+    // Opening Support fills its heart from the inside out, then it beats twice, the second time softer; leaving empties it
+    // back to the middle. A new run replaces one still going.
+    private void AnimateHeart(bool fill)
+    {
+        var run = ++_heartRun;
+        var from = _heartLevel;
+        Motion.Run(this, fill ? HeartFillMs : HeartDrainMs, progress =>
+        {
+            if (run != _heartRun)
+            {
+                return;
+            }
+
+            const float filled = 0.45f;
+            var grown = fill ? Math.Min(1, progress / filled) : progress;
+            _heartLevel = from + ((fill ? 1 : 0) - from) * (grown * grown * (3 - 2 * grown));
+            var beat = fill ? Math.Clamp((progress - filled) / (1 - filled), 0, 1) * 2 : 0;
+            _heartScale = 1 + (beat <= 1 ? 0.16f : 0.08f) * MathF.Abs(MathF.Sin(MathF.PI * beat));
+            Invalidate(new Rectangle(0, 0, Px(NavWidth), ClientSize.Height));
+        });
     }
 
     // Selection is kept by name, so it survives pages appearing or disappearing when a pulse is turned on or off.
@@ -261,35 +336,103 @@ internal sealed class SettingsForm : Form
 
     private void CreateFonts()
     {
-        _labelFont?.Dispose();
-        _hintFont?.Dispose();
-        _sectionFont?.Dispose();
-        _valueFont?.Dispose();
-        _navSubFont?.Dispose();
-        _labelFont = CreateFont("Segoe UI", 9.5f, FontStyle.Regular);
-        _hintFont = CreateFont("Segoe UI", 8f, FontStyle.Regular);
-        _sectionFont = CreateFont("Segoe UI", 7.5f, FontStyle.Bold);
-        _valueFont = CreateFont("Consolas", 8.5f, FontStyle.Regular);
-        _navSubFont = CreateFont("Segoe UI", 9f, FontStyle.Regular);
-        _cardFont?.Dispose();
-        _cardBoldFont?.Dispose();
-        _cardHintFont?.Dispose();
-        _cardFont = CreateFont("Segoe UI", 10.5f, FontStyle.Regular);
-        _cardBoldFont = CreateFont("Segoe UI Semibold", 10.5f, FontStyle.Regular);
-        _cardHintFont = CreateFont("Segoe UI", 9f, FontStyle.Regular);
+        DisposeFonts();
+        _titleFont = CreateFont("Segoe UI Semibold", 12.75f, FontStyle.Regular);
+        _headingFont = CreateFont("Segoe UI Semibold", 10.5f, FontStyle.Regular);
+        _labelFont = CreateFont("Segoe UI", 10.5f, FontStyle.Regular);
+        _controlFont = CreateFont("Segoe UI", 9.75f, FontStyle.Regular);
+        _navHeadingFont = CreateFont("Segoe UI Semibold", 9.75f, FontStyle.Regular);
+        _hintFont = CreateFont("Segoe UI", 9f, FontStyle.Regular);
+        _valueFont = CreateFont("Consolas", 9f, FontStyle.Regular);
+        _betaFont = CreateFont("Segoe UI", 8.25f, FontStyle.Regular);
     }
 
-    private float ContentHeight(SettingsPage page) => Px(page.Rows.Select((row, i) => RowLogicalHeight(row, i == 0)).Sum() + 2 * PagePadding);
-
-    private static int RowLogicalHeight(SettingsRow row, bool first) => row switch
+    private void DisposeFonts()
     {
-        SectionRow => (first ? 0 : SectionGap) + SectionHeight + (row.Hint is null ? 0 : HintHeight),
-        CardRow card => (first ? 0 : CardGap) + CardHeading + card.Lines.Sum(CardLineHeight),
-        MonitorMapRow => RowHeight + MapHeight + HintHeight + 6,
-        LauncherAddRow { TopGap: true } => RowHeight + AddRowsGap,
-        LauncherEntryRow { SizeLine: not null } => RowHeight + SizeLineHeight,
-        _ => RowHeight + (row.Hint is null ? 0 : HintHeight)
-    };
+        foreach (var font in new Font?[] { _titleFont, _headingFont, _labelFont, _controlFont, _navHeadingFont, _hintFont, _valueFont, _betaFont })
+        {
+            font?.Dispose();
+        }
+    }
+
+    // One row where it goes on the page: Hint holds its wrapped lines, Divider a line above it inside its card.
+    private sealed record PlacedRow(SettingsRow Row, float Top, float Height, IReadOnlyList<string> Hint, bool Divider);
+
+    private sealed record PlacedCard(float Top, float Height, bool Dim);
+
+    private sealed record PageLayout(List<PlacedRow> Rows, List<PlacedCard> Cards, float Height);
+
+    private int ContentLeft => Px(NavWidth + PagePadding);
+
+    private int ContentRight => ClientSize.Width - Px(PagePadding);
+
+    private static bool HasTabs(IReadOnlyList<SettingsPage> pages, SettingsPage page) =>
+        page.Group is not null && pages.Count(other => other.Group == page.Group) > 1;
+
+    private float HeadHeight(IReadOnlyList<SettingsPage> pages, SettingsPage page) =>
+        Px(PageTop) + Px(TitleHeight) + (HasTabs(pages, page) ? Px(8) + Px(TabsHeight) + Px(16) : Px(14)) + (page.Intro is null ? 0 : Px(IntroHeight));
+
+    private PageLayout Arrange(Graphics graphics, IReadOnlyList<SettingsPage> pages, SettingsPage page)
+    {
+        var rows = new List<PlacedRow>();
+        var cards = new List<PlacedCard>();
+        var y = HeadHeight(pages, page);
+        float? cardTop = null;
+        var dim = false;
+        void CloseCard()
+        {
+            if (cardTop is { } top)
+            {
+                cards.Add(new PlacedCard(top, y - top, dim));
+                cardTop = null;
+            }
+        }
+
+        foreach (var row in page.Rows)
+        {
+            IReadOnlyList<string> hint = [];
+            var divider = false;
+            float height;
+            if (row is SectionRow or CardRow)
+            {
+                CloseCard();
+                y += rows.Count > 0 ? Px(SectionGap) : 0;
+                dim = row is SectionRow { Dim: true };
+                height = Px(SectionHeight) + (row.Hint is null ? 0 : Px(SectionHintHeight))
+                    + (row is CardRow card ? card.Lines.Sum(line => CardLineHeight(graphics, line)) : 0);
+            }
+            else if (row is LauncherSetsRow or LauncherHeaderRow or LauncherEntryRow or LauncherAddRow)
+            {
+                CloseCard();
+                height = Px(RowHeight + (row is LauncherAddRow { TopGap: true } ? AddRowsGap : 0) + (row is LauncherEntryRow { SizeLine: not null } ? SizeLineHeight : 0));
+            }
+            else
+            {
+                divider = cardTop is not null;
+                cardTop ??= y;
+                hint = row.Hint is null ? [] : WrapHint(graphics, row.Hint, HintWidth(graphics, row), icon: false);
+                height = Px(hint.Count == 0 ? CardRowHeight : 2 * 9 + LabelHeight + HintHeight * hint.Count)
+                    + (row is MonitorMapRow ? Px(4 + MapHeight + 5 + HintHeight + 8) : 0);
+            }
+
+            rows.Add(new PlacedRow(row, y, height, hint, divider));
+            y += height;
+        }
+
+        CloseCard();
+        return new PageLayout(rows, cards, y + Px(PagePadding));
+    }
+
+    private float HintWidth(Graphics graphics, SettingsRow row) =>
+        ContentRight - ContentLeft - 2 * Px(CardPadding) - (row is StepRow ? Px(StepIndent) : 0) - Px(8) - row switch
+        {
+            ToggleRow toggle => Px(32) + (toggle.Value is null ? 0 : MeasureText(graphics, toggle.Value, _valueFont) + Px(10)),
+            ChoiceRow choice => ChoiceWidths(graphics, choice.Options).Sum(),
+            ActionRow action => ButtonWidth(graphics, action.Button) + (action.Value() is { Length: > 0 } value
+                ? Math.Min(Px(ValueWidth), MeasureText(graphics, value, _valueFont)) + Px(10) : 0),
+            StepRow { Button: { } text } => ButtonWidth(graphics, text),
+            _ => 0
+        };
 
     protected override void OnHandleCreated(EventArgs args)
     {
@@ -302,7 +445,7 @@ internal sealed class SettingsForm : Form
     {
         base.OnDpiChanged(args);
         CreateFonts();
-        ClientSize = new Size(Px(LogicalWidth), Px(LogicalHeight));
+        ClientSize = WindowSize(Screen.FromControl(this));
         Invalidate();
     }
 
@@ -317,24 +460,38 @@ internal sealed class SettingsForm : Form
         _dropBlock.Clear();
 
         var pages = _pages();
-        var selectedIndex = SelectedIndex(pages);
-        var page = pages[selectedIndex];
-        var contentHeight = ContentHeight(page);
-        _scroll = Math.Clamp(_scroll, 0, Math.Max(0, contentHeight - ClientSize.Height));
+        var page = pages[SelectedIndex(pages)];
+        var layout = Arrange(graphics, pages, page);
+        _contentHeight = layout.Height;
+        _scroll = Math.Clamp(_scroll, 0, Math.Max(0, _contentHeight - ClientSize.Height));
 
-        DrawNavigation(graphics, pages, selectedIndex);
+        DrawNavigation(graphics, pages, page);
         graphics.SetClip(new RectangleF(Px(NavWidth) + 1, 0, ClientSize.Width, ClientSize.Height));
-        var y = Px(PagePadding) - _scroll;
-        for (var i = 0; i < page.Rows.Count; i++)
+        DrawHead(graphics, pages, page);
+        foreach (var card in layout.Cards)
         {
-            var row = page.Rows[i];
-            var height = Px(RowLogicalHeight(row, i == 0));
-            if (y + height > 0 && y < ClientSize.Height)
-            {
-                DrawRow(graphics, row, y, i == 0);
-            }
+            DrawPanel(graphics, new RectangleF(ContentLeft, card.Top - _scroll, ContentRight - ContentLeft, card.Height));
+        }
 
-            y += height;
+        foreach (var placed in layout.Rows)
+        {
+            var y = placed.Top - _scroll;
+            if (y + placed.Height > 0 && y < ClientSize.Height)
+            {
+                var controls = _hitAreas.Count;
+                DrawRow(graphics, placed, y);
+                if (layout.Cards.Any(card => card.Dim && placed.Top >= card.Top && placed.Top < card.Top + card.Height))
+                {
+                    _hitAreas.RemoveRange(controls, _hitAreas.Count - controls);
+                }
+            }
+        }
+
+        foreach (var card in layout.Cards.Where(card => card.Dim))
+        {
+            using var path = RoundedRectangle(new RectangleF(ContentLeft, card.Top - _scroll, ContentRight - ContentLeft, card.Height), Px(8));
+            using var veil = new SolidBrush(Color.FromArgb(130, Background));
+            graphics.FillPath(veil, path);
         }
 
         DrawDropBlock(graphics);
@@ -345,7 +502,7 @@ internal sealed class SettingsForm : Form
             _shine.Stop();
         }
 
-        DrawScrollBar(graphics, contentHeight);
+        DrawScrollBar(graphics, _contentHeight);
     }
 
     // The page area scrolls when it is taller than the window; the navigation stays put.
@@ -382,13 +539,6 @@ internal sealed class SettingsForm : Form
     protected override void OnMouseWheel(MouseEventArgs args)
     {
         base.OnMouseWheel(args);
-        if (args.X < Px(NavWidth))
-        {
-            _navScroll -= args.Delta / 120f * Px(NavItemStep * 2);
-            Invalidate();
-            return;
-        }
-
         ScrollTo(_scroll - args.Delta / 120f * Px(RowHeight * 2));
     }
 
@@ -457,181 +607,240 @@ internal sealed class SettingsForm : Form
         }
     }
 
-    private void DrawNavigation(Graphics graphics, IReadOnlyList<SettingsPage> pages, int selectedIndex)
+    private void DrawNavigation(Graphics graphics, IReadOnlyList<SettingsPage> pages, SettingsPage selected)
     {
         using (var line = new Pen(Line))
         {
             graphics.DrawLine(line, Px(NavWidth), 0, Px(NavWidth), ClientSize.Height);
         }
 
-        // The list scrolls with the wheel, without a scroll bar, when there are more pages than fit.
-        var top = (float)Px(PagePadding - 6);
-        var y = top;
-        var selectedTop = 0f;
-        for (var i = 0; i < pages.Count; i++)
+        var y = (float)Px(NavPadding);
+        var inPulses = false;
+        foreach (var page in pages.DistinctBy(page => page.Name))
         {
-            var page = pages[i];
-            var isSubPage = page.Group is not null && pages.Count(other => other.Group == page.Group) > 1;
-            if (isSubPage && (i == 0 || pages[i - 1].Group != page.Group))
+            if (page.Icon == SettingsIcon.Support)
             {
-                y += Px(NavItemStep);
+                DrawNavItem(graphics, page, ClientSize.Height - Px(NavPadding + NavItemHeight), page.Name == selected.Name);
+                continue;
             }
 
-            if (i == selectedIndex)
+            if (page.Switch is not null && !inPulses)
             {
-                selectedTop = y;
+                inPulses = true;
+                y += Px(NavHeadingSpace);
+                DrawText(graphics, "Pulses", _navHeadingFont, NavHeading, new RectangleF(Px(18), y, Px(NavWidth - 28), Px(NavHeadingHeight - 2)), StringAlignment.Center);
+                y += Px(NavHeadingHeight);
             }
 
-            y += Px(isSubPage ? NavSubItemStep : NavItemStep);
-        }
-
-        var maxScroll = Math.Max(0, y + top - ClientSize.Height);
-        if (_revealSelectedNav)
-        {
-            _revealSelectedNav = false;
-            var itemHeight = Px(pages[selectedIndex].Group is not null && pages.Count(other => other.Group == pages[selectedIndex].Group) > 1
-                ? NavSubItemHeight : NavItemHeight);
-            _navScroll = Math.Min(Math.Max(_navScroll, selectedTop + itemHeight + top - ClientSize.Height), selectedTop - top);
-        }
-
-        _navScroll = Math.Clamp(_navScroll, 0, maxScroll);
-        y = top - _navScroll;
-        for (var i = 0; i < pages.Count; i++)
-        {
-            var page = pages[i];
-            var isSubPage = page.Group is not null && pages.Count(other => other.Group == page.Group) > 1;
-            if (isSubPage && (i == 0 || pages[i - 1].Group != page.Group))
-            {
-                var current = pages[selectedIndex].Group == page.Group;
-                DrawNavItem(graphics, page.Group!, page, y, NavItemHeight, 0, _labelFont, current ? Foreground : Muted, selected: false);
-                y += Px(NavItemStep);
-            }
-
-            var selected = i == selectedIndex;
-            DrawNavItem(graphics, isSubPage ? page.Title : page.Group ?? page.Title, page, y, isSubPage ? NavSubItemHeight : NavItemHeight,
-                isSubPage ? NavSubIndent : 0, isSubPage ? _navSubFont : _labelFont, selected ? Foreground : Muted, selected);
-            y += Px(isSubPage ? NavSubItemStep : NavItemStep);
+            DrawNavItem(graphics, page, y, page.Name == selected.Name);
+            y += Px(NavItemStep);
         }
     }
 
-    private void DrawNavItem(Graphics graphics, string text, SettingsPage target, float y, int height, int indent, Font font, Color color,
-        bool selected)
+    private bool IsHovered(RectangleF area) => _hoveredArea == Rectangle.Round(area);
+
+    private void DrawNavItem(Graphics graphics, SettingsPage page, float y, bool selected)
     {
-        var item = new RectangleF(Px(8), y, Px(NavWidth - 16), Px(height));
-        if (selected)
+        var item = new RectangleF(Px(8), y, Px(NavWidth - 16), Px(NavItemHeight));
+        var hovered = IsHovered(item);
+        if (selected || hovered)
         {
-            using var fill = new SolidBrush(Color.FromArgb(26, Cyan));
+            using var fill = new SolidBrush(selected ? Color.FromArgb(26, Cyan) : Color.FromArgb(13, Ice));
             using var path = RoundedRectangle(item, Px(6));
             graphics.FillPath(fill, path);
-            using var accent = new SolidBrush(Cyan);
-            graphics.FillRectangle(accent, item.X, item.Y + Px(6), Px(2), item.Height - Px(12));
         }
 
-        var textLeft = item.X + Px(12 + indent);
-        DrawText(graphics, text, font, color, new RectangleF(textLeft, item.Y, item.Right - textLeft, item.Height), StringAlignment.Center);
-        _hitAreas.Add((Rectangle.Round(item), () => Select(target)));
+        if (selected)
+        {
+            using var accent = new SolidBrush(Cyan);
+            graphics.FillRectangle(accent, item.X, item.Y + Px(7), Px(2), item.Height - Px(14));
+        }
+
+        var opacity = page.Switch is { } pulse && !pulse.Get() ? 0.5f : 1;
+        var color = Fade(selected || hovered ? Foreground : Soft, opacity);
+        var middle = TextMiddle(graphics, _controlFont, item);
+        var icon = new RectangleF(item.X + Px(10), middle - Px(18) / 2f, Px(18), Px(18));
+        var iconColor = Fade(selected ? Cyan : hovered ? Foreground : Soft, opacity);
+        if (page.Icon == SettingsIcon.Support)
+        {
+            SettingsIcons.DrawHeart(graphics, icon, iconColor, Cyan, _heartLevel, _heartScale);
+        }
+        else
+        {
+            SettingsIcons.Draw(graphics, page.Icon, icon, iconColor);
+        }
+
+        // The list has its own Pulses heading, so the names leave the word out.
+        var name = page.Switch is null ? page.Name : page.Name.Replace(" pulse", "");
+        var textLeft = icon.Right + Px(10);
+        DrawText(graphics, name, _controlFont, color, new RectangleF(textLeft, item.Y, item.Right - textLeft, item.Height), StringAlignment.Center);
+        if (page.Beta)
+        {
+            DrawBeta(graphics, item.Right - Px(10) - BetaWidth(graphics), middle, opacity);
+        }
+
+        _hitAreas.Add((Rectangle.Round(item), () => Select(page)));
     }
 
-    private void DrawRow(Graphics graphics, SettingsRow row, float y, bool first)
+    private float BetaWidth(Graphics graphics) => MeasureText(graphics, "beta", _betaFont) + Px(10);
+
+    private void DrawBeta(Graphics graphics, float left, float centerY, float opacity = 1)
     {
-        var left = Px(NavWidth + PagePadding);
-        var right = ClientSize.Width - Px(PagePadding);
-        if (row is CardRow card)
+        var box = new RectangleF(left, centerY - Px(17) / 2f, BetaWidth(graphics), Px(17));
+        using var path = RoundedRectangle(box, Px(4));
+        using var pen = new Pen(Fade(Color.FromArgb(61, 101, 112), opacity));
+        graphics.DrawPath(pen, path);
+        DrawText(graphics, "beta", _betaFont, Fade(Soft, opacity), box, StringAlignment.Center, centered: true);
+    }
+
+    // The page name, a pulse's switch, and the tabs when it has more than one page.
+    private void DrawHead(Graphics graphics, IReadOnlyList<SettingsPage> pages, SettingsPage page)
+    {
+        var y = Px(PageTop) - _scroll;
+        var title = new RectangleF(ContentLeft, y, ContentRight - ContentLeft, Px(TitleHeight));
+        DrawText(graphics, page.Name, _titleFont, Foreground, title, StringAlignment.Center);
+        if (page.Beta)
         {
-            DrawCard(graphics, card, left, right, first ? y : y + Px(CardGap));
-            return;
+            DrawBeta(graphics, ContentLeft + MeasureText(graphics, page.Name, _titleFont) + Px(8), TextMiddle(graphics, _titleFont, title));
         }
 
-        if (row is SectionRow)
+        if (page.Switch is { } toggle)
         {
-            if (!first)
+            DrawToggle(graphics, toggle, ContentRight, y + title.Height / 2f);
+        }
+
+        y += title.Height;
+        if (HasTabs(pages, page))
+        {
+            y += Px(8);
+            var bottom = y + Px(TabsHeight);
+            using (var line = new Pen(Line))
             {
-                using var divider = new Pen(Line);
-                graphics.DrawLine(divider, left, y + Px(SectionGap - 4), right, y + Px(SectionGap - 4));
-                y += Px(SectionGap);
+                graphics.DrawLine(line, ContentLeft, bottom, ContentRight, bottom);
             }
 
-            DrawText(graphics, row.Label.ToUpperInvariant(), _sectionFont, Muted,
-                new RectangleF(left, y + Px(8), right - left, Px(SectionHeight - 8)), StringAlignment.Near);
-            if (row.Hint is not null)
+            float x = ContentLeft;
+            foreach (var tab in pages.Where(other => other.Group == page.Group))
             {
-                DrawText(graphics, row.Hint, _hintFont, Muted, new RectangleF(left, y + Px(SectionHeight) - Px(2), right - left, Px(HintHeight)),
-                    StringAlignment.Near);
+                var area = new RectangleF(x, y, MeasureText(graphics, tab.Title, _controlFont) + Px(22), Px(TabsHeight));
+                var current = tab.Title == page.Title;
+                DrawText(graphics, tab.Title, _controlFont, current || IsHovered(area) ? Foreground : Soft, area, StringAlignment.Center, centered: true);
+                if (current)
+                {
+                    using var accent = new SolidBrush(Cyan);
+                    graphics.FillRectangle(accent, area.X, bottom - Px(1), area.Width, Px(2));
+                }
+
+                _hitAreas.Add((Rectangle.Round(area), () => Select(tab)));
+                x += area.Width + Px(4);
             }
 
-            return;
+            y = bottom + Px(16);
         }
-
-        if (row is LauncherSetsRow sets)
+        else
         {
-            DrawSetPills(graphics, sets, left, right, y);
-            return;
+            y += Px(14);
         }
 
-        if (row is LauncherHeaderRow header)
+        if (page.Intro is not null)
         {
-            var headerLine = new RectangleF(left, y, right - left, Px(RowHeight));
-            using var bold = new Font(_labelFont, FontStyle.Bold);
-            DrawText(graphics, header.SizeName, bold, Foreground, headerLine, StringAlignment.Center);
-            var countLeft = left + MeasureText(graphics, header.SizeName, bold) + Px(8);
-            DrawText(graphics, header.Count, _labelFont, Cyan, headerLine with { X = countLeft, Width = right - countLeft }, StringAlignment.Center);
-            if (header.Extra is { } extra)
-            {
-                var extraLeft = countLeft + MeasureText(graphics, header.Count, _labelFont) + Px(6);
-                DrawText(graphics, extra, _labelFont, Color.FromArgb(255, 173, 84), headerLine with { X = extraLeft, Width = right - extraLeft },
-                    StringAlignment.Center);
-            }
-
-            return;
+            DrawText(graphics, page.Intro, _hintFont, Soft, new RectangleF(ContentLeft, y, ContentRight - ContentLeft, Px(18)), StringAlignment.Near);
         }
+    }
 
-        if (row is LauncherEntryRow entry)
+    private void DrawPanel(Graphics graphics, RectangleF box)
+    {
+        using var path = RoundedRectangle(box, Px(8));
+        using var fill = new SolidBrush(CardFill);
+        using var border = new Pen(CardBorder);
+        graphics.FillPath(fill, path);
+        graphics.DrawPath(border, path);
+    }
+
+    private void DrawHeading(Graphics graphics, SettingsIcon icon, string text, string? hint, float y)
+    {
+        float left = ContentLeft;
+        if (icon != SettingsIcon.None)
         {
-            if (entry.SizeLine is { } sizeLine)
-            {
-                DrawSizeLine(graphics, sizeLine, left, right, y);
-                y += Px(SizeLineHeight);
-            }
-
-            DrawEntryRow(graphics, entry, left, right, y);
-            _dropBlock.Add(Rectangle.Round(new RectangleF(left - Px(8), y, right - left + Px(8), Px(RowHeight))));
-            return;
+            var middle = TextMiddle(graphics, _headingFont, new RectangleF(left, y, 0, Px(LabelHeight)));
+            SettingsIcons.Draw(graphics, icon, new RectangleF(left, middle - Px(SectionIconSize) / 2f, Px(SectionIconSize), Px(SectionIconSize)), Ice);
+            left += Px(SectionIconSize + 8);
         }
 
-        if (row is LauncherAddRow add)
+        DrawText(graphics, text, _headingFont, Foreground, new RectangleF(left, y, ContentRight - left, Px(LabelHeight)), StringAlignment.Center);
+        if (hint is not null)
         {
-            if (add.TopGap)
-            {
-                y += Px(AddRowsGap);
-            }
+            DrawText(graphics, hint, _hintFont, Muted, new RectangleF(left, y + Px(LabelHeight + 2), ContentRight - left, Px(HintHeight)), StringAlignment.Center);
+        }
+    }
 
-            DrawText(graphics, add.Label, _labelFont, Foreground, new RectangleF(left, y, right - left, Px(RowHeight)), StringAlignment.Center);
-            DrawButton(graphics, add.Button, null, add.Click, right, y + Px(RowHeight) / 2f);
-            _dropBlock.Add(Rectangle.Round(new RectangleF(left - Px(8), y, right - left + Px(8), Px(RowHeight))));
-            return;
+    private void DrawRow(Graphics graphics, PlacedRow placed, float y)
+    {
+        var row = placed.Row;
+        float left = ContentLeft;
+        float right = ContentRight;
+        switch (row)
+        {
+            case CardRow card:
+                DrawCard(graphics, card, left, right, y);
+                return;
+            case SectionRow section:
+                DrawHeading(graphics, section.Icon, section.Label, section.Hint, y);
+                return;
+            case LauncherSetsRow sets:
+                DrawSetPills(graphics, sets, left, right, y);
+                return;
+            case LauncherHeaderRow header:
+                DrawLauncherHeader(graphics, header, left, right, y);
+                return;
+            case LauncherEntryRow entry:
+                if (entry.SizeLine is { } sizeLine)
+                {
+                    DrawSizeLine(graphics, sizeLine, left + Px(16), right - Px(4), y);
+                    y += Px(SizeLineHeight);
+                }
+
+                DrawEntryRow(graphics, entry, left + Px(8), right - Px(8), y);
+                _dropBlock.Add(Rectangle.Round(new RectangleF(left + Px(4), y, right - left - Px(8), Px(RowHeight))));
+                return;
+            case LauncherAddRow add:
+                y += add.TopGap ? Px(AddRowsGap) : 0;
+                DrawText(graphics, add.Label, _labelFont, Foreground, new RectangleF(left + Px(8), y, right - left, Px(RowHeight)), StringAlignment.Center);
+                DrawButton(graphics, add.Button, add.Click, right - Px(8), y + Px(RowHeight) / 2f);
+                _dropBlock.Add(Rectangle.Round(new RectangleF(left + Px(4), y, right - left - Px(8), Px(RowHeight))));
+                return;
         }
 
+        if (placed.Divider)
+        {
+            using var divider = new Pen(Line);
+            graphics.DrawLine(divider, left, y, right, y);
+        }
+
+        left += Px(CardPadding);
+        right -= Px(CardPadding);
+        var height = row is MonitorMapRow ? Px(CardRowHeight) : placed.Height;
+        var centerY = y + height / 2f;
+        var top = centerY - Px(LabelHeight + HintHeight * placed.Hint.Count) / 2f;
         if (row is StepRow step)
         {
-            DrawStepDot(graphics, step.State, left, y + Px(RowHeight) / 2f);
+            DrawStepDot(graphics, step.State, left, top + Px(LabelHeight) / 2f);
             left += Px(StepIndent);
         }
 
-        var line = new RectangleF(left, y, right - left, Px(RowHeight));
-        DrawText(graphics, row.Label, _labelFont, Foreground, line, StringAlignment.Center);
-        if (row.Hint is not null)
+        DrawText(graphics, row.Label, _labelFont, Foreground, new RectangleF(left, top, right - left, Px(LabelHeight)), StringAlignment.Center);
+        if (row is ToggleRow { Beta: true })
         {
-            var hintTop = y + Px(RowHeight) - Px(6);
-            DrawText(graphics, row.Hint, _hintFont, Muted, new RectangleF(left, hintTop, right - left, Px(HintHeight)), StringAlignment.Near);
-            if (row is ActionRow { HintIcon: { } hintIcon })
-            {
-                var size = Px(13);
-                var x = left + MeasureText(graphics, row.Hint, _hintFont) + Px(5);
-                DrawIcon(graphics, hintIcon, new RectangleF(x, hintTop + (Px(HintHeight) - size) / 2f - Px(1), size, size));
-            }
+            DrawBeta(graphics, left + MeasureText(graphics, row.Label, _labelFont) + Px(8), top + Px(LabelHeight) / 2f);
         }
 
-        var centerY = y + Px(RowHeight) / 2f;
+        var hintWidth = HintWidth(graphics, row) + Px(4);
+        for (var part = 0; part < placed.Hint.Count; part++)
+        {
+            DrawText(graphics, placed.Hint[part], _hintFont, Muted,
+                new RectangleF(left, top + Px(LabelHeight) + part * Px(HintHeight), hintWidth, Px(HintHeight)), StringAlignment.Center);
+        }
+
         switch (row)
         {
             case ToggleRow toggle:
@@ -647,8 +856,21 @@ internal sealed class SettingsForm : Form
                 DrawMonitorMap(graphics, map, left, right, y, centerY);
                 break;
             case StepRow { Button: { } text, Click: { } click }:
-                DrawButton(graphics, text, null, click, right, centerY);
+                DrawButton(graphics, text, click, right, centerY);
                 break;
+        }
+    }
+
+    private void DrawLauncherHeader(Graphics graphics, LauncherHeaderRow header, float left, float right, float y)
+    {
+        var line = new RectangleF(left, y, right - left, Px(RowHeight));
+        DrawText(graphics, header.SizeName, _headingFont, Foreground, line, StringAlignment.Center);
+        var countLeft = left + MeasureText(graphics, header.SizeName, _headingFont) + Px(8);
+        DrawText(graphics, header.Count, _labelFont, Cyan, line with { X = countLeft, Width = right - countLeft }, StringAlignment.Center);
+        if (header.Extra is { } extra)
+        {
+            var extraLeft = countLeft + MeasureText(graphics, header.Count, _labelFont) + Px(6);
+            DrawText(graphics, extra, _labelFont, Color.FromArgb(255, 173, 84), line with { X = extraLeft, Width = right - extraLeft }, StringAlignment.Center);
         }
     }
 
@@ -679,10 +901,10 @@ internal sealed class SettingsForm : Form
 
         var dim = row.Missing || row.Note is not null;
         var nameLeft = left + Px(28);
-        DrawText(graphics, row.Name, _labelFont, dim ? Muted : Foreground, line with { X = nameLeft, Width = Px(130) }, StringAlignment.Center);
+        DrawText(graphics, row.Name, _labelFont, dim ? Muted : Foreground, line with { X = nameLeft, Width = Px(150) }, StringAlignment.Center);
         var actions = hovered ? Px(row.ShowIn is null ? 118 : 178) : Px(16);
-        var target = row.Missing ? $"Missing · {row.Target}" : row.Note is not null ? $"{row.Note} · {row.Target}" : row.Target;
-        var targetLeft = nameLeft + Px(140);
+        var target = row.Missing ? $"Missing: {row.Target}" : row.Note is not null ? $"{row.Note}: {row.Target}" : row.Target;
+        var targetLeft = nameLeft + Px(160);
         DrawText(graphics, target, _valueFont, row.Missing ? Color.FromArgb(255, 92, 122) : Muted,
             line with { X = targetLeft, Width = Math.Max(0, right - actions - targetLeft) }, StringAlignment.Center);
         if (hovered)
@@ -792,25 +1014,23 @@ internal sealed class SettingsForm : Form
         DrawText(graphics, text, _hintFont, orange, new RectangleF(textLeft, y, width + Px(6), Px(SizeLineHeight)), StringAlignment.Center);
     }
 
-    private static int CardLineHeight(CardLine line) => 44 + 16 * line.HintLines;
+    private bool HasIcon(CardLine line) => line.Bug || line.Icon is not null;
+
+    private float CardTextWidth(Graphics graphics, CardLine line) => ContentRight - ContentLeft - 3 * Px(CardPadding)
+        - (HasIcon(line) ? Px(24 + 16) : 0) - (line.On is null ? CardButtonWidth(graphics, line) : Px(32));
+
+    private int CardLineHeight(Graphics graphics, CardLine line) =>
+        Px(44 + HintHeight * Math.Max(line.HintLines, WrapHint(graphics, line.Hint, CardTextWidth(graphics, line), line.HintIcon is not null).Count));
 
     private void DrawCard(Graphics graphics, CardRow card, float left, float right, float y)
     {
-        DrawText(graphics, card.Label, _cardBoldFont, Foreground, new RectangleF(left, y, right - left, Px(20)), StringAlignment.Near);
-        y += Px(CardHeading);
-        var box = new RectangleF(left, y, right - left, Px(card.Lines.Sum(CardLineHeight)));
-        using (var path = RoundedRectangle(box, Px(8)))
-        using (var fill = new SolidBrush(Color.FromArgb(9, 75, 226, 246)))
-        using (var border = new Pen(Color.FromArgb(51, 75, 226, 246)))
-        {
-            graphics.FillPath(fill, path);
-            graphics.DrawPath(border, path);
-        }
-
+        DrawHeading(graphics, card.Icon, card.Label, null, y);
+        y += Px(SectionHeight);
+        DrawPanel(graphics, new RectangleF(left, y, right - left, card.Lines.Sum(line => CardLineHeight(graphics, line))));
         for (var index = 0; index < card.Lines.Count; index++)
         {
             var line = card.Lines[index];
-            var height = Px(CardLineHeight(line));
+            var height = CardLineHeight(graphics, line);
             if (index > 0)
             {
                 using var divider = new Pen(Line);
@@ -818,7 +1038,7 @@ internal sealed class SettingsForm : Form
             }
 
             var textLeft = left + Px(CardPadding);
-            if (line.Bug || line.Icon is not null)
+            if (HasIcon(line))
             {
                 var size = Px(line.Bug ? 20 : 24);
                 var iconBox = new RectangleF(textLeft + (Px(24) - size) / 2f, y + (height - size) / 2f, size, size);
@@ -834,9 +1054,9 @@ internal sealed class SettingsForm : Form
                 textLeft += Px(24 + 16);
             }
 
-            var button = DrawCardButton(graphics, line, right - Px(CardPadding), y + height / 2f);
-            var textWidth = button.X - Px(CardPadding) - textLeft;
-            var titleFont = line.Primary || line.Bold ? _cardBoldFont : _cardFont;
+            DrawCardButton(graphics, line, right - Px(CardPadding), y + height / 2f);
+            var textWidth = CardTextWidth(graphics, line);
+            var titleFont = line.Primary || line.Bold ? _headingFont : _labelFont;
             var hint = WrapHint(graphics, line.Hint, textWidth, line.HintIcon is not null);
             var top = y + (height - Px(20 + 16 * hint.Count)) / 2f;
             DrawText(graphics, line.Title, titleFont, Fade(Foreground, line.Opacity), new RectangleF(textLeft, top, textWidth, Px(20)), StringAlignment.Near);
@@ -849,10 +1069,10 @@ internal sealed class SettingsForm : Form
             top += Px(20);
             for (var part = 0; part < hint.Count; part++)
             {
-                DrawText(graphics, hint[part], _cardHintFont, Fade(Muted, line.Opacity), new RectangleF(textLeft, top, textWidth + Px(4), Px(16)), StringAlignment.Center);
+                DrawText(graphics, hint[part], _hintFont, Fade(Muted, line.Opacity), new RectangleF(textLeft, top, textWidth + Px(4), Px(16)), StringAlignment.Center);
                 if (line.HintIcon is not null && part == hint.Count - 1)
                 {
-                    DrawIcon(graphics, line.HintIcon, new RectangleF(textLeft + MeasureText(graphics, hint[part], _cardHintFont), top, Px(16), Px(16)), line.Opacity);
+                    DrawIcon(graphics, line.HintIcon, new RectangleF(textLeft + MeasureText(graphics, hint[part], _hintFont), top, Px(16), Px(16)), line.Opacity);
                 }
 
                 top += Px(16);
@@ -874,7 +1094,7 @@ internal sealed class SettingsForm : Form
         {
             var next = line.Length == 0 ? words[index] : $"{line} {words[index]}";
             var room = width - (icon && index == words.Length - 1 ? Px(20) : 0);
-            if (line.Length > 0 && MeasureText(graphics, next, _cardHintFont) > room)
+            if (line.Length > 0 && MeasureText(graphics, next, _hintFont) > room)
             {
                 lines.Add(line);
                 next = words[index];
@@ -887,17 +1107,18 @@ internal sealed class SettingsForm : Form
         return lines;
     }
 
-    private RectangleF DrawCardButton(Graphics graphics, CardLine line, float right, float centerY)
+    private float CardButtonWidth(Graphics graphics, CardLine line) =>
+        MeasureText(graphics, line.Button, line.Primary ? _navHeadingFont : _controlFont) + Px(24);
+
+    private void DrawCardButton(Graphics graphics, CardLine line, float right, float centerY)
     {
         if (line.On is { } on)
         {
             DrawToggle(graphics, new ToggleRow(line.Title, () => on, _ => line.Click()), right, centerY);
-            return new RectangleF(right - Px(32), centerY - Px(8.5f), Px(32), Px(17));
+            return;
         }
 
-        var height = Px(28);
-        var width = MeasureText(graphics, line.Button, line.Primary ? _cardBoldFont : _cardFont) + Px(24);
-        var button = new RectangleF(right - width, centerY - height / 2f, width, height);
+        var button = new RectangleF(right - CardButtonWidth(graphics, line), centerY - Px(ControlHeight) / 2f, CardButtonWidth(graphics, line), Px(ControlHeight));
         using (var path = RoundedRectangle(button, Px(6)))
         {
             if (line.Primary)
@@ -907,7 +1128,7 @@ internal sealed class SettingsForm : Form
             }
             else
             {
-                using var border = new Pen(Color.FromArgb(110, 75, 226, 246));
+                using var border = new Pen(IsHovered(button) ? Ice : ButtonBorder);
                 graphics.DrawPath(border, path);
             }
 
@@ -917,10 +1138,9 @@ internal sealed class SettingsForm : Form
             }
         }
 
-        DrawText(graphics, line.Button, line.Primary ? _cardBoldFont : _cardFont, line.Primary ? Color.FromArgb(4, 33, 28) : Foreground, button,
+        DrawText(graphics, line.Button, line.Primary ? _navHeadingFont : _controlFont, line.Primary ? Color.FromArgb(4, 33, 28) : Foreground, button,
             StringAlignment.Center, centered: true);
         _hitAreas.Add((Rectangle.Round(button), line.Click));
-        return button;
     }
 
     private void DrawEntryDropLine(Graphics graphics)
@@ -1001,7 +1221,7 @@ internal sealed class SettingsForm : Form
         DrawChoice(graphics, new ChoiceRow(map.Label, ["Follow mouse", "Pick below"], () => follow ? 0 : 1,
             index => map.SetFollowMouse(index == 0)), right, centerY);
 
-        var area = new RectangleF(left, y + Px(RowHeight), right - left, Px(MapHeight));
+        var area = new RectangleF(left, y + Px(CardRowHeight + 4), right - left, Px(MapHeight));
         using (var path = RoundedRectangle(area, Px(8)))
         using (var border = new Pen(Line))
         {
@@ -1057,9 +1277,9 @@ internal sealed class SettingsForm : Form
 
         var hint = follow || current < 0
             ? "Moves to the monitor under the mouse."
-            : $"{current + 1} · {monitors[current].Name} · {monitors[current].Bounds.Width}×{monitors[current].Bounds.Height}"
-                + (monitors[current].Primary ? " · primary" : "");
-        DrawText(graphics, hint, _hintFont, Muted, new RectangleF(left, area.Bottom + Px(4), right - left, Px(HintHeight)), StringAlignment.Near);
+            : $"{current + 1}: {monitors[current].Name}, {monitors[current].Bounds.Width}×{monitors[current].Bounds.Height}"
+                + (monitors[current].Primary ? ", primary" : "");
+        DrawText(graphics, hint, _hintFont, Muted, new RectangleF(left, area.Bottom + Px(5), right - left, Px(HintHeight)), StringAlignment.Near);
     }
 
     // A short bar on the edge the strip docks to, placed along that edge by the strip's offset.
@@ -1133,65 +1353,67 @@ internal sealed class SettingsForm : Form
             graphics.FillEllipse(brush, on ? track.Right - knob - Px(2) : track.X + Px(2), track.Y + Px(2), knob, knob);
         }
 
-        _hitAreas.Add((Rectangle.Round(track), () => toggle.Set(!on)));
+        _hitAreas.Add((Rectangle.Round(RectangleF.Inflate(track, Px(4), Px(6))), () => toggle.Set(!on)));
+        if (toggle.Value is { } value)
+        {
+            DrawText(graphics, value, _valueFont, Soft, new RectangleF(track.X - Px(10 + ValueWidth), track.Y - Px(4), Px(ValueWidth), track.Height + Px(8)),
+                StringAlignment.Center, alignRight: true);
+        }
     }
+
+    private float[] ChoiceWidths(Graphics graphics, IReadOnlyList<string> options) =>
+        [.. options.Select(option => MeasureText(graphics, option, _hintFont) + Px(20))];
 
     private void DrawChoice(Graphics graphics, ChoiceRow choice, float right, float centerY)
     {
-        var widths = choice.Options.Select(option => MeasureText(graphics, option, _hintFont) + Px(20)).ToArray();
-        var height = Px(22);
+        var widths = ChoiceWidths(graphics, choice.Options);
         var x = right - widths.Sum();
-        var outline = new RectangleF(x, centerY - height / 2f, widths.Sum(), height);
+        var outline = new RectangleF(x, centerY - Px(ControlHeight) / 2f, widths.Sum(), Px(ControlHeight));
         var selected = choice.Get();
+        using var path = RoundedRectangle(outline, Px(6));
         for (var i = 0; i < choice.Options.Count; i++)
         {
             var index = i;
-            var segment = new RectangleF(x, outline.Y, widths[i], height);
+            var segment = new RectangleF(x, outline.Y, widths[i], outline.Height);
             if (i == selected)
             {
+                var state = graphics.Save();
+                graphics.SetClip(segment, CombineMode.Intersect);
                 using var fill = new SolidBrush(Color.FromArgb(36, Cyan));
-                graphics.FillRectangle(fill, segment);
+                graphics.FillPath(fill, path);
+                graphics.Restore(state);
             }
 
-            DrawText(graphics, choice.Options[i], _hintFont, i == selected ? Foreground : Muted, segment, StringAlignment.Center, centered: true);
+            DrawText(graphics, choice.Options[i], _hintFont, i == selected || IsHovered(segment) ? Foreground : Soft, segment, StringAlignment.Center, centered: true);
             _hitAreas.Add((Rectangle.Round(segment), () => choice.Set(index)));
             x += widths[i];
         }
 
-        using var path = RoundedRectangle(outline, Px(6));
         using var border = new Pen(ControlBorder);
         graphics.DrawPath(border, path);
     }
 
     private void DrawAction(Graphics graphics, ActionRow action, float right, float centerY)
     {
-        var button = DrawButton(graphics, action.Button, action.ButtonIcon, action.Click, right, centerY);
-        var height = button.Height;
-        var valueWidth = Px(210);
-        DrawText(graphics, action.Value(), _valueFont, Foreground,
-            new RectangleF(button.X - Px(8) - valueWidth, button.Y, valueWidth, height), StringAlignment.Center, alignRight: true);
+        var button = DrawButton(graphics, action.Button, action.Click, right, centerY, action.Copied);
+        DrawText(graphics, action.Value(), _valueFont, Soft,
+            new RectangleF(button.X - Px(10 + ValueWidth), button.Y, Px(ValueWidth), button.Height), StringAlignment.Center, alignRight: true);
     }
 
-    private RectangleF DrawButton(Graphics graphics, string text, Image? icon, Action click, float right, float centerY)
+    private float ButtonWidth(Graphics graphics, string text) => MeasureText(graphics, text, _controlFont) + Px(24);
+
+    // copied keeps the button's own width, so nothing on the row moves.
+    private RectangleF DrawButton(Graphics graphics, string text, Action click, float right, float centerY, bool copied = false)
     {
-        var height = Px(22);
-        var iconSize = Px(15);
-        var iconSpace = icon is null ? 0 : iconSize + Px(5);
-        var buttonWidth = MeasureText(graphics, text, _hintFont) + iconSpace + Px(20);
-        var button = new RectangleF(right - buttonWidth, centerY - height / 2f, buttonWidth, height);
+        var width = ButtonWidth(graphics, text);
+        var button = new RectangleF(right - width, centerY - Px(ControlHeight) / 2f, width, Px(ControlHeight));
         using (var path = RoundedRectangle(button, Px(6)))
-        using (var border = new Pen(Color.FromArgb(110, 75, 226, 246)))
+        using (var border = new Pen(copied ? Cyan : IsHovered(button) ? Ice : ButtonBorder))
         {
             graphics.DrawPath(border, path);
         }
 
-        if (icon is not null)
-        {
-            DrawIcon(graphics, icon, new RectangleF(button.X + Px(10), centerY - iconSize / 2f, iconSize, iconSize));
-        }
-
-        DrawText(graphics, text, _hintFont, Ice, new RectangleF(button.X + iconSpace, button.Y, button.Width - iconSpace, height),
-            StringAlignment.Center, centered: true);
+        DrawText(graphics, copied ? "Copied" : text, _controlFont, copied ? Cyan : Foreground, button, StringAlignment.Center, centered: true);
         _hitAreas.Add((Rectangle.Round(button), click));
         return button;
     }
@@ -1219,19 +1441,34 @@ internal sealed class SettingsForm : Form
     private static float MeasureText(Graphics graphics, string text, Font font) =>
         Math.Max(0, graphics.MeasureString(text, font, PointF.Empty, StringFormat.GenericDefault).Width - font.Size / 3f);
 
+    // Vertically centred text is centred by its capitals, not by its line box, which also keeps room for descenders and
+    // leaves the letters off the middle of the icon or control beside them.
     private static void DrawText(Graphics graphics, string text, Font font, Color color, RectangleF bounds, StringAlignment vertical,
         bool centered = false, bool alignRight = false)
     {
         using var brush = new SolidBrush(color);
         using var format = new StringFormat
         {
-            LineAlignment = vertical,
             Alignment = centered ? StringAlignment.Center : alignRight ? StringAlignment.Far : StringAlignment.Near,
             Trimming = alignRight ? StringTrimming.EllipsisPath : StringTrimming.EllipsisCharacter,
             FormatFlags = StringFormatFlags.NoWrap
         };
+        var top = vertical == StringAlignment.Center ? CenteredTop(graphics, font, bounds) : bounds.Y;
         var pad = font.Size / 6f;
-        graphics.DrawString(text, font, brush, new RectangleF(bounds.X - pad, bounds.Y, bounds.Width + 2 * pad, bounds.Height), format);
+        graphics.DrawString(text, font, brush, new RectangleF(bounds.X - pad, top, bounds.Width + 2 * pad, 2 * font.Height), format);
+    }
+
+    private static float CenteredTop(Graphics graphics, Font font, RectangleF bounds)
+    {
+        var (inkTop, inkBottom) = CapitalInk(graphics, font, StringFormat.GenericDefault);
+        return MathF.Round(bounds.Y + bounds.Height / 2f - (inkTop + inkBottom) / 2f);
+    }
+
+    // Where the middle of the capitals lands when DrawText centres text in these bounds; whole pixels can put it half a pixel off.
+    private static float TextMiddle(Graphics graphics, Font font, RectangleF bounds)
+    {
+        var (inkTop, inkBottom) = CapitalInk(graphics, font, StringFormat.GenericDefault);
+        return CenteredTop(graphics, font, bounds) + (inkTop + inkBottom) / 2f;
     }
 
     // Line-box centring leaves capitals and digits sitting high, since the box reserves room for descenders; this
@@ -1291,7 +1528,7 @@ internal sealed class SettingsForm : Form
         return ink;
     }
 
-    private static GraphicsPath RoundedRectangle(RectangleF rectangle, float radius)
+    internal static GraphicsPath RoundedRectangle(RectangleF rectangle, float radius)
     {
         var diameter = Math.Min(radius * 2, Math.Min(rectangle.Width, rectangle.Height));
         var path = new GraphicsPath();
@@ -1309,8 +1546,7 @@ internal sealed class SettingsForm : Form
         if (_draggingThumb)
         {
             var range = _track.Height - _thumb.Height;
-            var pages = _pages();
-            var contentRange = ContentHeight(pages[SelectedIndex(pages)]) - ClientSize.Height;
+            var contentRange = _contentHeight - ClientSize.Height;
             ScrollTo(_dragStartScroll + (args.Y - _dragStartY) * (range > 0 ? contentRange / range : 0));
             return;
         }
@@ -1345,6 +1581,7 @@ internal sealed class SettingsForm : Form
         if (hovered != _hoveredArea)
         {
             _hoveredArea = hovered;
+            Invalidate();
             if (!hovered.IsEmpty)
             {
                 SoundRequested?.Invoke(SoundCue.Hover);
@@ -1356,11 +1593,12 @@ internal sealed class SettingsForm : Form
     {
         base.OnMouseLeave(args);
         _hoveredArea = Rectangle.Empty;
-        if (_hoveredEntry >= 0 && _draggedEntry < 0)
+        if (_draggedEntry < 0)
         {
             _hoveredEntry = -1;
-            Invalidate();
         }
+
+        Invalidate();
 
         UpdateIdentify(new Point(-1, -1));
     }
@@ -1396,14 +1634,7 @@ internal sealed class SettingsForm : Form
     {
         if (disposing)
         {
-            _labelFont?.Dispose();
-            _hintFont?.Dispose();
-            _sectionFont?.Dispose();
-            _valueFont?.Dispose();
-            _navSubFont?.Dispose();
-            _cardFont?.Dispose();
-            _cardBoldFont?.Dispose();
-            _cardHintFont?.Dispose();
+            DisposeFonts();
             _shine.Dispose();
             _identify?.Dispose();
         }

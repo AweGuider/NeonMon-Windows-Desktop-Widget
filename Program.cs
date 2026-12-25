@@ -381,6 +381,11 @@ internal static class Program
                     return 25;
                 }
 
+                if (!context.SelfTestSettingsPages())
+                {
+                    return 27;
+                }
+
                 if (!(CliVersions.IsNewer("2.1.323", "2.1.310") && CliVersions.IsNewer("0.169.0", "0.130.0-alpha.5")
                       && CliVersions.IsNewer("1.0.0", "1.0.0-beta") && !CliVersions.IsNewer("1.0.0", "1.0.0")
                       && !CliVersions.IsNewer("0.167.2", "0.169.0") && !CliVersions.IsNewer("unknown", "1.0.0")

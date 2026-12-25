@@ -1104,15 +1104,18 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private IReadOnlyList<SettingsPage> BuildSettingsPages()
     {
-        var general = new List<SettingsRow> { new SectionRow("Pulses") };
-        general.AddRange(Pulses.Select(pulse => new ToggleRow(PulseLabel(pulse.Form), () => pulse.Form.Settings.Enabled, on => SetPulseEnabled(pulse.Form, on))));
-        general.AddRange(
+        List<SettingsRow> general =
         [
-            new SectionRow("Behaviour"),
-            new ChoiceRow("Over fullscreen apps", ["Stay on top", "Hide"], () => (int)_settings.Fullscreen,
-                index => SetFullscreenBehavior((FullscreenBehavior)index)),
+            new SectionRow("Pulses", SettingsIcon.HiddenTab),
+            .. Pulses.Select(pulse => PulseSwitch(pulse.Form, pulse.Name)),
+            new SectionRow("Startup and updates", SettingsIcon.Power),
             new ToggleRow("Start with Windows", () => _startWithWindows, SetStartWithWindows,
                 _startupOtherCopy ? "Starts a copy in another folder. Turn off and on to use this one." : "Adds NeonMon to your Startup folder."),
+            new ToggleRow("Check for updates", () => _settings.CheckForUpdates, SetCheckForUpdates,
+                "Asks GitHub once a day. Nothing is downloaded."),
+            new SectionRow("Behaviour", SettingsIcon.Window),
+            new ChoiceRow("Over fullscreen apps", ["Stay on top", "Hide"], () => (int)_settings.Fullscreen,
+                index => SetFullscreenBehavior((FullscreenBehavior)index)),
             new ChoiceRow("Menu style", ["Windows", "NeonMon dark"], () => (int)_settings.MenuStyle, SetMenuStyle, "Right-click and tray menus."),
             new ChoiceRow("Tooltip size", ["Small", "Medium", "Large"], () => (int)_settings.TooltipSize, index =>
             {
@@ -1120,41 +1123,42 @@ internal sealed class NeonMonContext : ApplicationContext
                 WidgetForm.TooltipSize = _settings.TooltipSize;
                 SaveSettings();
             }, "Text shown when you point at a pulse's buttons and values."),
-            new SectionRow("Hold to peek", "Hold the keys to show every pulse in Peek. Let go to hide them again."),
-            new ToggleRow("Use the hotkey", () => _settings.PeekHotkeyEnabled, SetPeekHotkeyEnabled),
-            new ActionRow("Hotkey", () => RecordingPeekHotkey ? "Press the keys…" : PeekHotkeyText, RecordingPeekHotkey ? "Cancel" : "Change",
-                () => ToggleHotkeyRecording(HotkeyTarget.Peek), PeekHotkeyHint()),
-            .. IsDefaultPeekHotkey
-                ? Array.Empty<SettingsRow>()
-                : [new ActionRow("Default", () => HotkeyWindow.Describe(AppSettings.DefaultPeekHotkeyModifiers, AppSettings.DefaultPeekHotkeyKey),
-                    "Reset", ResetPeekHotkey)],
-            new SectionRow("Advanced"),
-            new ToggleRow("Check for updates", () => _settings.CheckForUpdates, SetCheckForUpdates,
-                "Asks GitHub once a day. Nothing is downloaded."),
-            new ToggleRow($"HTML bridge · 127.0.0.1:{_settings.HtmlBridgePort}", () => _settings.HtmlBridgeEnabled, _ => ToggleBridge(),
-                "Local JSON for your own dashboards.")
-        ]);
+            new SectionRow("Advanced", SettingsIcon.Code),
+            new ToggleRow("HTML bridge", () => _settings.HtmlBridgeEnabled, _ => ToggleBridge(), "Local JSON for your own dashboards.")
+            {
+                Value = $"127.0.0.1:{_settings.HtmlBridgePort}"
+            }
+        ];
 
         return
         [
-            new SettingsPage("General", general),
-            .. PulsePages(SystemForm, [],
-                new SettingsPage("Hidden tab", HiddenTabRows()),
-                new SettingsPage("Peek", PeekRows())),
-            .. PulsePages(QuotaForm, [new SettingsPage("Setup", SetupRows())],
+            new SettingsPage("General", general) { Icon = SettingsIcon.General },
+            new SettingsPage("Hotkeys", HotkeyRows()) { Icon = SettingsIcon.Hotkeys },
+            new SettingsPage("Audio", AudioRows()) { Icon = SettingsIcon.Audio },
+            .. PulsePages(SystemForm, SettingsIcon.System,
+                new SettingsPage("Display", SystemDisplayRows())),
+            .. PulsePages(QuotaForm, SettingsIcon.Quota,
+                new SettingsPage("Providers", ProviderRows()),
                 new SettingsPage("Display", QuotaDisplayRows()),
                 new SettingsPage("Min-max", MinMaxRows()),
-                new SettingsPage("Claude", ClaudeRows()),
-                new SettingsPage("Codex", CodexRows()),
-                new SettingsPage("Antigravity", AntigravityRows())),
-            .. PulsePages(LauncherForm, [], new SettingsPage("Entries", LauncherRows())),
-            .. PulsePages(NotesForm, [],
-                new SettingsPage("Notes", NotesRows())),
-            .. PulsePages(FocusForm, [],
-                new SettingsPage("Board", FocusRows())),
-            new SettingsPage("Audio", AudioRows()),
-            new SettingsPage("Support", SupportRows())
+                new SettingsPage("Setup", SetupRows()) { Intro = "NeonMon opens a terminal you can watch. Nothing installs in the background." }),
+            .. PulsePages(LauncherForm, SettingsIcon.Launcher, new SettingsPage("Entries", LauncherRows())),
+            .. PulsePages(NotesForm, SettingsIcon.Notes, new SettingsPage("Notes", NotesRows())),
+            .. PulsePages(FocusForm, SettingsIcon.Focus, new SettingsPage("Board", FocusRows())),
+            new SettingsPage(SettingsForm.SupportTitle, SupportRows()) { Icon = SettingsIcon.Support }
         ];
+    }
+
+    // The pages code and the render command open by name.
+    internal bool SelfTestSettingsPages()
+    {
+        var pages = BuildSettingsPages();
+        bool Has(string group, string title) => pages.Any(page => page.Group == group && page.Title == title);
+        return Has("Quota pulse", "Setup") == QuotaForm.Settings.Enabled
+            && Has("Focus pulse", "Board") == FocusForm.Settings.Enabled
+            && Pulses.All(pulse => Has(pulse.Name, "Layout"))
+            && pages.All(page => page.Icon != SettingsIcon.None)
+            && pages.Select(page => (page.Group, page.Title)).Distinct().Count() == pages.Count;
     }
 
     // The set the Entries page lists: Always, or a profile's id. Until one is picked it follows the active profile.
@@ -1200,7 +1204,7 @@ internal sealed class NeonMonContext : ApplicationContext
             var entry = entries[i];
             rows.Add(new LauncherEntryRow(entry.Name, entry.Target, LauncherForm.IconOf(entry), peek.Contains(entry), LauncherForm.IsMissing(entry),
                 i >= shown ? $"Not shown on {size}" : null, () => RenameLauncherEntry(entry), () => RemoveLauncherEntry(entry),
-                to => MoveLauncherEntry(entry, to), i == shown ? $"{size} shows {shown} · switch to {LauncherSizeToShow(entries.Count, always)} to see all" : null,
+                to => MoveLauncherEntry(entry, to), i == shown ? $"{size} shows {shown}, switch to {LauncherSizeToShow(entries.Count, always)} to see all" : null,
                 () => ShowLauncherEntryIn(entry)));
         }
 
@@ -1208,11 +1212,7 @@ internal sealed class NeonMonContext : ApplicationContext
         [
             new LauncherAddRow("Add a file or app", "Browse…", () => BrowseLauncherEntry(folder: false), TopGap: true),
             new LauncherAddRow("Add a folder", "Browse…", () => BrowseLauncherEntry(folder: true)),
-            new LauncherAddRow("Add a web or app link", "Add link…", AddLauncherLink),
-            new SectionRow("Look"),
-            new ChoiceRow("Tile labels", ["Always", "Tooltip only"], () => _launcherSettings.TileLabels ? 0 : 1,
-                index => UpdateLauncher(() => _launcherSettings.TileLabels = index == 0), "Tooltip only uses smaller tiles."),
-            .. LauncherHotkeyRows()
+            new LauncherAddRow("Add a web or app link", "Add link…", AddLauncherLink)
         ]);
         return rows;
     }
@@ -1446,7 +1446,7 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private List<SettingsRow> AudioRows() =>
     [
-        new SectionRow("Sound"),
+        new SectionRow("Sound", SettingsIcon.Audio),
         new ToggleRow("Interaction sounds", () => Audio.Enabled, SetSoundsEnabled,
             "Short sounds that echo what you see. Off means no audio work at all."),
         .. Audio.Enabled
@@ -1456,7 +1456,7 @@ internal sealed class NeonMonContext : ApplicationContext
                     () => Array.IndexOf(AudioSettings.VolumeChoices, Audio.EffectiveVolume),
                     index => UpdateAudio(() => Audio.Volume = AudioSettings.VolumeChoices[index]),
                     "Follows the Windows volume and NeonMon's slider in the volume mixer."),
-                new SectionRow("Play a sound for"),
+                new SectionRow("Play a sound for", SettingsIcon.Bell),
                 new ToggleRow("Hovering a button", () => Audio.Hover, on => UpdateAudio(() => Audio.Hover = on),
                     "Once per new button, with a short cooldown."),
                 new ToggleRow("Clicking", () => Audio.Click, on => UpdateAudio(() => Audio.Click = on)),
@@ -1489,41 +1489,37 @@ internal sealed class NeonMonContext : ApplicationContext
         }
     }
 
-    // A turned-off pulse keeps only its Strip page, which holds the switch to turn it back on.
-    // leading pages come before Strip, so Quota pulse opens on Setup.
     // Focus is labelled beta in Settings until its guide and docs are out.
-    private string PulseLabel(WidgetForm form) =>
-        Pulses.First(pulse => pulse.Form == form).Name + (ReferenceEquals(form, FocusForm) ? " (beta)" : "");
+    private ToggleRow PulseSwitch(WidgetForm form, string label) =>
+        new(label, () => form.Settings.Enabled, on => SetPulseEnabled(form, on)) { Beta = ReferenceEquals(form, FocusForm) };
 
-    private IEnumerable<SettingsPage> PulsePages(WidgetForm form, SettingsPage[] leading, params SettingsPage[] pages)
+    // Every pulse starts with Layout; a turned-off pulse keeps only its switch.
+    private IEnumerable<SettingsPage> PulsePages(WidgetForm form, SettingsIcon icon, params SettingsPage[] pages)
     {
-        var group = PulseLabel(form);
-        if (!form.Settings.Enabled)
-        {
-            return [new SettingsPage("Strip", StripRows(form), group)];
-        }
-
-        return [.. leading.Select(page => page with { Group = group }), new SettingsPage("Strip", StripRows(form), group),
-            .. pages.Select(page => page with { Group = group })];
+        var name = Pulses.First(pulse => pulse.Form == form).Name;
+        var on = form.Settings.Enabled;
+        var toggle = PulseSwitch(form, "Show this pulse");
+        SettingsPage[] shown = on ? [new SettingsPage("Layout", LayoutRows(form)), .. pages] : [new SettingsPage("Layout", [])];
+        return shown.Select(page => page with { Group = name, Icon = icon, Switch = toggle, Beta = toggle.Beta });
     }
 
     private List<SettingsRow> QuotaDisplayRows() =>
     [
-        new SectionRow("Values"),
+        new SectionRow("Values", SettingsIcon.Values),
         new ChoiceRow("Show quota as", ["Remaining", "Used"], () => (int)_quotaSettings.Display, index => SetQuotaDisplay((QuotaDisplay)index)),
-        new SectionRow("Hidden tab"),
+        new SectionRow("Hidden tab", SettingsIcon.HiddenTab),
         new ChoiceRow("Tab lines", ["Two lines", "One line", "Beads"], () => (int)_quotaSettings.HiddenTab, index => SetHiddenTab((HiddenTabStyle)index),
             _quotaSettings.HiddenTab == HiddenTabStyle.Beads
                 ? "Ring: 5-hour. Line below: weekly. From three rows; fewer keep two lines."
                 : "Two: weekly outside, 5-hour inside. One: the tighter limit."),
-        new SectionRow("Peek"),
+        new SectionRow("Peek", SettingsIcon.Peek),
         new ToggleRow("Reset time when low", () => _quotaSettings.PeekResetWhenLow, SetPeekResetWhenLow,
             "Adds the reset time at 10% or less, and always at 0%.")
     ];
 
     private List<SettingsRow> MinMaxRows() =>
     [
-        new SectionRow("Goal", "Treat unused quota as the thing to avoid."),
+        new SectionRow("Goal", SettingsIcon.Goal, "Treat unused quota as the thing to avoid."),
         new ChoiceRow("Goal", ["Max out", "Off"], () => (int)_quotaSettings.Goal, index => UpdateQuota(() => _quotaSettings.Goal = (MinMaxGoal)index),
             "Off keeps the plain view and leaves Results as history."),
         new ChoiceRow("Maxed means", [.. QuotaSettings.MaxedPercentChoices.Select(percent => $"{percent}%")],
@@ -1531,7 +1527,7 @@ internal sealed class NeonMonContext : ApplicationContext
             index => UpdateQuota(() => _quotaSettings.MaxedPercent = QuotaSettings.MaxedPercentChoices[index]), "Weekly use that counts as a win."),
         new ChoiceRow("Low-quota colours", ["Warn", "Reward"], () => (int)_quotaSettings.LowQuotaColors,
             index => UpdateQuota(() => _quotaSettings.LowQuotaColors = (LowQuotaColors)index), "Reward turns low quota ice instead of amber and red."),
-        new SectionRow("Extras"),
+        new SectionRow("Extras", SettingsIcon.Extras),
         new ToggleRow("Daily quest", () => _quotaSettings.DailyQuest, on => UpdateQuota(() => _quotaSettings.DailyQuest = on),
             "Weekly left ÷ days to reset, set at midnight."),
         new ToggleRow("Quest-done ring", () => _quotaSettings.QuestDoneRing, on => UpdateQuota(() => _quotaSettings.QuestDoneRing = on),
@@ -1542,40 +1538,52 @@ internal sealed class NeonMonContext : ApplicationContext
             "Highlights the last 24 hours of the week while 25% or more is left.")
     ];
 
-    private List<SettingsRow> ClaudeRows() =>
+    private List<SettingsRow> ProviderRows() =>
     [
+        new SectionRow("Claude", SettingsIcon.Claude),
         new ToggleRow("Show Claude", () => _quotaSettings.ShowClaude, on => SetProviderShown(QuotaProvider.Claude, on)),
-        new ActionRow("Status line data", () => StatusLineAge(ClaudeStatuslineReader.FilePath), "Copy setting",
-            () => CopyStatusLineSetting(StatusLineConfig.Claude),
-            "Claude Code sends limits through its status line. Needs Node.js."),
-        new SectionRow("Advanced"),
+        StatusLineRow(StatusLineConfig.Claude, ClaudeStatuslineReader.FilePath, "Claude Code sends limits through its status line. Needs Node.js."),
         new ToggleRow("Live endpoint fallback", () => _quotaSettings.ClaudeEndpointFallback, SetClaudeEndpointFallback,
             "Uses your CLI sign-in when status line data is stale. Never calls a model."),
         ActiveRefreshRow(QuotaProvider.Claude, "Endpoint reads while Claude is in use. Idle: every 45 min."),
-        new ActionRow("CLI folder", () => _quotaSettings.ClaudeCliDirectory, "Browse", () => ChooseCliFolder(QuotaProvider.Claude))
-    ];
-
-    private List<SettingsRow> CodexRows() =>
-    [
+        new ActionRow("CLI folder", () => _quotaSettings.ClaudeCliDirectory, "Browse", () => ChooseCliFolder(QuotaProvider.Claude)),
+        new SectionRow("Codex", SettingsIcon.Codex),
         new ToggleRow("Show Codex", () => _quotaSettings.ShowCodex, on => SetProviderShown(QuotaProvider.Codex, on)),
-        new SectionRow("Advanced"),
         ActiveRefreshRow(QuotaProvider.Codex, "Limit reads while Codex is in use. Idle: every 45 min."),
-        new ActionRow("CLI folder", () => _quotaSettings.CodexCliDirectory, "Browse", () => ChooseCliFolder(QuotaProvider.Codex))
-    ];
-
-    private bool ShowsAntigravity => _quotaSettings.ShowGemini || _quotaSettings.ShowClaudeGpt;
-
-    private List<SettingsRow> AntigravityRows() =>
-    [
+        new ActionRow("CLI folder", () => _quotaSettings.CodexCliDirectory, "Browse", () => ChooseCliFolder(QuotaProvider.Codex)),
+        new SectionRow("Antigravity", SettingsIcon.Antigravity),
         new ToggleRow("Show Gemini limit", () => _quotaSettings.ShowGemini, on => SetProviderShown(QuotaProvider.Gemini, on)),
         new ToggleRow("Show Claude and GPT limit", () => _quotaSettings.ShowClaudeGpt, on => SetProviderShown(QuotaProvider.ClaudeGpt, on),
             "Antigravity's own second limit, shared by its Claude and GPT models."),
-        new ActionRow("Status line data", () => StatusLineAge(AntigravityStatuslineReader.FilePath), "Copy setting",
-            () => CopyStatusLineSetting(StatusLineConfig.Antigravity),
+        StatusLineRow(StatusLineConfig.Antigravity, AntigravityStatuslineReader.FilePath,
             "The agy CLI sends limits while you use it. NeonMon never starts agy itself."),
-        new SectionRow("Advanced"),
         new ActionRow("CLI folder", () => _quotaSettings.AntigravityCliDirectory, "Browse", () => ChooseCliFolder(QuotaProvider.Gemini))
     ];
+
+    private ActionRow StatusLineRow(StatusLineConfig config, string dataPath, string hint) =>
+        new("Status line data", () => StatusLineAge(dataPath), "Copy setting", () => CopyStatusLineSetting(config), hint) { Copied = _copied == config.Name };
+
+    private bool ShowsAntigravity => _quotaSettings.ShowGemini || _quotaSettings.ShowClaudeGpt;
+
+    // What was copied last, shown on its own button for a moment.
+    private string? _copied;
+    private System.Windows.Forms.Timer? _copiedTimer;
+
+    private void ShowCopied(string what)
+    {
+        _copied = what;
+        _copiedTimer?.Dispose();
+        _copiedTimer = new System.Windows.Forms.Timer { Interval = 3000 };
+        _copiedTimer.Tick += (_, _) =>
+        {
+            _copiedTimer?.Dispose();
+            _copiedTimer = null;
+            _copied = null;
+            _settingsForm?.Invalidate();
+        };
+        _copiedTimer.Start();
+        _settingsForm?.Invalidate();
+    }
 
     private static readonly Image CoffeeIcon = LoadAsset("coffee.png");
     private static readonly Image RelievedIcon = LoadAsset("emoji-relieved.png");
@@ -1634,36 +1642,35 @@ internal sealed class NeonMonContext : ApplicationContext
         var update = _updates.Available;
         return
         [
-            new CardRow("Help",
+            new CardRow("Help", SettingsIcon.Help,
             [
                 new CardLine("Report a problem", $"Opens a short form. {ReportHotkeyText} works anywhere.", "Report", OpenReportFromSettings)
                 {
                     Bug = true,
-                    Primary = true,
-                    HintLines = 2
+                    Primary = true
                 },
                 new CardLine("Offer to report crashes", "Asks at the next start. Nothing is sent by itself.", "", () => SetOfferCrashReports(!_settings.OfferCrashReports))
                 {
                     On = _settings.OfferCrashReports
                 }
             ]),
-            new CardRow("Support NeonMon",
+            new CardRow("Support NeonMon", SettingsIcon.Support,
             [
                 (_kofiThanked
                     ? new CardLine("Thanks for stopping by", "Every cappuccino goes into the next release.", "ko-fi.com/awedev", OpenKofi) { TitleIcon = CoffeeIcon }
                     : new CardLine("Buy me a cappuccino", "Heyy, NeonMon stays free. If it saved you time, a coffee would help the next release", "ko-fi.com/awedev", OpenKofi)
                     {
                         HintIcon = RelievedIcon
-                    }) with { Icon = CoffeeIcon, Bold = true, Shine = true, HintLines = 3, Opacity = _kofiOpacity }
+                    }) with { Icon = CoffeeIcon, Bold = true, Shine = true, HintLines = 2, Opacity = _kofiOpacity }
             ]),
-            new CardRow("Project",
+            new CardRow("Project", SettingsIcon.Project,
             [
-                new CardLine("Version", update is null ? version : $"{version} · {update.Version} available", update is null ? "Release notes" : "Get update",
+                new CardLine("Version", update is null ? version : $"{version}, {update.Version} available", update is null ? "Release notes" : "Get update",
                     () => OpenUrl(update?.PageUrl ?? UpdateChecker.ReleasesPage)),
                 new CardLine("Source code", "GitHub", "Open", () => OpenUrl(RepositoryUrl)),
                 // Only the installer puts an uninstaller next to NeonMon.exe; zip copies have none.
                 .. File.Exists(UninstallerPath)
-                    ? [new CardLine("Uninstall", "Opens the Windows uninstaller. It asks whether to keep your settings.", "Uninstall", StartUninstaller) { HintLines = 2 }]
+                    ? [new CardLine("Uninstall", "Opens the Windows uninstaller. It asks whether to keep your settings.", "Uninstall", StartUninstaller)]
                     : Array.Empty<CardLine>()
             ])
         ];
@@ -1748,21 +1755,12 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private static string MonitorName(Screen screen, bool remote) => MonitorIdentity.FriendlyName(screen) ?? (remote ? "Remote" : "Monitor");
 
-    private List<SettingsRow> StripRows(WidgetForm form)
+    private List<SettingsRow> LayoutRows(WidgetForm form)
     {
-        var rows = new List<SettingsRow>
-        {
-            new ToggleRow("Show this pulse", () => form.Settings.Enabled, on => SetPulseEnabled(form, on))
-        };
-        if (!form.Settings.Enabled)
-        {
-            return rows;
-        }
-
         var monitors = _settingsMonitors;
-        rows.AddRange(
+        return
         [
-            new SectionRow("Placement"),
+            new SectionRow("Placement", SettingsIcon.Monitor),
             new ChoiceRow("Size", [.. form.SizeChoices.Select(form.SizeLabel)], () => Math.Max(0, IndexOf(form.SizeChoices, form.Settings.Size)),
                 index => form.SetWidgetSize(form.SizeChoices[index])),
             new ChoiceRow("Dock edge", ["Top", "Bottom", "Left", "Right"], () => (int)form.Settings.DockEdge,
@@ -1780,13 +1778,16 @@ internal sealed class NeonMonContext : ApplicationContext
                     }
                 }),
             new ToggleRow("Keep open", () => form.Settings.KeepOpen, form.SetKeepOpen),
-            new SectionRow("Look"),
+            new SectionRow("Look", SettingsIcon.Look),
             OpacityRow(form, "Tab opacity", StripSettings.HiddenOpacityChoices, settings => settings.HiddenOpacity,
                 (settings, value) => settings.HiddenOpacity = value, "The whole hidden tab."),
             OpacityRow(form, "Background opacity", StripSettings.BackgroundOpacityChoices, settings => settings.BackgroundOpacity,
-                (settings, value) => settings.BackgroundOpacity = value, "Peek and open. Text and bars stay solid.")
-        ]);
-        return rows;
+                (settings, value) => settings.BackgroundOpacity = value, "Peek and open. Text and bars stay solid."),
+            .. ReferenceEquals(form, LauncherForm)
+                ? [new ChoiceRow("Tile labels", ["Always", "Tooltip only"], () => _launcherSettings.TileLabels ? 0 : 1,
+                    index => UpdateLauncher(() => _launcherSettings.TileLabels = index == 0), "Tooltip only uses smaller tiles.")]
+                : Array.Empty<SettingsRow>()
+        ];
     }
 
     private ChoiceRow OpacityRow(WidgetForm form, string label, int[] choices, Func<StripSettings, int> get,
@@ -1801,27 +1802,22 @@ internal sealed class NeonMonContext : ApplicationContext
             },
             hint);
 
-    private List<SettingsRow> HiddenTabRows() =>
-    [
-        new SectionRow("Metrics", "Up to two. The first one you pick is the inner line."),
-        HiddenMetricRow("CPU load", HiddenMetric.Cpu),
-        HiddenMetricRow("GPU load", HiddenMetric.Gpu),
-        HiddenMetricRow("Memory", HiddenMetric.Memory),
-        HiddenMetricRow($"Drive {TelemetryService.SystemDrive} used", HiddenMetric.Drive),
-        new SectionRow("Smoothing"),
-        new ChoiceRow("Average over", [.. AppSettings.HiddenMetricSecondsChoices.Select(seconds => $"{seconds} s")],
-            () => Math.Max(0, Array.IndexOf(AppSettings.HiddenMetricSecondsChoices, _settings.HiddenMetricSeconds)),
-            index => SetHiddenMetricSeconds(AppSettings.HiddenMetricSecondsChoices[index]),
-            "Samples once a second while the tab is hidden.")
-    ];
-
-    private List<SettingsRow> PeekRows()
+    private List<SettingsRow> SystemDisplayRows()
     {
         var chosen = _settings.PeekDrives ?? [TelemetryService.SystemDrive];
         var drives = _settingsDrives.Union(chosen, StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase);
         return
         [
-            new SectionRow("Values"),
+            new SectionRow("Hidden tab", SettingsIcon.HiddenTab, "Up to two. The first one you pick is the inner line."),
+            HiddenMetricRow("CPU load", HiddenMetric.Cpu),
+            HiddenMetricRow("GPU load", HiddenMetric.Gpu),
+            HiddenMetricRow("Memory", HiddenMetric.Memory),
+            HiddenMetricRow($"Drive {TelemetryService.SystemDrive} used", HiddenMetric.Drive),
+            new ChoiceRow("Average over", [.. AppSettings.HiddenMetricSecondsChoices.Select(seconds => $"{seconds} s")],
+                () => Math.Max(0, Array.IndexOf(AppSettings.HiddenMetricSecondsChoices, _settings.HiddenMetricSeconds)),
+                index => SetHiddenMetricSeconds(AppSettings.HiddenMetricSecondsChoices[index]),
+                "Samples once a second while the tab is hidden."),
+            new SectionRow("Peek", SettingsIcon.Peek),
             PeekValueRow("CPU load", PeekValues.Cpu),
             PeekValueRow("CPU temperature", PeekValues.CpuTemperature, "Needs a supported sensor (MSI today)."),
             PeekValueRow("GPU load", PeekValues.Gpu),
@@ -1832,6 +1828,39 @@ internal sealed class NeonMonContext : ApplicationContext
             PeekValueRow("Uptime", PeekValues.Uptime, "Since the last power-on or wake.")
         ];
     }
+
+    private List<SettingsRow> HotkeyRows() =>
+    [
+        new SectionRow("Hold to peek", SettingsIcon.Peek, "Hold the keys to show every pulse in Peek. Let go to hide them again."),
+        new ToggleRow("Use the hotkey", () => _settings.PeekHotkeyEnabled, SetPeekHotkeyEnabled),
+        new ActionRow("Hotkey", () => RecordingPeekHotkey ? "Press the keys…" : PeekHotkeyText, RecordingPeekHotkey ? "Cancel" : "Change",
+            () => ToggleHotkeyRecording(HotkeyTarget.Peek), PeekHotkeyHint()),
+        .. IsDefaultPeekHotkey
+            ? Array.Empty<SettingsRow>()
+            : [new ActionRow("Default", () => HotkeyWindow.Describe(AppSettings.DefaultPeekHotkeyModifiers, AppSettings.DefaultPeekHotkeyKey),
+                "Reset", ResetPeekHotkey)],
+        PulseHotkeySection(NotesForm, "New note", SettingsIcon.NewNote, "Opens the Notes pulse with a new note, from any app."),
+        new ToggleRow("Use the hotkey", () => _notesSettings.HotkeyEnabled, SetNotesHotkeyEnabled),
+        new ActionRow("Hotkey", () => RecordingNotesHotkey ? "Press the keys…" : NotesHotkeyText, RecordingNotesHotkey ? "Cancel" : "Change",
+            () => ToggleHotkeyRecording(HotkeyTarget.Notes), NotesHotkeyHint()),
+        .. IsDefaultNotesHotkey
+            ? Array.Empty<SettingsRow>()
+            : [new ActionRow("Default", () => HotkeyWindow.Describe(NotesSettings.DefaultHotkeyModifiers, NotesSettings.DefaultHotkeyKey),
+                "Reset", ResetNotesHotkey)],
+        PulseHotkeySection(LauncherForm, "Switch profile", SettingsIcon.Switch, "Next profile from any app, with a short peek. Needs two profiles or more."),
+        new ToggleRow("Use the hotkey", () => _launcherSettings.HotkeyEnabled, SetLauncherHotkeyEnabled),
+        new ActionRow("Hotkey", () => RecordingLauncherHotkey ? "Press the keys…" : LauncherHotkeyText, RecordingLauncherHotkey ? "Cancel" : "Change",
+            () => ToggleHotkeyRecording(HotkeyTarget.Launcher), LauncherHotkeyHint()),
+        .. IsDefaultLauncherHotkey
+            ? Array.Empty<SettingsRow>()
+            : [new ActionRow("Default", () => HotkeyWindow.Describe(LauncherSettings.DefaultHotkeyModifiers, LauncherSettings.DefaultHotkeyKey),
+                "Reset", ResetLauncherHotkey)]
+    ];
+
+    // A turned-off pulse never holds its keys, so its section is faded and says what to turn on.
+    private SectionRow PulseHotkeySection(WidgetForm form, string label, SettingsIcon icon, string hint) => form.Settings.Enabled
+        ? new SectionRow(label, icon, hint)
+        : new SectionRow(label, icon, $"Turn on {Pulses.First(pulse => pulse.Form == form).Name} to use it.", Dim: true);
 
     private string PeekHotkeyText => HotkeyWindow.Describe(_settings.PeekHotkeyModifiers, _settings.PeekHotkeyKey);
 
@@ -1997,30 +2026,31 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private List<SettingsRow> FocusRows() =>
     [
-        new SectionRow("Board file", "Another tool writes focus-board.json in the NeonMon folder; the pulse only reads it."),
-        new ActionRow("File", () => File.Exists(FocusForm.BoardPath) ? $"Updated {File.GetLastWriteTime(FocusForm.BoardPath):d MMM HH:mm}" : "Not found yet",
-            "Open folder", () => OpenFocusFolder()),
-        new SectionRow("Refresh command", "Runs on the refresh button, and when the board opens on a file older than 15 min."),
-        new ActionRow("Command", () => string.IsNullOrWhiteSpace(_focusSettings.RefreshCommand) ? "Not set" : _focusSettings.RefreshCommand!,
-            string.IsNullOrWhiteSpace(_focusSettings.RefreshCommand) ? "Paste" : "Clear", SetFocusCommandFromClipboard,
-            string.IsNullOrWhiteSpace(_focusSettings.RefreshCommand) ? "Copy the command, then press Paste." : null),
-        new SectionRow("Set up", "No exporter yet? An AI agent can write one for wherever you keep tasks."),
-        new ActionRow("AI prompt", () => DateTime.Now - _focusPromptCopiedAt < TimeSpan.FromSeconds(4)
-            ? "Copied. Paste it into your agent." : "For Claude Code or Codex", "Copy", CopyFocusPrompt),
+        new SectionRow("Set up", SettingsIcon.SetUp, "No exporter yet? An AI agent can write one for wherever you keep tasks."),
+        new ActionRow("AI prompt", () => _copied == FocusPromptCopy ? "Copied. Paste it into your agent." : "For Claude Code or Codex", "Copy", CopyFocusPrompt)
+        {
+            Copied = _copied == FocusPromptCopy
+        },
         new ActionRow("Example", () => FocusForm.Example ? "Showing in the pulse" : "See Focus with sample tasks",
             FocusForm.Example ? "Leave" : "Show", ToggleFocusExample),
-        new ActionRow("Guide", () => "How Focus works", "Open", () => OpenUrl(FocusPulseForm.GuideUrl))
+        new ActionRow("Guide", () => "How Focus works", "Open", () => OpenUrl(FocusPulseForm.GuideUrl)),
+        new SectionRow("Board file", SettingsIcon.File, "Another tool writes focus-board.json in the NeonMon folder; the pulse only reads it."),
+        new ActionRow("File", () => File.Exists(FocusForm.BoardPath) ? $"Updated {File.GetLastWriteTime(FocusForm.BoardPath):d MMM HH:mm}" : "Not found yet",
+            "Open folder", () => OpenFocusFolder()),
+        new SectionRow("Refresh command", SettingsIcon.Refresh, "Runs on the refresh button, and when the board opens on a file older than 15 min."),
+        new ActionRow("Command", () => string.IsNullOrWhiteSpace(_focusSettings.RefreshCommand) ? "Not set" : _focusSettings.RefreshCommand!,
+            string.IsNullOrWhiteSpace(_focusSettings.RefreshCommand) ? "Paste" : "Clear", SetFocusCommandFromClipboard,
+            string.IsNullOrWhiteSpace(_focusSettings.RefreshCommand) ? "Copy the command, then press Paste." : null)
     ];
 
-    private DateTime _focusPromptCopiedAt;
+    private const string FocusPromptCopy = "Focus prompt";
 
     private void CopyFocusPrompt()
     {
         try
         {
             Clipboard.SetText(FocusSetupPrompt.Text(FocusForm.BoardPath));
-            _focusPromptCopiedAt = DateTime.Now;
-            _settingsForm?.Invalidate();
+            ShowCopied(FocusPromptCopy);
         }
         catch (System.Runtime.InteropServices.ExternalException)
         {
@@ -2090,18 +2120,10 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private List<SettingsRow> NotesRows() =>
     [
-        new SectionRow("New note hotkey", "Opens the Notes pulse with a new note, from any app."),
-        new ToggleRow("Use the hotkey", () => _notesSettings.HotkeyEnabled, SetNotesHotkeyEnabled),
-        new ActionRow("Hotkey", () => RecordingNotesHotkey ? "Press the keys…" : NotesHotkeyText, RecordingNotesHotkey ? "Cancel" : "Change",
-            () => ToggleHotkeyRecording(HotkeyTarget.Notes), NotesHotkeyHint()),
-        .. IsDefaultNotesHotkey
-            ? Array.Empty<SettingsRow>()
-            : [new ActionRow("Default", () => HotkeyWindow.Describe(NotesSettings.DefaultHotkeyModifiers, NotesSettings.DefaultHotkeyKey),
-                "Reset", ResetNotesHotkey)],
-        new SectionRow("Claude Code and Codex", "Say \"check my notes\" in any project. They only read, never change notes."),
+        new SectionRow("Claude Code and Codex", SettingsIcon.Terminal, "Say \"check my notes\" in any project. They only read, never change notes."),
         new ToggleRow("Let them read my notes", () => _notesSkillInstalled, SetNotesSkill,
             "Adds a neonmon-notes skill to .claude\\skills and .agents\\skills."),
-        new SectionRow("Export and import", "Import only adds notes you don't have. It never changes existing ones."),
+        new SectionRow("Export and import", SettingsIcon.Transfer, "Import only adds notes you don't have. It never changes existing ones."),
         new ChoiceRow("Format", ["Markdown folder", "Backup file"], () => _notesAsMarkdown ? 0 : 1, index => _notesAsMarkdown = index == 0,
             _notesAsMarkdown ? "One .md file per note, for Obsidian. Leaves out your manual order." : "One file with everything, for NeonMon only."),
         new ActionRow("Export all notes", () => "", "Export…", () => ExportNotes(_settingsForm, NotesForm.AllNotes(), _notesAsMarkdown), _notesExportText),
@@ -2308,18 +2330,6 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private bool IsDefaultLauncherHotkey => _launcherSettings.HotkeyModifiers == LauncherSettings.DefaultHotkeyModifiers
         && _launcherSettings.HotkeyKey == LauncherSettings.DefaultHotkeyKey;
-
-    private IEnumerable<SettingsRow> LauncherHotkeyRows() =>
-    [
-        new SectionRow("Switch profile hotkey", "Next profile from any app, with a short peek. Needs two profiles or more."),
-        new ToggleRow("Use the hotkey", () => _launcherSettings.HotkeyEnabled, SetLauncherHotkeyEnabled),
-        new ActionRow("Hotkey", () => RecordingLauncherHotkey ? "Press the keys…" : LauncherHotkeyText, RecordingLauncherHotkey ? "Cancel" : "Change",
-            () => ToggleHotkeyRecording(HotkeyTarget.Launcher), LauncherHotkeyHint()),
-        .. IsDefaultLauncherHotkey
-            ? Array.Empty<SettingsRow>()
-            : [new ActionRow("Default", () => HotkeyWindow.Describe(LauncherSettings.DefaultHotkeyModifiers, LauncherSettings.DefaultHotkeyKey),
-                "Reset", ResetLauncherHotkey)]
-    ];
 
     private string? LauncherHotkeyHint() => RecordingLauncherHotkey
         ? _hotkeyRecordingHint ?? "Hold Ctrl, Alt, Shift or Win and press a key. Esc cancels."
@@ -2619,8 +2629,7 @@ internal sealed class NeonMonContext : ApplicationContext
     {
         var rows = new List<SettingsRow>
         {
-            new SectionRow("Setup", "NeonMon opens a terminal you can watch. Nothing installs in the background."),
-            new SectionRow("Claude Code"),
+            new SectionRow("Claude Code", SettingsIcon.Claude),
             new StepRow("Plan", StepState.Pending, "Pro, Max, Team, Enterprise or Console. The free plan can't use Claude Code."),
             InstallStep(QuotaProvider.Claude, _setup.Claude)
         };
@@ -2630,7 +2639,7 @@ internal sealed class NeonMonContext : ApplicationContext
         rows.Add(SignInStep(QuotaProvider.Claude, _setup.Claude, _setup.ClaudeSignedIn && statusLineDone,
             "Run claude and sign in with your browser. Done once Claude limits arrive."));
 
-        rows.Add(new SectionRow("Codex"));
+        rows.Add(new SectionRow("Codex", SettingsIcon.Codex));
         rows.Add(new StepRow("Plan", StepState.Pending, "ChatGPT Plus, Pro, Business, Edu or Enterprise."));
         rows.Add(InstallStep(QuotaProvider.Codex, _setup.Codex));
         rows.Add(SignInStep(QuotaProvider.Codex, _setup.Codex, _setup.CodexSignedIn,
@@ -2639,7 +2648,7 @@ internal sealed class NeonMonContext : ApplicationContext
         if (ShowsAntigravity)
         {
             var connected = _setup.AntigravityStatusLine.State == StatusLineState.NeonMon;
-            rows.Add(new SectionRow("Antigravity"));
+            rows.Add(new SectionRow("Antigravity", SettingsIcon.Antigravity));
             rows.Add(InstallStep(QuotaProvider.Gemini, _setup.Antigravity));
             rows.AddRange(StatusLineSteps(connected, AntigravityStatuslineReader.FilePath, "Antigravity", () => ConnectStatusLine(StatusLineConfig.Antigravity)));
             rows.Add(SignInStep(QuotaProvider.Gemini, _setup.Antigravity, _setup.AntigravitySignedIn && connected,
@@ -2647,14 +2656,14 @@ internal sealed class NeonMonContext : ApplicationContext
         }
 
         var showCommands = _showInstallCommands || _setup.Winget is null;
-        rows.Add(new SectionRow("Other ways to install"));
+        rows.Add(new SectionRow("Other ways to install", SettingsIcon.Install));
         rows.Add(new ActionRow("Official installers and npm", () => "", showCommands ? "Hide" : "Show",
             () => _showInstallCommands = !showCommands,
             _setup.Npm is null ? "Commands to copy and run yourself. npm comes with Node.js." : "Commands to copy and run yourself."));
         if (showCommands)
         {
             rows.AddRange(CliSetup.OtherInstallCommands.Where(item => !item.NeedsNpm || _setup.Npm is not null).Select(item =>
-                new ActionRow(item.Label, () => "", "Copy", () => CopyCommand(item.Command), item.Command)));
+                new ActionRow(item.Label, () => "", "Copy", () => CopyCommand(item.Command), item.Command) { Copied = _copied == item.Command }));
         }
 
         return rows;
@@ -2672,7 +2681,7 @@ internal sealed class NeonMonContext : ApplicationContext
                 : new StepRow("Node.js", StepState.Current, "Runs NeonMon's status line script. Opens a terminal with winget.", "Install Node.js",
                     () => RunSetupCommand(CliSetup.FinishedScript(installNode, "Node.js installed. Next in Setup: connect the status line.", null)));
         yield return connected
-            ? new StepRow("Connect status line", StepState.Done, $"Connected · {StatusLineAge(dataPath)}")
+            ? new StepRow("Connect status line", StepState.Done, $"Connected, {StatusLineAge(dataPath)}")
             : new StepRow("Connect status line", nodeDone ? StepState.Current : StepState.Pending,
                 $"Adds NeonMon's status line to {owner}'s settings, after you confirm.", "Connect", connect);
     }
@@ -2694,23 +2703,23 @@ internal sealed class NeonMonContext : ApplicationContext
         if (update is null)
         {
             var text = CliSetup.SourceText(provider, install, canUpdate: false);
-            return new StepRow("Install CLI", StepState.Done, installed is null ? text : $"{installed} · {char.ToLowerInvariant(text[0])}{text[1..]}");
+            return new StepRow("Install CLI", StepState.Done, installed is null ? text : $"{installed}, {char.ToLowerInvariant(text[0])}{text[1..]}");
         }
 
         var latest = _versions.Latest(provider, install);
         var source = CliSetup.SourceShort(provider, install);
         if (installed is not null && latest is not null && !CliVersions.IsNewer(latest, installed))
         {
-            return new StepRow("Install CLI", StepState.Done, $"{installed}, up to date · installed with {source}");
+            return new StepRow("Install CLI", StepState.Done, $"{installed}, up to date, installed with {source}");
         }
 
         var hint = installed is not null && latest is not null
-            ? $"Update available: {installed} → {latest} · installed with {source}"
+            ? $"Update available: {installed} → {latest}, installed with {source}"
             : installed is null
                 ? CliSetup.SourceText(provider, install, canUpdate: true)
                 : _versions.Checking(provider, install)
-                    ? $"{installed} · checking for a newer version…"
-                    : $"{installed} · installed with {source}";
+                    ? $"{installed}, checking for a newer version…"
+                    : $"{installed}, installed with {source}";
         var available = installed is not null && latest is not null;
         return new StepRow("Install CLI", available ? StepState.Current : StepState.Done, hint, "Update",
             () => RunSetupCommand(CliSetup.FinishedScript(update, $"{name} CLI update finished.", install.Path)));
@@ -2765,6 +2774,7 @@ internal sealed class NeonMonContext : ApplicationContext
     private void CopyCommand(string command)
     {
         Clipboard.SetText(command);
+        ShowCopied(command);
         _noticeUrl = null;
         _tray.ShowBalloonTip(2500, "NeonMon", "Copied. Paste it into PowerShell.", ToolTipIcon.Info);
     }
@@ -3000,6 +3010,7 @@ internal sealed class NeonMonContext : ApplicationContext
         }
 
         Clipboard.SetText(config.CopyText(command));
+        ShowCopied(config.Name);
         _noticeUrl = null;
         _tray.ShowBalloonTip(4000, "NeonMon", $"Copied. Paste it into {config.ShortPath}. Needs Node.js.", ToolTipIcon.Info);
     }

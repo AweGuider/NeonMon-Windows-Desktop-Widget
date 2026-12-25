@@ -2062,7 +2062,7 @@ internal sealed class QuotaPulseForm : WidgetForm
         return chip.Width;
     }
 
-    private void DrawGlyph(Graphics graphics, QuotaProvider provider, RectangleF box, int alpha = 255)
+    internal static void DrawGlyph(Graphics graphics, QuotaProvider provider, RectangleF box, int alpha = 255)
     {
         var size = Math.Min(box.Width, box.Height);
         var centerX = box.X + box.Width / 2f;

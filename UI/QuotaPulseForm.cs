@@ -10,12 +10,14 @@ internal sealed class QuotaPulseForm : WidgetForm
     private const float PeekIcon = 13;
     private const float PeekIconGap = 5;
     private const float PeekSeparator = 18;
+    private const float PeekDivider = 11;
     private const float PeekCharWidth = 8.2f;
     private const float ChipGap = 5;
     private const float CountdownGap = 4;
 
     private static readonly Color ClaudeTint = Color.FromArgb(217, 119, 87);
     private static readonly Color CodexTint = Color.FromArgb(237, 237, 237);
+    private static readonly Color AntigravityTint = Color.FromArgb(110, 160, 255);
     private static readonly Color ExhaustedText = Color.FromArgb(170, 70, 84);
 
     private readonly QuotaSettings _quotaSettings;
@@ -23,17 +25,14 @@ internal sealed class QuotaPulseForm : WidgetForm
     private Font _chipFont = null!;
     private readonly System.Windows.Forms.Timer _pulseTimer;
     private QuotaSnapshot _snapshot = QuotaSnapshot.Empty;
-    private Rectangle _claudeLaunchArea;
-    private Rectangle _codexLaunchArea;
-    private Rectangle _claudeCreditArea;
-    private Rectangle _codexCreditArea;
-    private bool _claudeCliInstalled = true;
-    private bool _codexCliInstalled = true;
+    private readonly Dictionary<QuotaProvider, Rectangle> _launchAreas = [];
+    private readonly Dictionary<QuotaProvider, Rectangle> _creditAreas = [];
+    private readonly Dictionary<QuotaProvider, Rectangle> _noticeAreas = [];
+    private IReadOnlySet<QuotaProvider> _installed = QuotaProviders.All.ToHashSet();
     private bool _claudeStatusLine = true;
+    private bool _antigravityStatusLine = true;
     private QuotaProvider? _hoveredLaunch;
     private Rectangle _setupPanelArea;
-    private Rectangle _claudeSetupArea;
-    private Rectangle _codexSetupArea;
     private string? _hoveredSetup;
     private bool _pulseOn = true;
     private bool _showResults;
@@ -79,6 +78,11 @@ internal sealed class QuotaPulseForm : WidgetForm
     private bool RingLit(ProviderQuota quota, DateTimeOffset now) =>
         ShowsQuest && _quotaSettings.QuestDoneRing && History[quota.Provider].QuestDoneToday(now, TimeZone);
 
+    // Four rows leave no room for min-max marks on the hidden tab; the open pulse still shows them.
+    private bool TabShowsMinMax => RowCount < 4;
+
+    private bool TabWeeklyAlert(ProviderQuota quota, DateTimeOffset now) => TabShowsMinMax && WeeklyAlert(quota, now);
+
     private bool WeeklyAlert(ProviderQuota quota, DateTimeOffset now) => MaxingOut && _quotaSettings.WeeklyEndsSoonAlert && quota.WeeklyEndsSoon(now);
 
     internal void ApplyCodexBackfill(IReadOnlyList<(DateTimeOffset At, QuotaWindow Weekly)> readings)
@@ -90,7 +94,7 @@ internal sealed class QuotaPulseForm : WidgetForm
 
         BeginInvoke(new Action(() =>
         {
-            History.Codex.Backfill(readings, Clock());
+            History[QuotaProvider.Codex].Backfill(readings, Clock());
             HistoryChanged?.Invoke();
             Invalidate();
         }));
@@ -140,11 +144,8 @@ internal sealed class QuotaPulseForm : WidgetForm
         }
     }
 
-    private (int, int, int, int, int, int, bool, bool) HiddenKey(DateTimeOffset now) => (
-        SegmentKey(_snapshot.Claude, _snapshot.Claude.WorstWindow(now), now), SegmentKey(_snapshot.Codex, _snapshot.Codex.WorstWindow(now), now),
-        SegmentKey(_snapshot.Claude, _snapshot.Claude.Weekly, now), SegmentKey(_snapshot.Claude, _snapshot.Claude.FiveHour, now),
-        SegmentKey(_snapshot.Codex, _snapshot.Codex.Weekly, now), SegmentKey(_snapshot.Codex, _snapshot.Codex.FiveHour, now),
-        RingLit(_snapshot.Claude, now), RingLit(_snapshot.Codex, now));
+    private string HiddenKey(DateTimeOffset now) => string.Join('|', VisibleQuotas.Select(quota =>
+        $"{SegmentKey(quota, quota.WorstWindow(now), now)},{SegmentKey(quota, quota.Weekly, now)},{SegmentKey(quota, quota.FiveHour, now)},{RingLit(quota, now)}"));
 
     private int SegmentKey(ProviderQuota quota, QuotaWindow? window, DateTimeOffset now)
     {
@@ -161,45 +162,82 @@ internal sealed class QuotaPulseForm : WidgetForm
 
     internal event Action? SetupRequested;
 
-    internal void SetCliAvailability(bool claude, bool codex, bool claudeStatusLine = true)
+    internal void SetCliAvailability(IReadOnlySet<QuotaProvider> installed, bool claudeStatusLine = true, bool antigravityStatusLine = true)
     {
-        if (claude == _claudeCliInstalled && codex == _codexCliInstalled && claudeStatusLine == _claudeStatusLine)
+        if (installed.SetEquals(_installed) && claudeStatusLine == _claudeStatusLine && antigravityStatusLine == _antigravityStatusLine)
         {
             return;
         }
 
-        _claudeCliInstalled = claude;
-        _codexCliInstalled = codex;
+        _installed = installed;
         _claudeStatusLine = claudeStatusLine;
+        _antigravityStatusLine = antigravityStatusLine;
         Invalidate();
     }
 
-    private bool IsCliInstalled(QuotaProvider provider) => provider == QuotaProvider.Claude ? _claudeCliInstalled : _codexCliInstalled;
+    private bool IsCliInstalled(QuotaProvider provider) => _installed.Contains(provider);
 
     private bool IsMissing(ProviderQuota quota) => !IsCliInstalled(quota.Provider) && !quota.HasData;
 
-    // Claude data only arrives through the status line, so an installed CLI without it still shows nothing.
+    // Claude and Antigravity data only arrives through a status line, so an installed CLI without it still shows nothing.
     private bool NeedsStatusLine(ProviderQuota quota) =>
-        quota.Provider == QuotaProvider.Claude && _claudeCliInstalled && !_claudeStatusLine && !quota.HasData;
+        IsCliInstalled(quota.Provider) && !quota.HasData
+        && (quota.Provider == QuotaProvider.Claude ? !_claudeStatusLine : quota.Provider.IsAntigravity() && !_antigravityStatusLine);
 
-    private bool NeedsSetup(ProviderQuota quota) => !ResultsVisible && (IsMissing(quota) || NeedsStatusLine(quota));
+    // What a row says instead of its limits, and whether its link opens the CLI or Setup.
+    private (string Message, string Link, bool OpensCli)? RowNotice(ProviderQuota quota)
+    {
+        var name = quota.Provider.CliName();
+        if (IsMissing(quota))
+        {
+            return ($"Install the {name} CLI to see {quota.Provider.LimitName()} limits here.", $"Set up {name}", false);
+        }
+
+        if (NeedsStatusLine(quota))
+        {
+            return ($"{name} sends limits through its status line.", "Connect status line", false);
+        }
+
+        if (quota.SwitchedAccount)
+        {
+            return ("Claude is signed in to another account.", "Open claude", true);
+        }
+
+        return quota.Provider.IsAntigravity() && !quota.HasData ? ("Limits arrive the next time you use agy.", "Open agy", true) : null;
+    }
 
     private bool NothingSetUp => !ResultsVisible && VisibleQuotas.All(IsMissing);
 
     private string? SetupAt(Point point) =>
         _setupPanelArea.Contains(point) ? "panel"
-        : _claudeSetupArea.Contains(point) ? "Claude"
-        : _codexSetupArea.Contains(point) ? "Codex"
-        : null;
+        : ProviderAt(_noticeAreas, point)?.ToString();
 
-    private QuotaProvider? LaunchAreaAt(Point point) =>
-        _claudeLaunchArea.Contains(point) ? QuotaProvider.Claude : _codexLaunchArea.Contains(point) ? QuotaProvider.Codex : null;
+    private QuotaProvider? LaunchAreaAt(Point point) => ProviderAt(_launchAreas, point);
+
+    private static QuotaProvider? ProviderAt(Dictionary<QuotaProvider, Rectangle> areas, Point point)
+    {
+        foreach (var (provider, area) in areas)
+        {
+            if (area.Contains(point))
+            {
+                return provider;
+            }
+        }
+
+        return null;
+    }
 
     protected override bool HandleBodyClick(Point point)
     {
         if (_quotaSettings.ResultsTab && (_quotaTabArea.Contains(point) || _resultsTabArea.Contains(point)))
         {
             ShowResults(_resultsTabArea.Contains(point));
+            return true;
+        }
+
+        if (ProviderAt(_noticeAreas, point) is { } noticed && RowNotice(_snapshot[noticed]) is { OpensCli: true })
+        {
+            CliRequested?.Invoke(noticed);
             return true;
         }
 
@@ -262,23 +300,22 @@ internal sealed class QuotaPulseForm : WidgetForm
         SetHoveredSetup(setup);
         if (setup is not null)
         {
-            return "Open Setup in Settings";
+            return ProviderAt(_noticeAreas, point) is { } noticed && RowNotice(_snapshot[noticed]) is { OpensCli: true }
+                ? $"Open the {noticed.CliName()} CLI"
+                : "Open Setup in Settings";
         }
 
         var provider = LaunchAreaAt(point);
         SetHoveredLaunch(provider);
-        var credits = _claudeCreditArea.Contains(point) ? QuotaProvider.Claude : _codexCreditArea.Contains(point) ? QuotaProvider.Codex : (QuotaProvider?)null;
-        if (credits is { } creditProvider && _snapshot[creditProvider].ResetCreditCount > 0)
+        if (ProviderAt(_creditAreas, point) is { } creditProvider && _snapshot[creditProvider].ResetCreditCount > 0)
         {
             return CreditTooltip(_snapshot[creditProvider], Clock());
         }
 
-        return provider switch
-        {
-            QuotaProvider.Claude => _claudeCliInstalled ? "Open the Claude CLI to refresh Claude data" : "Set up the Claude CLI",
-            QuotaProvider.Codex => _codexCliInstalled ? "Open the Codex CLI" : "Set up the Codex CLI",
-            _ => null
-        };
+        return provider is not { } launched ? null
+            : !IsCliInstalled(launched) ? $"Set up the {launched.CliName()} CLI"
+            : launched == QuotaProvider.Codex ? "Open the Codex CLI"
+            : $"Open the {launched.CliName()} CLI to refresh {launched.LimitName()} data";
     }
 
     private void SetHoveredSetup(string? setup)
@@ -327,8 +364,7 @@ internal sealed class QuotaPulseForm : WidgetForm
     private void UpdatePulseTimer()
     {
         var now = Clock();
-        var pulsing = _snapshot.Claude.UseItOrLoseIt(now) || _snapshot.Codex.UseItOrLoseIt(now)
-            || (State != RevealState.Hidden && (WeeklyAlert(_snapshot.Claude, now) || WeeklyAlert(_snapshot.Codex, now)));
+        var pulsing = _snapshot.Providers.Any(quota => quota.UseItOrLoseIt(now) || (State != RevealState.Hidden && WeeklyAlert(quota, now)));
         if (pulsing && !_pulseTimer.Enabled)
         {
             _pulseTimer.Start();
@@ -340,22 +376,49 @@ internal sealed class QuotaPulseForm : WidgetForm
         }
     }
 
-    private bool TwoLines => _quotaSettings.HiddenTab == HiddenTabStyle.TwoLines;
+    private bool TwoLines => _quotaSettings.HiddenTab != HiddenTabStyle.OneLine;
 
-    private ProviderQuota[] VisibleQuotas => (_quotaSettings.Shows(QuotaProvider.Claude), _quotaSettings.Shows(QuotaProvider.Codex)) switch
+    private ProviderQuota[] VisibleQuotas => [.. QuotaProviders.All.Where(_quotaSettings.Shows).Select(provider => _snapshot[provider])];
+
+    private int RowCount => QuotaProviders.All.Count(_quotaSettings.Shows);
+
+    // From three rows, Large names its columns once and each row is one line of numbers.
+    private bool SharedHeadings => Settings.Size == WidgetSize.Large && RowCount > 2;
+
+    private static Color Tint(QuotaProvider provider) => provider switch
     {
-        (true, false) => [_snapshot.Claude],
-        (false, true) => [_snapshot.Codex],
-        _ => [_snapshot.Claude, _snapshot.Codex]
+        QuotaProvider.Claude => ClaudeTint,
+        QuotaProvider.Codex => CodexTint,
+        _ => AntigravityTint
     };
 
-    private static Color Tint(QuotaProvider provider) => provider == QuotaProvider.Claude ? ClaudeTint : CodexTint;
+    private static string RowLabel(QuotaProvider provider) => provider switch
+    {
+        QuotaProvider.Claude => "CLAUDE",
+        QuotaProvider.Codex => "CODEX",
+        QuotaProvider.Gemini => "GEMINI",
+        _ => "CLAUDE + GPT"
+    };
+
+    // Antigravity's two limits share one plan, so Medium names the limit before the plan.
+    private static IEnumerable<string> CompactChips(ProviderQuota quota)
+    {
+        if (quota.Provider.IsAntigravity())
+        {
+            yield return quota.Provider == QuotaProvider.Gemini ? "Gemini" : "C + GPT";
+        }
+
+        if (quota.Plan is { } plan)
+        {
+            yield return plan;
+        }
+    }
 
     // One provider keeps the same bar length as each half of the two-provider tab.
     protected override Size GetLogicalHiddenSize(bool horizontal)
     {
         var thickness = TwoLines ? TwoLineTabThickness : 9;
-        var length = VisibleQuotas.Length == 2 ? 132 : 68;
+        var length = RowCount > 1 ? 132 : 68;
         return horizontal ? new Size(length, thickness) : new Size(thickness, length);
     }
 
@@ -364,14 +427,12 @@ internal sealed class QuotaPulseForm : WidgetForm
 
     private const float BodyShift = 4;
 
-    protected override Size GetLogicalOpenSize(WidgetSize size) => (size, VisibleQuotas.Length == 2) switch
+    protected override Size GetLogicalOpenSize(WidgetSize size) => (size, RowCount) switch
     {
-        (WidgetSize.Small, true) => new Size(400, 112 + (int)BodyShift),
-        (WidgetSize.Small, false) => new Size(400, 74 + (int)BodyShift),
-        (WidgetSize.Medium, true) => new Size(520, 140 + (int)BodyShift),
-        (WidgetSize.Medium, false) => new Size(520, 89 + (int)BodyShift),
-        (_, true) => new Size(660, 200 + (int)BodyShift),
-        _ => new Size(660, 120 + (int)BodyShift)
+        (WidgetSize.Small, var rows) => new Size(400, 74 + (rows - 1) * 38 + (int)BodyShift),
+        (WidgetSize.Medium, var rows) => new Size(520, 89 + (rows - 1) * 51 + (int)BodyShift),
+        (_, > 2 and var rows) => new Size(660, 52 + rows * 52 + (int)BodyShift),
+        (_, var rows) => new Size(660, 120 + (rows - 1) * 80 + (int)BodyShift)
     };
 
     protected override Size GetLogicalPeekSize(bool horizontal)
@@ -386,13 +447,17 @@ internal sealed class QuotaPulseForm : WidgetForm
         return PeekSize(horizontal, VisibleQuotas.Select(_ => widest).ToList());
     }
 
-    private static Size PeekSize(bool horizontal, IReadOnlyList<PeekItem> items) => (horizontal, items.Count) switch
+    private static Size PeekSize(bool horizontal, IReadOnlyList<PeekItem> items)
     {
-        (true, 1) => new Size((int)Math.Ceiling(2 * PeekPadding + PeekBlockWidth(items[0])), 28),
-        (true, _) => new Size((int)Math.Ceiling(2 * PeekPadding + PeekBlockWidth(items[0]) + PeekSeparator + PeekBlockWidth(items[1])), 28),
-        (false, 1) => new Size(54, (int)Math.Ceiling(24 + PeekBlockHeight(items[0]))),
-        _ => new Size(54, (int)Math.Ceiling(24 + PeekBlockHeight(items[0]) + 11 + PeekBlockHeight(items[1])))
-    };
+        var length = 2 * PeekPadding;
+        for (var index = 0; index < items.Count; index++)
+        {
+            length += index == 0 ? 0 : horizontal ? PeekSeparator : PeekDivider;
+            length += horizontal ? PeekBlockWidth(items[index]) : PeekBlockHeight(items[index]);
+        }
+
+        return horizontal ? new Size((int)Math.Ceiling(length), 28) : new Size(54, (int)Math.Ceiling(length));
+    }
 
     private static float PeekTextWidth(string text) => text.Length * PeekCharWidth;
 
@@ -474,7 +539,11 @@ internal sealed class QuotaPulseForm : WidgetForm
         var circleGap = 4 * scale;
         var middleGap = 4 * scale;
         var visible = VisibleQuotas;
-        var segment = visible.Length == 2 ? (length - 2 * (circle + circleGap) - middleGap) / 2f : length - (circle + circleGap);
+        if (visible.Length > 2 && _quotaSettings.HiddenTab == HiddenTabStyle.Beads)
+        {
+            DrawBeads(graphics, core, visible, length, now);
+            return;
+        }
 
         var weeklyOnFarSide = Settings.DockEdge is DockEdge.Bottom or DockEdge.Right;
         var weekly = Across(core, weeklyOnFarSide ? weeklyThickness + lineGap : 0, weeklyThickness);
@@ -491,17 +560,47 @@ internal sealed class QuotaPulseForm : WidgetForm
             weekly.X = MathF.Round(weekly.X - 0.5f) + 0.5f;
         }
 
-        FillCircleAlong(graphics, core, Tint(visible[0].Provider), 0, circle, RingLit(visible[0], now));
-        var segments = new List<(ProviderQuota, float)> { (visible[0], circle + circleGap) };
-        if (visible.Length == 2)
+        var segments = new List<(ProviderQuota, float)>();
+        float segment;
+        if (visible.Length <= 2)
         {
-            FillCircleAlong(graphics, core, Tint(visible[1].Provider), length - circle, circle, RingLit(visible[1], now));
-            segments.Add((visible[1], circle + circleGap + segment + middleGap));
+            // One row, or two with a dot at each end.
+            segment = visible.Length == 2 ? (length - 2 * (circle + circleGap) - middleGap) / 2f : length - (circle + circleGap);
+            DrawTabDot(graphics, core, visible[0], 0, circle, now);
+            segments.Add((visible[0], circle + circleGap));
+            if (visible.Length == 2)
+            {
+                DrawTabDot(graphics, core, visible[1], length - circle, circle, now);
+                segments.Add((visible[1], circle + circleGap + segment + middleGap));
+            }
+        }
+        else
+        {
+            // Every row starts with its mark. Four rows trade the dots for thin caps, which leaves the lines readable.
+            var caps = visible.Length > 3;
+            var mark = caps ? 3.5f * scale : circle;
+            var markGap = (caps ? 2 : 3) * scale;
+            var rowGap = 5 * scale;
+            segment = (length - visible.Length * (mark + markGap) - (visible.Length - 1) * rowGap) / visible.Length;
+            for (var index = 0; index < visible.Length; index++)
+            {
+                var start = index * (mark + markGap + segment + rowGap);
+                if (caps)
+                {
+                    DrawTabCap(graphics, core, visible[index], start, mark);
+                }
+                else
+                {
+                    DrawTabDot(graphics, core, visible[index], start, mark, now);
+                }
+
+                segments.Add((visible[index], start + mark + markGap));
+            }
         }
 
         foreach (var (quota, start) in segments)
         {
-            DrawStripSegment(graphics, weekly, quota, quota.Weekly, WeeklyAlert(quota, now), now, start, segment);
+            DrawStripSegment(graphics, weekly, quota, quota.Weekly, TabWeeklyAlert(quota, now), now, start, segment);
             StrokeAlong(graphics, weekly, start, segment);
             DrawStripSegment(graphics, fiveHour, quota, quota.FiveHour, quota.UseItOrLoseIt(now), now, start, segment);
         }
@@ -517,6 +616,20 @@ internal sealed class QuotaPulseForm : WidgetForm
         var capGap = 2 * scale;
         var middleGap = 4 * scale;
         var visible = VisibleQuotas;
+        if (visible.Length > 2)
+        {
+            var share = (length - visible.Length * (cap + capGap) - (visible.Length - 1) * middleGap) / visible.Length;
+            for (var index = 0; index < visible.Length; index++)
+            {
+                var quota = visible[index];
+                var start = index * (cap + capGap + share + middleGap);
+                DrawTabCap(graphics, core, quota, start, cap);
+                DrawStripSegment(graphics, core, quota, quota.WorstWindow(now), OneLinePulsing(quota, now), now, start + cap + capGap, share);
+            }
+
+            return;
+        }
+
         var segment = visible.Length == 2 ? (length - 2 * (cap + capGap) - middleGap) / 2f : length - (cap + capGap);
 
         var first = visible[0];
@@ -532,7 +645,7 @@ internal sealed class QuotaPulseForm : WidgetForm
     }
 
     private bool OneLinePulsing(ProviderQuota quota, DateTimeOffset now) =>
-        quota.UseItOrLoseIt(now) || (WeeklyAlert(quota, now) && quota.WorstWindow(now) == quota.Weekly);
+        quota.UseItOrLoseIt(now) || (TabWeeklyAlert(quota, now) && quota.WorstWindow(now) == quota.Weekly);
 
     private RectangleF Across(RectangleF core, float offset, float thickness) => IsHorizontal
         ? new RectangleF(core.Left, core.Top + offset, core.Width, thickness)
@@ -565,9 +678,9 @@ internal sealed class QuotaPulseForm : WidgetForm
     private void FillAlong(Graphics graphics, RectangleF core, Color color, float start, float length, float widen) =>
         FillPill(graphics, color, AlongBounds(core, start, length, widen));
 
-    private void StrokeAlong(Graphics graphics, RectangleF core, float start, float length)
+    private void StrokeAlong(Graphics graphics, RectangleF core, float start, float length, float logicalWidth = 1)
     {
-        var width = DeviceDpi / 96f;
+        var width = logicalWidth * DeviceDpi / 96f;
         var bounds = AlongBounds(core, start, length, 1);
         bounds.Inflate(-width / 2f, -width / 2f);
         using var path = RoundedRectangle(bounds, Math.Min(bounds.Width, bounds.Height) / 2f);
@@ -575,14 +688,32 @@ internal sealed class QuotaPulseForm : WidgetForm
         graphics.DrawPath(pen, path);
     }
 
-    private void FillCircleAlong(Graphics graphics, RectangleF core, Color color, float start, float diameter, bool ring = false)
+    // Antigravity's second limit shares the first one's colour, so its mark is hollow.
+    private static bool IsHollow(ProviderQuota quota) => quota.Provider == QuotaProvider.ClaudeGpt;
+
+    private RectangleF CircleAlong(RectangleF core, float start, float diameter) => IsHorizontal
+        ? new RectangleF(core.Left + start, core.Top + (core.Height - diameter) / 2f, diameter, diameter)
+        : new RectangleF(core.Left + (core.Width - diameter) / 2f, core.Top + start, diameter, diameter);
+
+    private void DrawTabDot(Graphics graphics, RectangleF core, ProviderQuota quota, float start, float diameter, DateTimeOffset now)
     {
-        using var brush = new SolidBrush(color);
-        var bounds = IsHorizontal
-            ? new RectangleF(core.Left + start, core.Top + (core.Height - diameter) / 2f, diameter, diameter)
-            : new RectangleF(core.Left + (core.Width - diameter) / 2f, core.Top + start, diameter, diameter);
-        graphics.FillEllipse(brush, bounds);
-        if (ring)
+        var scale = DeviceDpi / 96f;
+        var bounds = CircleAlong(core, start, diameter);
+        var lit = TabShowsMinMax && RingLit(quota, now);
+        if (IsHollow(quota))
+        {
+            var width = 1.8f * scale;
+            var inset = width / 2f + (lit ? 1.25f * scale : 0);
+            using var outline = new Pen(Tint(quota.Provider), width);
+            graphics.DrawEllipse(outline, RectangleF.Inflate(bounds, -inset, -inset));
+        }
+        else
+        {
+            using var brush = new SolidBrush(Tint(quota.Provider));
+            graphics.FillEllipse(brush, bounds);
+        }
+
+        if (lit)
         {
             // Inside the dot's edge, so the lit dot stays the same size.
             var width = 1.25f * DeviceDpi / 96f;
@@ -590,6 +721,119 @@ internal sealed class QuotaPulseForm : WidgetForm
             using var pen = new Pen(Ice, width);
             graphics.DrawEllipse(pen, bounds);
         }
+    }
+
+    private void DrawTabCap(Graphics graphics, RectangleF core, ProviderQuota quota, float start, float length)
+    {
+        var scale = DeviceDpi / 96f;
+        var bounds = AlongBounds(core, start, length, 1);
+        if (!IsHollow(quota))
+        {
+            using var brush = new SolidBrush(Tint(quota.Provider));
+            using var fill = RoundedRectangle(bounds, 1.6f * scale);
+            graphics.FillPath(brush, fill);
+            return;
+        }
+
+        var width = Math.Max(1f, scale);
+        bounds.Inflate(-width / 2f, -width / 2f);
+        using var path = RoundedRectangle(bounds, 1.2f * scale);
+        using var pen = new Pen(Tint(quota.Provider), width);
+        graphics.DrawPath(pen, path);
+    }
+
+    // Three or four rows as beads on a string: the ring around each dot is the 5-hour limit, the string below it the weekly one.
+    private void DrawBeads(Graphics graphics, RectangleF core, ProviderQuota[] quotas, float length, DateTimeOffset now)
+    {
+        var scale = DeviceDpi / 96f;
+        var bead = 11.2f * scale;
+        var beadGap = 2.4f * scale;
+        var rowGap = 3.4f * scale;
+        var line = 2 * scale;
+        var segment = (length - quotas.Length * (bead + beadGap) - (quotas.Length - 1) * rowGap) / quotas.Length;
+        var weekly = Across(core, ((IsHorizontal ? core.Height : core.Width) - 6 * scale) / 2f, 6 * scale);
+        for (var index = 0; index < quotas.Length; index++)
+        {
+            var quota = quotas[index];
+            var start = index * (bead + beadGap + segment + rowGap);
+            var ring = RectangleF.Inflate(CircleAlong(core, start, bead), -line / 2f, -line / 2f);
+            using (var track = new Pen(StripTrack, line))
+            {
+                graphics.DrawEllipse(track, ring);
+            }
+
+            if (quota.FiveHour is { } window)
+            {
+                var stale = quota.IsStale(now);
+                var pulsing = quota.UseItOrLoseIt(now);
+                var empty = ShowRemaining && IsExhausted(window, now);
+                var color = empty ? Color.FromArgb(stale ? 60 : 120, Critical)
+                    : Color.FromArgb(stale ? 110 : pulsing && !_pulseOn ? 140 : 255, pulsing ? Ice : StatusColor(window.Remaining(now)));
+                using var arc = new Pen(color, line);
+                graphics.DrawArc(arc, ring, -90, empty ? 360 : (float)Math.Clamp(DisplayValue(window, now) * 3.6, 12, 360));
+            }
+
+            var dot = CircleAlong(core, start + (bead - 4.6f * scale) / 2f, 4.6f * scale);
+            var lit = TabShowsMinMax && RingLit(quota, now);
+            if (IsHollow(quota))
+            {
+                using var outline = new Pen(lit ? Ice : Tint(quota.Provider), 1.2f * scale);
+                graphics.DrawEllipse(outline, RectangleF.Inflate(dot, -0.6f * scale, -0.6f * scale));
+            }
+            else
+            {
+                using var brush = new SolidBrush(Tint(quota.Provider));
+                graphics.FillEllipse(brush, dot);
+                if (lit)
+                {
+                    using var pen = new Pen(Ice, scale);
+                    graphics.DrawEllipse(pen, dot);
+                }
+            }
+
+            DrawBeadLine(graphics, weekly, quota, now, start + bead + beadGap, segment);
+            StrokeAlong(graphics, weekly, start + bead + beadGap, segment, 1.5f);
+        }
+    }
+
+    // The fill sits inside the outline, so its round ends stay visible. One shorter than it is wide keeps its true length.
+    private void DrawBeadLine(Graphics graphics, RectangleF core, ProviderQuota quota, DateTimeOffset now, float start, float length)
+    {
+        FillAlong(graphics, core, StripTrack, start, length, 1);
+        if (quota.Weekly is not { } window)
+        {
+            return;
+        }
+
+        var inset = 1.25f * DeviceDpi / 96f;
+        core = IsHorizontal ? RectangleF.Inflate(core, 0, -inset) : RectangleF.Inflate(core, -inset, 0);
+        start += inset;
+        length -= 2 * inset;
+        var stale = quota.IsStale(now);
+        if (ShowRemaining && IsExhausted(window, now))
+        {
+            FillAlong(graphics, core, Color.FromArgb(stale ? 60 : 120, Critical), start, length, 1);
+            return;
+        }
+
+        var color = Color.FromArgb(stale ? 110 : 255, TabWeeklyAlert(quota, now) ? Ice : StatusColor(window.Remaining(now)));
+        var thickness = IsHorizontal ? core.Height : core.Width;
+        var filled = Math.Max(1.5f * DeviceDpi / 96f, length * (float)Math.Clamp(DisplayValue(window, now) / 100d, 0, 1));
+        if (filled >= thickness)
+        {
+            FillAlong(graphics, core, color, start, filled, 1);
+            return;
+        }
+
+        var half = (float)(Math.Acos((thickness - filled) / thickness) * 180 / Math.PI);
+        var first = CircleAlong(core, start, thickness);
+        var second = CircleAlong(core, start + filled - thickness, thickness);
+        using var path = new GraphicsPath();
+        path.AddArc(first, (IsHorizontal ? 180 : -90) - half, 2 * half);
+        path.AddArc(second, (IsHorizontal ? 0 : 90) - half, 2 * half);
+        path.CloseFigure();
+        using var brush = new SolidBrush(color);
+        graphics.FillPath(brush, path);
     }
 
     private RectangleF AlongBounds(RectangleF core, float start, float length, float widen)
@@ -609,44 +853,59 @@ internal sealed class QuotaPulseForm : WidgetForm
         DrawPeekOutline(graphics);
         var scale = DeviceDpi / 96f;
         var now = Clock();
-        var visible = VisibleQuotas;
-        if (visible.Length == 1)
-        {
-            var item = GetPeekItem(visible[0], now);
-            if (IsHorizontal)
-            {
-                DrawPeekBlock(graphics, visible[0].Provider, item, (Width - MeasurePeekBlock(graphics, item)) / 2f, Height / 2f);
-            }
-            else
-            {
-                DrawPeekColumn(graphics, visible[0].Provider, item, 12 * scale);
-            }
-
-            return;
-        }
-
-        var claude = GetPeekItem(_snapshot.Claude, now);
-        var codex = GetPeekItem(_snapshot.Codex, now);
-
+        var items = VisibleQuotas.Select(quota => (quota.Provider, Item: GetPeekItem(quota, now))).ToList();
         if (IsHorizontal)
         {
-            var claudeWidth = MeasurePeekBlock(graphics, claude);
-            var codexWidth = MeasurePeekBlock(graphics, codex);
-            var x = (Width - (claudeWidth + PeekSeparator * scale + codexWidth)) / 2f;
+            var widths = items.Select(item => MeasurePeekBlock(graphics, item.Item)).ToList();
+            var total = widths[0];
+            foreach (var width in widths.Skip(1))
+            {
+                total = total + PeekSeparator * scale + width;
+            }
+
+            var x = (Width - total) / 2f;
             var centerY = Height / 2f;
-            DrawPeekBlock(graphics, QuotaProvider.Claude, claude, x, centerY);
-            var separatorX = x + claudeWidth + PeekSeparator * scale / 2f;
-            using var separator = new SolidBrush(Muted);
-            graphics.FillEllipse(separator, separatorX - 1.2f * scale, centerY - 1.2f * scale, 2.4f * scale, 2.4f * scale);
-            DrawPeekBlock(graphics, QuotaProvider.Codex, codex, x + claudeWidth + PeekSeparator * scale, centerY);
+            for (var index = 0; index < items.Count; index++)
+            {
+                if (index > 0)
+                {
+                    DrawPeekSeparator(graphics, x + PeekSeparator * scale / 2f, centerY, line: items.Count > 2);
+                    x += PeekSeparator * scale;
+                }
+
+                DrawPeekBlock(graphics, items[index].Provider, items[index].Item, x, centerY);
+                x += widths[index];
+            }
+
             return;
         }
 
         var y = 12 * scale;
-        y = DrawPeekColumn(graphics, QuotaProvider.Claude, claude, y);
         using var divider = new Pen(Color.FromArgb(64, 75, 226, 246));
-        graphics.DrawLine(divider, Width / 2f - 11 * scale, y + 5 * scale, Width / 2f + 11 * scale, y + 5 * scale);
-        DrawPeekColumn(graphics, QuotaProvider.Codex, codex, y + 11 * scale);
+        for (var index = 0; index < items.Count; index++)
+        {
+            if (index > 0)
+            {
+                graphics.DrawLine(divider, Width / 2f - 11 * scale, y + 5 * scale, Width / 2f + 11 * scale, y + 5 * scale);
+                y += PeekDivider * scale;
+            }
+
+            y = DrawPeekColumn(graphics, items[index].Provider, items[index].Item, y);
+        }
+    }
+
+    private void DrawPeekSeparator(Graphics graphics, float x, float centerY, bool line)
+    {
+        var scale = DeviceDpi / 96f;
+        if (line)
+        {
+            using var pen = new Pen(Color.FromArgb(64, 75, 226, 246));
+            graphics.DrawLine(pen, x, centerY - 6 * scale, x, centerY + 6 * scale);
+            return;
+        }
+
+        using var separator = new SolidBrush(Muted);
+        graphics.FillEllipse(separator, x - 1.2f * scale, centerY - 1.2f * scale, 2.4f * scale, 2.4f * scale);
     }
 
     private float MeasurePeekBlock(Graphics graphics, PeekItem item)
@@ -785,23 +1044,23 @@ internal sealed class QuotaPulseForm : WidgetForm
         var scale = DeviceDpi / 96f;
         var visible = VisibleQuotas;
         var size = Settings.Size;
-        var (cardX, cardWidth, cardHeight, firstCard, secondCard, firstRow, secondRow) = size switch
+        var shared = SharedHeadings;
+        var (cardX, cardWidth, cardHeight, firstCard, pitch, inset) = size switch
         {
-            WidgetSize.Small => (8f, 56f, 32f, 34f, 72f, 36f, 74f),
-            WidgetSize.Medium => (8f, 100f, 45f, 33f, 84f, 38f, 89f),
-            _ => (10f, 142f, 72f, 34f, 114f, 38f, 118f)
+            WidgetSize.Small => (8f, 56f, 32f, 34f, 38f, 2f),
+            WidgetSize.Medium => (8f, 100f, 45f, 33f, 51f, 5f),
+            _ when shared => (10f, 142f, 44f, 50f, 52f, 4f),
+            _ => (10f, 142f, 72f, 34f, 80f, 4f)
         };
+        float CardTop(int index) => (firstCard + index * pitch + BodyShift) * scale;
 
-        _claudeLaunchArea = Rectangle.Empty;
-        _codexLaunchArea = Rectangle.Empty;
-        _claudeCreditArea = Rectangle.Empty;
-        _codexCreditArea = Rectangle.Empty;
+        _launchAreas.Clear();
+        _creditAreas.Clear();
+        _noticeAreas.Clear();
         _setupPanelArea = Rectangle.Empty;
-        _claudeSetupArea = Rectangle.Empty;
-        _codexSetupArea = Rectangle.Empty;
         if (NothingSetUp)
         {
-            var lastCard = visible.Length == 2 ? secondCard : firstCard;
+            var lastCard = firstCard + (visible.Length - 1) * pitch;
             DrawSetupPanel(graphics, RectangleF.FromLTRB(cardX * scale, (firstCard + BodyShift) * scale, Width - cardX * scale,
                 (lastCard + cardHeight + BodyShift) * scale), size);
             return;
@@ -809,22 +1068,20 @@ internal sealed class QuotaPulseForm : WidgetForm
 
         for (var index = 0; index < visible.Length; index++)
         {
-            var area = Rectangle.Round(new RectangleF(cardX * scale, ((index == 0 ? firstCard : secondCard) + BodyShift) * scale,
-                cardWidth * scale, cardHeight * scale));
-            if (visible[index].Provider == QuotaProvider.Claude)
-            {
-                _claudeLaunchArea = area;
-            }
-            else
-            {
-                _codexLaunchArea = area;
-            }
+            var area = Rectangle.Round(new RectangleF(cardX * scale, CardTop(index), cardWidth * scale, cardHeight * scale));
+            _launchAreas[visible[index].Provider] = area;
+            DrawLaunchOutline(graphics, visible[index].Provider, area);
         }
 
-        DrawLaunchOutlines(graphics);
-        if (visible.Length == 2)
+        if (shared)
         {
-            var y = ((firstCard + cardHeight + secondCard) / 2f + BodyShift) * scale;
+            DrawSharedHeadings(graphics);
+        }
+
+        for (var index = 1; index < visible.Length && !shared; index++)
+        {
+            var above = firstCard + (index - 1) * pitch;
+            var y = ((above + cardHeight + above + pitch) / 2f + BodyShift) * scale;
             using var divider = new Pen(Color.FromArgb(22, 75, 226, 246));
             graphics.DrawLine(divider, 16 * scale, y, Width - 16 * scale, y);
         }
@@ -832,11 +1089,15 @@ internal sealed class QuotaPulseForm : WidgetForm
         for (var index = 0; index < visible.Length; index++)
         {
             var quota = visible[index];
-            var top = ((index == 0 ? firstRow : secondRow) + BodyShift) * scale;
-            var cardTop = ((index == 0 ? firstCard : secondCard) + BodyShift) * scale;
-            if (NeedsSetup(quota))
+            var top = (firstCard + index * pitch + inset + BodyShift) * scale;
+            var cardTop = CardTop(index);
+            if (!ResultsVisible && RowNotice(quota) is { } notice)
             {
-                if (size == WidgetSize.Large)
+                if (shared)
+                {
+                    DrawSharedCard(graphics, quota, now, top);
+                }
+                else if (size == WidgetSize.Large)
                 {
                     DrawLargeCard(graphics, quota, now, top);
                 }
@@ -846,7 +1107,22 @@ internal sealed class QuotaPulseForm : WidgetForm
                 }
 
                 var cellsLeft = size switch { WidgetSize.Small => 68f, WidgetSize.Medium => 112f, _ => 160f };
-                DrawSetupRow(graphics, quota, RectangleF.FromLTRB(cellsLeft * scale, cardTop, Width - cardX * scale, cardTop + cardHeight * scale), size);
+                DrawNoticeRow(graphics, quota.Provider, notice.Message, notice.Link, RectangleF.FromLTRB(cellsLeft * scale, cardTop, Width - cardX * scale, cardTop + cardHeight * scale), size);
+                continue;
+            }
+
+            if (shared)
+            {
+                DrawSharedCard(graphics, quota, now, top);
+                if (ResultsVisible)
+                {
+                    DrawSharedResults(graphics, quota, now, cardTop + 3 * scale);
+                }
+                else
+                {
+                    DrawSharedColumns(graphics, quota, now, cardTop + 3 * scale);
+                }
+
                 continue;
             }
 
@@ -865,7 +1141,7 @@ internal sealed class QuotaPulseForm : WidgetForm
                 continue;
             }
 
-            DrawCellOutlines(graphics, ((index == 0 ? firstCard : secondCard) + BodyShift) * scale, cardHeight * scale, size);
+            DrawCellOutlines(graphics, cardTop, cardHeight * scale, size);
             DrawCompactCard(graphics, quota, now, top, size);
             var small = size == WidgetSize.Small;
             var first = new RectangleF((small ? 72 : 116) * scale, top, (small ? 150 : 186) * scale, 30 * scale);
@@ -938,24 +1214,12 @@ internal sealed class QuotaPulseForm : WidgetForm
         }
     }
 
-    // Row-level empty state: the metric cells become one line that says what is missing and links to Setup.
-    private void DrawSetupRow(Graphics graphics, ProviderQuota quota, RectangleF area, WidgetSize size)
+    // Row-level empty state: the metric cells become one line that says what is missing and links to the next step.
+    private void DrawNoticeRow(Graphics graphics, QuotaProvider provider, string message, string link, RectangleF area, WidgetSize size)
     {
         var scale = DeviceDpi / 96f;
-        var name = quota.Provider == QuotaProvider.Claude ? "Claude" : "Codex";
-        var (message, link) = IsMissing(quota)
-            ? ($"Install the {name} CLI to see {name} limits here.", $"Set up {name}")
-            : ("Claude sends limits through its status line.", "Connect status line");
-        var key = quota.Provider == QuotaProvider.Claude ? "Claude" : "Codex";
-        var hovered = _hoveredSetup == key;
-        if (quota.Provider == QuotaProvider.Claude)
-        {
-            _claudeSetupArea = Rectangle.Round(area);
-        }
-        else
-        {
-            _codexSetupArea = Rectangle.Round(area);
-        }
+        var hovered = _hoveredSetup == provider.ToString();
+        _noticeAreas[provider] = Rectangle.Round(area);
 
         using (var path = RoundedRectangle(new RectangleF(area.X + 0.5f, area.Y + 0.5f, area.Width - 1, area.Height - 1), 5 * scale))
         {
@@ -973,7 +1237,7 @@ internal sealed class QuotaPulseForm : WidgetForm
         var textTop = area.Y + (area.Height - detailHeight) / 2f;
         var linkWidth = MeasureText(graphics, link, DetailFont) + 2 * scale;
         var linkArea = new RectangleF(area.Right - 12 * scale - linkWidth, textTop, linkWidth, detailHeight);
-        DrawText(graphics, link, DetailFont, Ice, linkArea);
+        DrawText(graphics, link, DetailFont, Ice, linkArea with { Width = linkArea.Width + 10 * scale });
         using (var underline = new Pen(Color.FromArgb(hovered ? 255 : 110, Ice), scale))
         {
             var y = textTop + detailHeight - 2 * scale;
@@ -999,7 +1263,128 @@ internal sealed class QuotaPulseForm : WidgetForm
         }
     }
 
-    private static string ProviderName(ProviderQuota quota) => quota.Provider == QuotaProvider.Claude ? "CLAUDE" : "CODEX";
+    private void DrawSharedHeadings(Graphics graphics)
+    {
+        var scale = DeviceDpi / 96f;
+        var verb = ShowRemaining ? "LEFT" : "USED";
+        string[] headings = ResultsVisible
+            ? [ShowsQuest ? "QUESTS THIS WEEK" : "QUESTS", "LAST WEEK", "LAST 8 WEEKS"]
+            : [$"5-HOUR {verb}", $"WEEKLY {verb}", ShowsQuest ? "DAILY QUEST" : "WEEKLY BUDGET"];
+        var height = TextLineHeight(graphics, LabelFont, 2 * scale);
+        for (var index = 0; index < headings.Length; index++)
+        {
+            DrawText(graphics, headings[index], LabelFont, Muted, new RectangleF((166 + index * 164) * scale, (31 + BodyShift) * scale, 150 * scale, height));
+        }
+    }
+
+    private void DrawSharedCard(Graphics graphics, ProviderQuota quota, DateTimeOffset now, float top)
+    {
+        var scale = DeviceDpi / 96f;
+        var left = 16 * scale;
+        DrawCardTitle(graphics, quota, left, top);
+        var lineTop = top + 20 * scale;
+        var detailHeight = TextLineHeight(graphics, DetailFont, 2 * scale);
+        if (quota.ResetCreditCount > 0)
+        {
+            var chip = $"↻ {quota.ResetCreditCount} {(quota.ResetCreditCount == 1 ? "reset" : "resets")}";
+            DrawCreditChip(graphics, quota, now, chip, left, lineTop);
+            left += MeasureText(graphics, chip, _chipFont) + 14 * scale;
+        }
+
+        var (text, color) = CardAge(quota, now);
+        DrawText(graphics, text, DetailFont, color, new RectangleF(left, lineTop, 148 * scale - left, detailHeight));
+    }
+
+    private void DrawSharedColumns(Graphics graphics, ProviderQuota quota, DateTimeOffset now, float top)
+    {
+        var scale = DeviceDpi / 96f;
+        DrawSharedCell(graphics, quota, quota.FiveHour, now, new RectangleF(166 * scale, top, 146 * scale, 40 * scale), fiveHour: true);
+        DrawSharedCell(graphics, quota, quota.Weekly, now, new RectangleF(330 * scale, top, 146 * scale, 40 * scale), fiveHour: false);
+        var area = new RectangleF(494 * scale, top, 150 * scale, 40 * scale);
+        if (!ShowsQuest)
+        {
+            var budget = quota.WeeklyBudgetPerDay(now);
+            DrawSharedValue(graphics, budget is null ? "—" : $"{budget.Value:0.0}%", budget is null || quota.IsStale(now) ? Muted : Ice,
+                budget is null ? "" : "/day", "", Muted, area);
+            return;
+        }
+
+        var stale = quota.IsStale(now);
+        if (Quest(quota, now) is not { } quest)
+        {
+            DrawSharedValue(graphics, "—", Muted, "", quota.Weekly is { NotStarted: true } ? "waiting for first use" : "waiting for weekly data", Muted, area);
+            DrawSharedBar(graphics, area, 0, stale);
+            return;
+        }
+
+        var (detail, color) = QuestVerdict(quota, quest, now);
+        DrawSharedValue(graphics, $"{quest.Progress:0}", stale ? Muted : Foreground, $"/ {quest.Target:0}%", detail, color, area);
+        DrawSharedBar(graphics, area, quest.Target <= 0 ? 1 : (float)Math.Clamp(quest.Progress / quest.Target, 0, 1), stale);
+    }
+
+    private void DrawSharedCell(Graphics graphics, ProviderQuota quota, QuotaWindow? window, DateTimeOffset now, RectangleF area, bool fiveHour)
+    {
+        var scale = DeviceDpi / 96f;
+        var flagged = fiveHour ? quota.UseItOrLoseIt(now) : WeeklyAlert(quota, now);
+        var detail = window is null ? "no data"
+            : NoResetText(window, now) is { } text ? text
+            : flagged ? $"▲ ends in {FormatSpan(window.TimeLeft(now))}"
+            : fiveHour ? $"{FormatSpan(window.TimeLeft(now))} · {Local(window.ResetsAt!.Value):HH:mm}"
+            : $"{Local(window.ResetsAt!.Value):ddd HH:mm} · {FormatSpan(window.TimeLeft(now))}";
+        DrawSharedValue(graphics, window is null ? "—" : FormatPercent(window, now), window is null ? Muted : ValueColor(quota, window, now, fiveHour),
+            "", detail, flagged ? PulseColor(Warning) : Muted, area);
+        DrawBar(graphics, quota, window, now, new RectangleF(area.X, area.Y + SharedBarTop * scale, area.Width, 3 * scale));
+    }
+
+    private const float SharedBarTop = 27;
+
+    private void DrawSharedValue(Graphics graphics, string value, Color valueColor, string unit, string detail, Color detailColor, RectangleF area)
+    {
+        var scale = DeviceDpi / 96f;
+        var valueHeight = TextLineHeight(graphics, ValueFont, 2 * scale);
+        var detailHeight = TextLineHeight(graphics, DetailFont, 2 * scale);
+        var valueWidth = MeasureText(graphics, value, ValueFont);
+        var detailTop = area.Y + valueHeight - detailHeight - 2 * scale;
+        DrawText(graphics, value, ValueFont, valueColor, new RectangleF(area.X, area.Y, valueWidth + 2, valueHeight));
+        DrawText(graphics, unit, DetailFont, Muted, new RectangleF(area.X + valueWidth + 4 * scale, detailTop, 60 * scale, detailHeight));
+        DrawTextRight(graphics, detail, DetailFont, detailColor, new RectangleF(area.X, detailTop, area.Width, detailHeight));
+    }
+
+    private void DrawSharedBar(Graphics graphics, RectangleF area, float fraction, bool stale)
+    {
+        var scale = DeviceDpi / 96f;
+        using var track = new SolidBrush(Track);
+        graphics.FillRectangle(track, area.X, area.Y + SharedBarTop * scale, area.Width, 3 * scale);
+        if (fraction > 0)
+        {
+            using var fill = new SolidBrush(Color.FromArgb(stale ? 110 : 255, Cyan));
+            graphics.FillRectangle(fill, area.X, area.Y + SharedBarTop * scale, Math.Max(2, area.Width * fraction), 3 * scale);
+        }
+    }
+
+    private void DrawSharedResults(Graphics graphics, ProviderQuota quota, DateTimeOffset now, float top)
+    {
+        var scale = DeviceDpi / 96f;
+        DrawQuestDots(graphics, quota, now, 166 * scale, top + 6 * scale, 146 * scale);
+        var area = new RectangleF(330 * scale, top, 146 * scale, 40 * scale);
+        var history = History[quota.Provider];
+        if (history.Weeks.Count == 0)
+        {
+            var current = CurrentWeekUsed(quota, now);
+            DrawSharedValue(graphics, current is { } soFar ? $"{soFar:0}%" : "—", current is null ? Muted : Foreground, "", "this week so far", Muted, area);
+        }
+        else
+        {
+            var used = history.Weeks[^1].Used;
+            var maxed = MaxingOut && used >= _quotaSettings.MaxedAt;
+            var streak = history.Streak(_quotaSettings.MaxedAt);
+            DrawSharedValue(graphics, $"{used:0}%", maxed ? Ice : Foreground, "",
+                maxed ? streak > 1 ? $"★ maxed · {streak} weeks" : "★ maxed" : MaxingOut ? $"{100 - used:0}% unused" : "used",
+                maxed ? Ice : MaxingOut ? Warning : Muted, area);
+        }
+
+        DrawWeekBars(graphics, quota, now, new RectangleF(494 * scale, top + 4 * scale, 150 * scale, 32 * scale));
+    }
 
     private void DrawLargeResultsColumns(Graphics graphics, ProviderQuota quota, DateTimeOffset now, float top)
     {
@@ -1210,12 +1595,6 @@ internal sealed class QuotaPulseForm : WidgetForm
         float BarHeight(double used) => Math.Max(2 * scale, area.Height * (float)Math.Clamp(used / 100, 0, 1));
     }
 
-    private void DrawLaunchOutlines(Graphics graphics)
-    {
-        DrawLaunchOutline(graphics, QuotaProvider.Claude, _claudeLaunchArea);
-        DrawLaunchOutline(graphics, QuotaProvider.Codex, _codexLaunchArea);
-    }
-
     private void DrawLaunchOutline(Graphics graphics, QuotaProvider provider, Rectangle area)
     {
         if (area.IsEmpty || !IsCliInstalled(provider))
@@ -1252,9 +1631,9 @@ internal sealed class QuotaPulseForm : WidgetForm
         else
         {
             var chipRight = 33 * scale;
-            if (quota.Plan is not null)
+            foreach (var chip in CompactChips(quota).Where(chip => ChipFits(graphics, chip, chipRight, 106 * scale)))
             {
-                chipRight += DrawOutlineChip(graphics, quota.Plan, chipRight, top + 2.5f * scale, Muted, Color.FromArgb(46, 75, 226, 246)) + 4 * scale;
+                chipRight += DrawOutlineChip(graphics, chip, chipRight, top + 2.5f * scale, Muted, Color.FromArgb(46, 75, 226, 246)) + 4 * scale;
             }
 
             if (quota.ResetCreditCount > 0)
@@ -1262,11 +1641,17 @@ internal sealed class QuotaPulseForm : WidgetForm
                 DrawCreditChip(graphics, quota, now, $"↻{quota.ResetCreditCount}", chipRight, top + 2.5f * scale);
             }
 
-            var note = EndpointNote(quota, now);
-            var age = IsMissing(quota) ? "not set up" : NeedsStatusLine(quota) ? "no data yet" : note is null ? AgeText(quota, now) : note[^1];
-            DrawText(graphics, age, DetailFont, IsMissing(quota) ? Muted : AgeColor(quota, now), new RectangleF(14 * scale, top + 23 * scale, 92 * scale, TextLineHeight(graphics, DetailFont, 2 * scale)));
+            var (age, color) = CardAge(quota, now);
+            DrawText(graphics, age, DetailFont, color, new RectangleF(14 * scale, top + 23 * scale, 92 * scale, TextLineHeight(graphics, DetailFont, 2 * scale)));
         }
     }
+
+    // One line for the card: how old the numbers are, or why there are none.
+    private (string Text, Color Color) CardAge(ProviderQuota quota, DateTimeOffset now) =>
+        IsMissing(quota) ? ("not set up", Muted)
+        : quota.SwitchedAccount ? ("new account", Muted)
+        : NeedsStatusLine(quota) || (quota.Provider.IsAntigravity() && !quota.HasData) ? ("no data yet", AgeColor(quota, now))
+        : (EndpointNote(quota, now) is { } note ? note[^1] : AgeText(quota, now), AgeColor(quota, now));
 
     private void DrawCompactCell(Graphics graphics, ProviderQuota quota, QuotaWindow? window, DateTimeOffset now, RectangleF area, bool fiveHour, WidgetSize size)
     {
@@ -1301,19 +1686,10 @@ internal sealed class QuotaPulseForm : WidgetForm
     private void DrawLargeCard(Graphics graphics, ProviderQuota quota, DateTimeOffset now, float top)
     {
         var scale = DeviceDpi / 96f;
-        var labelHeight = TextLineHeight(graphics, LabelFont, 2 * scale);
         var detailHeight = TextLineHeight(graphics, DetailFont, 2 * scale);
         var left = 16 * scale;
 
-        DrawGlyph(graphics, quota.Provider, new RectangleF(left, top, 14 * scale, 14 * scale), IsCliInstalled(quota.Provider) ? 255 : 90);
-        var name = quota.Provider == QuotaProvider.Claude ? "CLAUDE" : "CODEX";
-        var nameWidth = MeasureText(graphics, name, LabelFont);
-        DrawText(graphics, name, LabelFont, Muted, new RectangleF(left + 19 * scale, top + scale, nameWidth + 2, labelHeight));
-        if (quota.Plan is not null)
-        {
-            DrawOutlineChip(graphics, quota.Plan, left + 25 * scale + nameWidth, top, Muted, Color.FromArgb(46, 75, 226, 246));
-        }
-
+        DrawCardTitle(graphics, quota, left, top);
         var lineTop = top + 20 * scale;
         if (quota.ResetCreditCount > 0)
         {
@@ -1332,14 +1708,27 @@ internal sealed class QuotaPulseForm : WidgetForm
                 DrawText(graphics, note[i], DetailFont, Warning, new RectangleF(left, lineTop + (i + 1) * 14 * scale, 132 * scale, detailHeight));
             }
         }
-        else if (IsMissing(quota) || NeedsStatusLine(quota))
+        else if (RowNotice(quota) is not null)
         {
-            DrawText(graphics, IsMissing(quota) ? "not set up" : "no data yet", DetailFont, Muted, new RectangleF(left, lineTop, 132 * scale, detailHeight));
+            DrawText(graphics, CardAge(quota, now).Text, DetailFont, Muted, new RectangleF(left, lineTop, 132 * scale, detailHeight));
         }
         else
         {
             DrawText(graphics, quota.Source, DetailFont, Muted, new RectangleF(left, lineTop, 132 * scale, detailHeight));
             DrawText(graphics, AgeText(quota, now), DetailFont, AgeColor(quota, now), new RectangleF(left, lineTop + 14 * scale, 132 * scale, detailHeight));
+        }
+    }
+
+    private void DrawCardTitle(Graphics graphics, ProviderQuota quota, float left, float top)
+    {
+        var scale = DeviceDpi / 96f;
+        DrawGlyph(graphics, quota.Provider, new RectangleF(left, top, 14 * scale, 14 * scale), IsCliInstalled(quota.Provider) ? 255 : 90);
+        var name = RowLabel(quota.Provider);
+        var nameWidth = MeasureText(graphics, name, LabelFont);
+        DrawText(graphics, name, LabelFont, Muted, new RectangleF(left + 19 * scale, top + scale, nameWidth + 12 * scale, TextLineHeight(graphics, LabelFont, 2 * scale)));
+        if (quota.Plan is not null && ChipFits(graphics, quota.Plan, left + 25 * scale + nameWidth, 150 * scale))
+        {
+            DrawOutlineChip(graphics, quota.Plan, left + 25 * scale + nameWidth, top, Muted, Color.FromArgb(46, 75, 226, 246));
         }
     }
 
@@ -1547,13 +1936,13 @@ internal sealed class QuotaPulseForm : WidgetForm
 
     private string FiveHourDetail(QuotaWindow window, DateTimeOffset now, WidgetSize size)
     {
-        if (window.HasReset(now) || window.ResetsAt is null)
+        if (NoResetText(window, now) is { } text)
         {
-            return size == WidgetSize.Large ? "reset · awaiting fresh data" : "5h · reset";
+            return size == WidgetSize.Large ? text : $"5h · {ShortNoReset(window)}";
         }
 
         var left = FormatSpan(window.TimeLeft(now));
-        var at = Local(window.ResetsAt.Value).ToString("HH:mm");
+        var at = Local(window.ResetsAt!.Value).ToString("HH:mm");
         return size switch
         {
             WidgetSize.Small => $"5h · {left}",
@@ -1564,13 +1953,13 @@ internal sealed class QuotaPulseForm : WidgetForm
 
     private string WeeklyDetail(QuotaWindow window, DateTimeOffset now, WidgetSize size)
     {
-        if (window.HasReset(now) || window.ResetsAt is null)
+        if (NoResetText(window, now) is { } text)
         {
-            return size == WidgetSize.Large ? "reset · awaiting fresh data" : "wk · reset";
+            return size == WidgetSize.Large ? text : $"wk · {ShortNoReset(window)}";
         }
 
         var left = FormatSpan(window.TimeLeft(now));
-        var at = Local(window.ResetsAt.Value).ToString("ddd HH:mm");
+        var at = Local(window.ResetsAt!.Value).ToString("ddd HH:mm");
         return size switch
         {
             WidgetSize.Small => $"wk · {at}",
@@ -1578,6 +1967,12 @@ internal sealed class QuotaPulseForm : WidgetForm
             _ => $"resets {at} · {left}"
         };
     }
+
+    // Why a window has no reset time to count down to, or null when it has one.
+    private static string? NoResetText(QuotaWindow window, DateTimeOffset now) =>
+        window.NotStarted ? "starts when you use it" : window.HasReset(now) || window.ResetsAt is null ? "reset · awaiting fresh data" : null;
+
+    private static string ShortNoReset(QuotaWindow window) => window.NotStarted ? "not started" : "reset";
 
     private static string FormatSpan(TimeSpan? span)
     {
@@ -1595,7 +1990,12 @@ internal sealed class QuotaPulseForm : WidgetForm
     {
         if (quota.CapturedAt is not { } captured)
         {
-            return quota.Provider == QuotaProvider.Claude ? "open the claude CLI to sync" : "open Codex to sync";
+            return quota.Provider switch
+            {
+                QuotaProvider.Claude => "open the claude CLI to sync",
+                QuotaProvider.Codex => "open Codex to sync",
+                _ => "open agy to sync"
+            };
         }
 
         var age = now - captured;
@@ -1620,15 +2020,7 @@ internal sealed class QuotaPulseForm : WidgetForm
         var color = expiringSoon ? Warning : Ice;
         var width = DrawOutlineChip(graphics, text, x, y, color, Color.FromArgb(100, color));
         var height = Math.Max(14 * DeviceDpi / 96f, TextLineHeight(graphics, _chipFont, 0) + 2 * DeviceDpi / 96f);
-        var area = Rectangle.Round(new RectangleF(x, y, width, height));
-        if (quota.Provider == QuotaProvider.Claude)
-        {
-            _claudeCreditArea = area;
-        }
-        else
-        {
-            _codexCreditArea = area;
-        }
+        _creditAreas[quota.Provider] = Rectangle.Round(new RectangleF(x, y, width, height));
     }
 
     private string CreditTooltip(ProviderQuota quota, DateTimeOffset now)
@@ -1649,10 +2041,13 @@ internal sealed class QuotaPulseForm : WidgetForm
             }
         }
 
-        var name = quota.Provider == QuotaProvider.Claude ? "Claude" : "Codex";
+        var name = quota.Provider.CliName();
         lines.Add(IsCliInstalled(quota.Provider) ? $"Click to open the {name} CLI" : $"Click to set up the {name} CLI");
         return string.Join("\n", lines);
     }
+
+    private bool ChipFits(Graphics graphics, string text, float x, float right) =>
+        x + MeasureText(graphics, text, _chipFont) + 9 * DeviceDpi / 96f <= right;
 
     private float DrawOutlineChip(Graphics graphics, string text, float x, float y, Color textColor, Color borderColor)
     {
@@ -1688,6 +2083,12 @@ internal sealed class QuotaPulseForm : WidgetForm
             return;
         }
 
+        if (provider.IsAntigravity())
+        {
+            DrawAntigravityGlyph(graphics, provider, centerX, centerY, size, alpha);
+            return;
+        }
+
         using var stroke = new Pen(Color.FromArgb(alpha, CodexTint), Math.Max(1f, size * 0.09f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
         var frame = new RectangleF(centerX - size * 0.45f, centerY - size * 0.4f, size * 0.9f, size * 0.8f);
         using var framePath = RoundedRectangle(frame, size * 0.18f);
@@ -1699,6 +2100,29 @@ internal sealed class QuotaPulseForm : WidgetForm
             new PointF(frame.X + size * 0.2f, centerY + size * 0.14f)
         });
         graphics.DrawLine(stroke, centerX + size * 0.02f, centerY + size * 0.16f, centerX + size * 0.24f, centerY + size * 0.16f);
+    }
+
+    // A spark for Gemini and an arch for Antigravity's Claude and GPT limit, drawn on a 15 by 15 grid.
+    private static void DrawAntigravityGlyph(Graphics graphics, QuotaProvider provider, float centerX, float centerY, float size, int alpha)
+    {
+        PointF At(float x, float y) => new(centerX + (x - 7.5f) * size / 15f, centerY + (y - 7.5f) * size / 15f);
+        using var path = new GraphicsPath();
+        if (provider == QuotaProvider.Gemini)
+        {
+            path.AddBezier(At(7.5f, 0.8f), At(8.1f, 5), At(10, 6.9f), At(14.2f, 7.5f));
+            path.AddBezier(At(14.2f, 7.5f), At(10, 8.1f), At(8.1f, 10), At(7.5f, 14.2f));
+            path.AddBezier(At(7.5f, 14.2f), At(6.9f, 10), At(5, 8.1f), At(0.8f, 7.5f));
+            path.AddBezier(At(0.8f, 7.5f), At(5, 6.9f), At(6.9f, 5), At(7.5f, 0.8f));
+            path.CloseFigure();
+            using var fill = new SolidBrush(Color.FromArgb(alpha, AntigravityTint));
+            graphics.FillPath(fill, path);
+            return;
+        }
+
+        path.AddBezier(At(1.6f, 13), At(5.2f, 12.6f), At(5.4f, 2.2f), At(7.5f, 2.2f));
+        path.AddBezier(At(7.5f, 2.2f), At(9.6f, 2.2f), At(9.8f, 12.6f), At(13.4f, 13));
+        using var pen = new Pen(Color.FromArgb(alpha, AntigravityTint), Math.Max(1.2f, size * 0.127f)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        graphics.DrawPath(pen, path);
     }
 
     private static float MeasureText(Graphics graphics, string text, Font font) =>

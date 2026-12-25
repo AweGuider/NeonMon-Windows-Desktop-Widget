@@ -208,8 +208,10 @@ internal sealed partial class MetricsBridge : IDisposable
         return new
         {
             capturedAt = now,
-            claude = Provider(snapshot.Claude),
-            codex = Provider(snapshot.Codex),
+            claude = Provider(snapshot[QuotaProvider.Claude]),
+            codex = Provider(snapshot[QuotaProvider.Codex]),
+            antigravityGemini = Provider(snapshot[QuotaProvider.Gemini]),
+            antigravityClaudeGpt = Provider(snapshot[QuotaProvider.ClaudeGpt]),
             claudeEndpointRequests = snapshot.ClaudeEndpointRequests,
             claudeEndpointStatus = snapshot.ClaudeEndpointStatus
         };

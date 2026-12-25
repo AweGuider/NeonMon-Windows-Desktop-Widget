@@ -101,6 +101,12 @@ internal static class Program
 
         using var context = new NeonMonContext(settings, settingsStore, telemetry, quota, bridge, updates, crashes);
 
+        if (rendering && int.TryParse(ArgumentValue(args, "--rows"), out var previewRows) && settings.Quota is { } rowsQuota)
+        {
+            rowsQuota.ShowGemini = previewRows > 2;
+            rowsQuota.ShowClaudeGpt = previewRows > 3;
+        }
+
         if (settingsPreviewIndex >= 0 && settingsPreviewIndex + 1 < args.Length)
         {
             var pageName = settingsPreviewIndex + 2 < args.Length ? args[settingsPreviewIndex + 2] : "General";
@@ -195,8 +201,15 @@ internal static class Program
 
         if (Enum.TryParse<QuotaProvider>(ArgumentValue(args, "--provider"), true, out var onlyProvider) && settings.Quota is { } previewQuota)
         {
-            previewQuota.ShowClaude = onlyProvider == QuotaProvider.Claude;
-            previewQuota.ShowCodex = onlyProvider == QuotaProvider.Codex;
+            foreach (var provider in QuotaProviders.All)
+            {
+                previewQuota.SetShown(provider, provider == onlyProvider);
+            }
+        }
+
+        if (rendering && Enum.TryParse<HiddenTabStyle>(ArgumentValue(args, "--tab"), true, out var previewTab) && settings.Quota is { } tabQuota)
+        {
+            tabQuota.HiddenTab = previewTab;
         }
 
         if (rendering && Enum.TryParse<MinMaxGoal>(ArgumentValue(args, "--goal"), true, out var previewGoal) && settings.Quota is { } goalQuota)
@@ -363,6 +376,11 @@ internal static class Program
                     return 23;
                 }
 
+                if (!SelfTestAntigravity() || !SelfTestClaudeAccounts())
+                {
+                    return 25;
+                }
+
                 if (!(CliVersions.IsNewer("2.1.323", "2.1.310") && CliVersions.IsNewer("0.169.0", "0.130.0-alpha.5")
                       && CliVersions.IsNewer("1.0.0", "1.0.0-beta") && !CliVersions.IsNewer("1.0.0", "1.0.0")
                       && !CliVersions.IsNewer("0.167.2", "0.169.0") && !CliVersions.IsNewer("unknown", "1.0.0")
@@ -384,7 +402,8 @@ internal static class Program
 
                 return document.RootElement.TryGetProperty("cpuPercent", out _)
                     && quotaDocument.RootElement.TryGetProperty("claude", out _)
-                    && quotaDocument.RootElement.TryGetProperty("codex", out _) ? 0 : 3;
+                    && quotaDocument.RootElement.TryGetProperty("codex", out _)
+                    && quotaDocument.RootElement.TryGetProperty("antigravityGemini", out _) ? 0 : 3;
             }
             catch
             {
@@ -460,7 +479,8 @@ internal static class Program
             FollowMouse = true,
             BackgroundOpacity = 100,
             ClaudeCliDirectory = @"C:\Users\you\Projects",
-            CodexCliDirectory = @"C:\Users\you"
+            CodexCliDirectory = @"C:\Users\you",
+            AntigravityCliDirectory = @"C:\Users\you"
         },
         Notes = new NotesSettings { Enabled = true, FollowMouse = true, BackgroundOpacity = 100 },
         Focus = new FocusSettings { Enabled = true, FollowMouse = true, BackgroundOpacity = 100 }
@@ -627,7 +647,7 @@ internal static class Program
         if (useSample)
         {
             CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-            context.QuotaForm.SetCliAvailability(true, true);
+            context.QuotaForm.SetCliAvailability(QuotaProviders.All.ToHashSet());
             var now = TelemetrySnapshot.Sample.CapturedAt;
             context.QuotaForm.Clock = () => now;
             context.QuotaForm.TimeZone = TimeZoneInfo.Utc;
@@ -660,7 +680,7 @@ internal static class Program
             HtmlBridgeAllowedOrigins = [$"https://{marker}.example"],
             PeekDrives = [marker],
             TooltipSize = TooltipSize.Large,
-            Quota = (QuotaSettings)Planted(new QuotaSettings { ClaudeCliDirectory = path, CodexCliDirectory = path }),
+            Quota = (QuotaSettings)Planted(new QuotaSettings { ClaudeCliDirectory = path, CodexCliDirectory = path, AntigravityCliDirectory = path }),
             Notes = (NotesSettings)Planted(new NotesSettings()),
             Launcher = (LauncherSettings)Planted(new LauncherSettings
             {
@@ -675,6 +695,7 @@ internal static class Program
         {
             Provider = QuotaProvider.Codex,
             Plan = marker,
+            Account = marker,
             Source = marker,
             FiveHour = new QuotaWindow(73.219, DateTimeOffset.Now, 300),
             ResetCredits = [new ResetCredit(null, marker)],
@@ -696,8 +717,9 @@ internal static class Program
                 UpdatedFrom = "0.0.1",
                 PreviousEndedCleanly = false,
                 Settings = settings,
-                Quota = new QuotaSnapshot(quota with { Provider = QuotaProvider.Claude }, quota),
-                Setup = new CliSetupStatus(install, install, path, path, path, true, true, new ClaudeStatusLine(ClaudeStatusLineState.Other, path))
+                Quota = new QuotaSnapshot([.. QuotaProviders.All.Select(provider => quota with { Provider = provider })]),
+                Setup = new CliSetupStatus(install, install, path, path, path, true, true, new StatusLineSetting(StatusLineState.Other, path),
+                    install, true, new StatusLineSetting(StatusLineState.Other, path))
             });
             var text = DiagnosticReport.ToText(sections);
             var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -1204,19 +1226,20 @@ internal static class Program
             const string original = """{ "model": "opus", "env": { "A": "b<c>" }, "statusLine": { "type": "command", "command": "other" } }""";
             File.WriteAllText(settings, original);
             const string command = "node \"C:/NeonMon/tools/neonmon-statusline.js\"";
-            var connected = ClaudeStatusLineConfig.Connect(command, settings) is null;
+            var claude = StatusLineConfig.Claude.At(settings);
+            var connected = claude.Connect(command) is null;
             using var written = JsonDocument.Parse(File.ReadAllText(settings));
             var root = written.RootElement;
             var kept = root.GetProperty("model").GetString() == "opus" && root.GetProperty("env").GetProperty("A").GetString() == "b<c>"
                 && File.ReadAllText(settings).Contains("b<c>");
             var replaced = root.GetProperty("statusLine").GetProperty("command").GetString() == command
-                && ClaudeStatusLineConfig.Read(command, settings).State == ClaudeStatusLineState.NeonMon;
-            var backedUp = File.ReadAllText(settings + ClaudeStatusLineConfig.BackupSuffix) == original;
+                && claude.Read(command).State == StatusLineState.NeonMon;
+            var backedUp = File.ReadAllText(settings + StatusLineConfig.BackupSuffix) == original;
 
             var commented = Path.Combine(folder, "commented.json");
             const string withComment = "{ // mine\n \"model\": \"opus\" }";
             File.WriteAllText(commented, withComment);
-            var refused = ClaudeStatusLineConfig.Connect(command, commented) is not null && File.ReadAllText(commented) == withComment;
+            var refused = StatusLineConfig.Claude.At(commented).Connect(command) is not null && File.ReadAllText(commented) == withComment;
             return connected && kept && replaced && backedUp && refused;
         }
         catch
@@ -1235,24 +1258,71 @@ internal static class Program
         }
     }
 
-    // --setup none: no CLI found; claude: Claude CLI missing; statusline: Claude CLI found but its status line not connected.
+    // --setup none: no CLI found; claude: Claude CLI missing; statusline: Claude CLI found but its status line not connected;
+    // agy, agyline, agynew: the same steps for Antigravity, then connected without limits yet; untouched: no prompt sent yet;
+    // account: Claude signed in to another account; low: every limit running low; stale: old Antigravity limits.
     private static void PrepareSetupPreview(NeonMonContext context, string? setup)
     {
         var sample = QuotaSnapshot.Sample(TelemetrySnapshot.Sample.CapturedAt);
+        var all = QuotaProviders.All.ToHashSet();
         var noClaude = new ProviderQuota { Provider = QuotaProvider.Claude };
+        var noAntigravity = new QuotaSnapshot([.. sample.Providers.Where(quota => !quota.Provider.IsAntigravity())]);
+        ProviderQuota Used(QuotaProvider provider, double fiveHour, double weekly) => sample[provider] with
+        {
+            FiveHour = sample[provider].FiveHour! with { UsedPercent = fiveHour },
+            Weekly = sample[provider].Weekly! with { UsedPercent = weekly }
+        };
         switch (setup?.ToLowerInvariant())
         {
             case "none":
-                context.QuotaForm.SetCliAvailability(false, false);
-                context.QuotaForm.SetSnapshot(new QuotaSnapshot(noClaude, new ProviderQuota { Provider = QuotaProvider.Codex }));
+                context.QuotaForm.SetCliAvailability(new HashSet<QuotaProvider>());
+                context.QuotaForm.SetSnapshot(QuotaSnapshot.Empty);
                 break;
             case "claude":
-                context.QuotaForm.SetCliAvailability(false, true);
-                context.QuotaForm.SetSnapshot(sample with { Claude = noClaude });
+                context.QuotaForm.SetCliAvailability(all.Where(provider => provider != QuotaProvider.Claude).ToHashSet());
+                context.QuotaForm.SetSnapshot(sample.With(noClaude));
                 break;
             case "statusline":
-                context.QuotaForm.SetCliAvailability(true, true, claudeStatusLine: false);
-                context.QuotaForm.SetSnapshot(sample with { Claude = noClaude });
+                context.QuotaForm.SetCliAvailability(all, claudeStatusLine: false);
+                context.QuotaForm.SetSnapshot(sample.With(noClaude));
+                break;
+            case "agy":
+                context.QuotaForm.SetCliAvailability(all.Where(provider => !provider.IsAntigravity()).ToHashSet());
+                context.QuotaForm.SetSnapshot(noAntigravity);
+                break;
+            case "agyline":
+                context.QuotaForm.SetCliAvailability(all, antigravityStatusLine: false);
+                context.QuotaForm.SetSnapshot(noAntigravity);
+                break;
+            case "agynew":
+                context.QuotaForm.SetSnapshot(noAntigravity);
+                break;
+            case "untouched":
+                foreach (var provider in all.Where(provider => provider.IsAntigravity()))
+                {
+                    sample = sample.With(sample[provider] with
+                    {
+                        FiveHour = new QuotaWindow(0, null, 300) { NotStarted = true },
+                        Weekly = new QuotaWindow(0, null, 10080) { NotStarted = true }
+                    });
+                }
+
+                context.QuotaForm.SetSnapshot(sample);
+                break;
+            case "account":
+                context.QuotaForm.SetSnapshot(sample.With(noClaude with { Account = "sample", SwitchedAccount = true }));
+                break;
+            case "low":
+                context.QuotaForm.SetSnapshot(sample.With(Used(QuotaProvider.Claude, 92, 69)).With(Used(QuotaProvider.Codex, 100, 56))
+                    .With(Used(QuotaProvider.Gemini, 48, 82)).With(Used(QuotaProvider.ClaudeGpt, 78, 39)));
+                break;
+            case "stale":
+                foreach (var provider in all.Where(provider => provider.IsAntigravity()))
+                {
+                    sample = sample.With(sample[provider] with { CapturedAt = TelemetrySnapshot.Sample.CapturedAt.AddHours(-3) });
+                }
+
+                context.QuotaForm.SetSnapshot(sample);
                 break;
         }
     }
@@ -1290,6 +1360,102 @@ internal static class Program
 
         var snapshot = quota.RefreshAllAsync().GetAwaiter().GetResult();
         return parsedCorrectly && snapshot.ClaudeEndpointRequests == 0;
+    }
+
+    // Limits as agy 1.6.1 reported them, with made-up numbers and none of the account fields.
+    private static bool SelfTestAntigravity()
+    {
+        IReadOnlyList<ProviderQuota> Parse(string quota)
+        {
+            using var document = JsonDocument.Parse($$"""{"savedAt":"2026-12-25T15:35:39Z","version":"1.6.1","plan":"Google AI Pro","quota":{{quota}}}""");
+            return AntigravityStatuslineReader.Parse(document.RootElement);
+        }
+
+        var inUse = Parse("""
+            {"gemini-weekly":{"remaining_fraction":0.88,"reset_time":"2026-12-28T12:35:39Z"},
+             "gemini-5h":{"remaining_fraction":0.64,"reset_time":"2026-12-25T17:45:39Z"},
+             "3p-weekly":{"remaining_fraction":0.52,"reset_time":"2026-12-29T13:35:39Z"},
+             "3p-5h":{"remaining_fraction":0,"reset_time":"2026-12-25T17:10:39Z"}}
+            """);
+        var readsBoth = inUse is [{ Provider: QuotaProvider.Gemini } gemini, { Provider: QuotaProvider.ClaudeGpt } others]
+            && Math.Abs(gemini.FiveHour!.UsedPercent - 36) < 0.001 && Math.Abs(gemini.Weekly!.UsedPercent - 12) < 0.001
+            && gemini.FiveHour.ResetsAt == new DateTimeOffset(2026, 12, 25, 17, 45, 39, TimeSpan.Zero) && !gemini.FiveHour.NotStarted
+            && gemini.Plan == "Pro" && others.Plan == "Pro"
+            && others.FiveHour is { UsedPercent: 100, WindowMinutes: 300 } && others.Weekly is { WindowMinutes: 10080 };
+
+        // The 5-hour window is untouched, so its reset time only moves along; the weekly one is running at 100% left.
+        var untouched = Parse("""
+            {"gemini-weekly":{"remaining_fraction":1,"reset_time":"2026-12-25T20:47:39Z"},
+             "gemini-5h":{"remaining_fraction":1,"reset_time":"2026-12-25T20:35:39Z"},
+             "3p-weekly":{"remaining_fraction":1},"3p-5h":{"remaining_fraction":1}}
+            """);
+        var knowsUntouched = untouched is [var idle, var never]
+            && idle.FiveHour is { NotStarted: true, ResetsAt: null } && idle.Weekly is { NotStarted: false, ResetsAt: not null }
+            && never.FiveHour is { NotStarted: true } && never.Weekly is { NotStarted: true };
+
+        // An untouched week must never be filed as a finished one.
+        var history = new QuotaHistory();
+        var now = new DateTimeOffset(2026, 12, 25, 15, 40, 0, TimeSpan.Zero);
+        history.Observe(new QuotaSnapshot(inUse), now, TimeZoneInfo.Utc);
+        for (var day = 5; day < 9; day++)
+        {
+            history.Observe(new QuotaSnapshot(untouched.Select(quota => quota with
+            {
+                CapturedAt = now.AddDays(day), Weekly = new QuotaWindow(0, null, 10080) { NotStarted = true }
+            }).ToList()), now.AddDays(day), TimeZoneInfo.Utc);
+        }
+
+        var noFalseWeeks = history.Gemini.Weeks.Count == 0 && !history.ResultsUnseen && history.Gemini.WeekUsed is > 11.9 and < 12.1;
+        var ignoresUnknown = Parse("""{"other-5h":{"remaining_fraction":0.5}}""").Count == 0
+            && Parse("""{"gemini-5h":{"remaining_amount":12}}""").Count == 0 && Parse("null").Count == 0;
+
+        var folder = Path.Combine(Path.GetTempPath(), $"neonmon-selftest-{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(folder);
+            var config = StatusLineConfig.Antigravity.At(Path.Combine(folder, "settings.json"));
+            File.WriteAllText(config.SettingsPath, """{ "trustedWorkspaces": ["C:/work"] }""");
+            var connected = config.Connect("node \"C:/NeonMon/tools/neonmon-agy-statusline.js\"") is null;
+            using var written = JsonDocument.Parse(File.ReadAllText(config.SettingsPath));
+            var keepsBuiltIn = written.RootElement.GetProperty("statusLine").GetProperty("stack_with_default").GetBoolean()
+                && written.RootElement.GetProperty("trustedWorkspaces").GetArrayLength() == 1;
+            return readsBoth && knowsUntouched && noFalseWeeks && ignoresUnknown && connected && keepsBuiltIn;
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    // Each Claude account keeps its own weeks, history from before accounts were told apart is kept, and old files load.
+    private static bool SelfTestClaudeAccounts()
+    {
+        var now = new DateTimeOffset(2026, 12, 25, 12, 0, 0, TimeSpan.Zero);
+        QuotaSnapshot Claude(string? account, double used, DateTimeOffset at, double daysLeft) => new([new ProviderQuota
+        {
+            Provider = QuotaProvider.Claude,
+            Account = account,
+            Weekly = new QuotaWindow(used, now.AddDays(daysLeft), 10080),
+            CapturedAt = at
+        }]);
+
+        var history = JsonSerializer.Deserialize<QuotaHistory>(
+            """{"Claude":{"Weeks":[{"EndedAt":"2026-12-20T12:00:00+00:00","Used":88}]},"Codex":{"Backfilled":true},"ResultsUnseen":false}""")!;
+        history.Observe(Claude(null, 10, now, 2), now, TimeZoneInfo.Utc);
+        history.Observe(Claude("first", 20, now, 2), now, TimeZoneInfo.Utc);
+        var adopted = history is { ClaudeAccount: "first", Claude.Weeks.Count: 1, Codex.Backfilled: true, OtherClaudeAccounts.Count: 0 };
+
+        // The second account's week ends later, which used to look like the first account's week had finished.
+        history.Observe(Claude("second", 55, now, 5), now, TimeZoneInfo.Utc);
+        var separate = history is { ClaudeAccount: "second", Claude.Weeks.Count: 0, ResultsUnseen: false } && history.Claude.WeekUsed == 55;
+
+        var reloaded = JsonSerializer.Deserialize<QuotaHistory>(JsonSerializer.Serialize(history))!;
+        reloaded.Observe(Claude("first", 30, now, 2), now, TimeZoneInfo.Utc);
+        var returned = reloaded is { ClaudeAccount: "first", Claude.Weeks.Count: 1, OtherClaudeAccounts.Count: 1, ResultsUnseen: false }
+            && reloaded.Claude.WeekUsed == 30 && reloaded.OtherClaudeAccounts["second"].WeekUsed == 55;
+
+        return adopted && separate && returned && ClaudeAccount.Hash("11111111-2222-3333-4444-555555555555") is { Length: 16 } hash
+            && !hash.Contains("1111", StringComparison.Ordinal);
     }
 
     private static bool SelfTestCodexMerge()

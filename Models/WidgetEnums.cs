@@ -39,7 +39,9 @@ internal enum FullscreenBehavior
 internal enum HiddenTabStyle
 {
     TwoLines,
-    OneLine
+    OneLine,
+    // Only changes the tab from three rows; one and two look like TwoLines.
+    Beads
 }
 
 internal enum MinMaxGoal

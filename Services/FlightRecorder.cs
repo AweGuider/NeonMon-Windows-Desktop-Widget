@@ -14,6 +14,7 @@ internal enum FlightSource
     CodexLog,
     ClaudeStatusline,
     ClaudeEndpoint,
+    Antigravity,
     Quota,
     Telemetry
 }

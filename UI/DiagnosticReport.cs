@@ -134,9 +134,11 @@ internal static class DiagnosticReport
             + (quota.CapturedAt is { } at ? $", {Span(now - at)} old" : "");
 
         return $"""
-            {Cli(QuotaProvider.Claude, inputs.Setup.Claude, inputs.Quota.Claude)}
-            {Cli(QuotaProvider.Codex, inputs.Setup.Codex, inputs.Quota.Codex)}
-            statusLine {inputs.Setup.StatusLine.State}, endpoint fallback {settings.ClaudeEndpointFallback}, requests {inputs.Quota.ClaudeEndpointRequests}
+            {Cli(QuotaProvider.Claude, inputs.Setup.Claude, inputs.Quota[QuotaProvider.Claude])}
+            {Cli(QuotaProvider.Codex, inputs.Setup.Codex, inputs.Quota[QuotaProvider.Codex])}
+            {Cli(QuotaProvider.Gemini, inputs.Setup.Antigravity, inputs.Quota[QuotaProvider.Gemini])}
+            {Cli(QuotaProvider.ClaudeGpt, inputs.Setup.Antigravity, inputs.Quota[QuotaProvider.ClaudeGpt])}
+            statusLine {inputs.Setup.StatusLine.State}, Antigravity statusLine {inputs.Setup.AntigravityStatusLine.State}, endpoint fallback {settings.ClaudeEndpointFallback}, requests {inputs.Quota.ClaudeEndpointRequests}
             Node {inputs.Setup.Node is not null}, npm {inputs.Setup.Npm is not null}, winget {inputs.Setup.Winget is not null}
             Codex app-server:
             {FlightRecorder.Events(FlightSource.Codex)}
@@ -146,12 +148,14 @@ internal static class DiagnosticReport
             {FlightRecorder.Events(FlightSource.ClaudeStatusline)}
             Claude endpoint:
             {FlightRecorder.Events(FlightSource.ClaudeEndpoint)}
+            Antigravity statusline:
+            {FlightRecorder.Events(FlightSource.Antigravity)}
             """;
     }
 
     private static string Source(string source) => source switch
     {
-        "app-server" or "session log" or "CLI statusline" or "usage endpoint" or "no data" => source,
+        "app-server" or "session log" or "CLI statusline" or "agy statusline" or "usage endpoint" or "no data" => source,
         _ => "other"
     };
 

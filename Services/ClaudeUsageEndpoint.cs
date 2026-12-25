@@ -67,6 +67,7 @@ internal sealed class ClaudeUsageEndpoint : IDisposable
             await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
             using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
             var quota = Parse(document.RootElement, credentials.Plan, DateTimeOffset.Now);
+            quota = quota is null ? null : quota with { Account = ClaudeAccount.Current() };
             Status = quota is null ? "usage endpoint format changed" : null;
             FlightRecorder.Add(FlightSource.ClaudeEndpoint, quota is null ? FlightCode.FormatChanged : FlightCode.Ok);
             return quota;

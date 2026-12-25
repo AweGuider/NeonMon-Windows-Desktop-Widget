@@ -12,21 +12,26 @@ internal sealed record CliSetupStatus(
     string? Winget,
     bool ClaudeSignedIn,
     bool CodexSignedIn,
-    ClaudeStatusLine StatusLine)
+    StatusLineSetting StatusLine,
+    CliInstall? Antigravity,
+    bool AntigravitySignedIn,
+    StatusLineSetting AntigravityStatusLine)
 {
     public static CliSetupStatus Unknown { get; } =
-        new(null, null, null, null, null, false, false, new ClaudeStatusLine(ClaudeStatusLineState.Unknown, null));
+        new(null, null, null, null, null, false, false, StatusLineSetting.Unknown, null, false, StatusLineSetting.Unknown);
 
-    // statusLine is null when Claude's settings were not read this time; the previous reading is kept.
-    public static CliSetupStatus Detect(QuotaSnapshot quota, ClaudeStatusLine statusLine) => new(
+    public static CliSetupStatus Detect(QuotaSnapshot quota, StatusLineSetting statusLine, StatusLineSetting antigravityStatusLine) => new(
         CliLocator.FindClaude(),
         CliLocator.FindCodex(),
         CliLocator.FindNode(),
         CliLocator.FindNpm(),
         CliLocator.FindWinget(),
-        quota.Claude.HasData,
-        quota.Codex.HasData,
-        statusLine);
+        quota[QuotaProvider.Claude].HasData,
+        quota[QuotaProvider.Codex].HasData,
+        statusLine,
+        CliLocator.FindAntigravity(),
+        quota.Providers.Any(provider => provider.Provider.IsAntigravity() && provider.HasData),
+        antigravityStatusLine);
 
     public static CliSetupStatus Sample { get; } = new(
         new CliInstall(@"C:\Users\you\AppData\Local\Microsoft\WinGet\Links\claude.exe", CliSource.Winget),
@@ -36,7 +41,17 @@ internal sealed record CliSetupStatus(
         @"C:\Users\you\AppData\Local\Microsoft\WindowsApps\winget.exe",
         ClaudeSignedIn: true,
         CodexSignedIn: false,
-        new ClaudeStatusLine(ClaudeStatusLineState.NotSet, null));
+        new StatusLineSetting(StatusLineState.NotSet, null),
+        new CliInstall(@"C:\Users\you\AppData\Local\agy\bin\agy.exe", CliSource.VendorInstaller),
+        AntigravitySignedIn: false,
+        new StatusLineSetting(StatusLineState.NotSet, null));
+
+    public IReadOnlySet<QuotaProvider> Installed => QuotaProviders.All.Where(provider => (provider switch
+    {
+        QuotaProvider.Claude => Claude,
+        QuotaProvider.Codex => Codex,
+        _ => Antigravity
+    }) is not null).ToHashSet();
 }
 
 // Every command runs its tool by full path, so PowerShell never resolves a blocked .ps1 shim, and is only offered
@@ -45,7 +60,12 @@ internal static class CliSetup
 {
     public const string NodeWingetId = "OpenJS.NodeJS.LTS";
 
-    public static string WingetId(QuotaProvider provider) => provider == QuotaProvider.Claude ? "Anthropic.ClaudeCode" : "OpenAI.Codex";
+    public static string WingetId(QuotaProvider provider) => provider switch
+    {
+        QuotaProvider.Claude => "Anthropic.ClaudeCode",
+        QuotaProvider.Codex => "OpenAI.Codex",
+        _ => "Google.AntigravityCLI"
+    };
 
     public static string? InstallCommand(CliSetupStatus status, string wingetId) =>
         status.Winget is { } winget ? CliLauncher.Invoke(winget, $"install --exact --id {wingetId}") : null;
@@ -57,7 +77,8 @@ internal static class CliSetup
         ("Claude · Anthropic installer", "irm https://claude.ai/install.ps1 | iex", false),
         ("Claude · npm", "npm.cmd install -g @anthropic-ai/claude-code", true),
         ("Codex · OpenAI installer", "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"", false),
-        ("Codex · npm", "npm.cmd install -g @openai/codex", true)
+        ("Codex · npm", "npm.cmd install -g @openai/codex", true),
+        ("Antigravity · Google installer", "irm https://antigravity.google/cli/install.ps1 | iex", false)
     ];
 
     // Null when NeonMon has no safe one-click update for this install on this PC.
@@ -66,6 +87,7 @@ internal static class CliSetup
         var package = provider == QuotaProvider.Claude ? "@anthropic-ai/claude-code" : "@openai/codex";
         return (provider, install.Source) switch
         {
+            (QuotaProvider.Gemini or QuotaProvider.ClaudeGpt, not CliSource.Winget) => null,
             (_, CliSource.Winget) when status.Winget is { } winget =>
                 CliLauncher.Invoke(winget, $"upgrade --exact --id {WingetId(provider)}"),
             (_, CliSource.Npm) when status.Npm is { } npm => CliLauncher.Invoke(npm, $"install -g {package}@latest"),
@@ -99,7 +121,8 @@ internal static class CliSetup
     {
         CliSource.Winget => "winget",
         CliSource.Npm => "npm",
-        CliSource.VendorInstaller => provider == QuotaProvider.Claude ? "Anthropic's installer" : "OpenAI's installer",
+        CliSource.VendorInstaller when provider == QuotaProvider.Claude => "Anthropic's installer",
+        CliSource.VendorInstaller => provider == QuotaProvider.Codex ? "OpenAI's installer" : "Google's installer",
         CliSource.CodexApp => "the Codex app",
         _ => Path.GetFileName(install.Path)
     };
@@ -112,6 +135,7 @@ internal static class CliSetup
         CliSource.Npm when !canUpdate => "Installed with npm, which isn't found to update it.",
         CliSource.Npm => "Installed with npm.",
         CliSource.VendorInstaller when provider == QuotaProvider.Claude => "Installed with Anthropic's installer.",
+        CliSource.VendorInstaller when provider.IsAntigravity() => "Installed with Google's installer, which keeps it updated.",
         CliSource.VendorInstaller => "Installed with OpenAI's installer.",
         CliSource.CodexApp => "Comes with the Codex app, which keeps it updated.",
         _ => $"Found {Path.GetFileName(install.Path)}."

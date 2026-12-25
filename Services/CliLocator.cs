@@ -11,7 +11,7 @@ internal enum CliSource
 
 internal sealed record CliInstall(string Path, CliSource Source);
 
-// Finds the Claude and Codex CLIs and Node.js. NeonMon's own PATH is a copy taken when it started, so a CLI installed
+// Finds the Claude, Codex and Antigravity CLIs and Node.js. NeonMon's own PATH is a copy taken when it started, so a CLI installed
 // since then is only found through the PATH saved in the registry or the folders each installer uses.
 internal static class CliLocator
 {
@@ -98,6 +98,13 @@ internal static class CliLocator
         return newest is null ? null : new CliInstall(newest, SourceOf(newest));
     }
 
+    public static CliInstall? FindAntigravity() =>
+        SearchDirectories().Concat([Path.Combine(Local, "agy", "bin"), WingetLinks])
+            .Select(directory => Exists(directory, "agy.exe"))
+            .FirstOrDefault(path => path is not null) is { } found
+            ? new CliInstall(found, SourceOf(found))
+            : null;
+
     public static string? FindNode() => FindOnPath("node.exe", NodeFolder);
 
     // npm.cmd, never bare "npm": PowerShell would pick npm.ps1, which the default execution policy blocks.
@@ -128,7 +135,7 @@ internal static class CliLocator
             return CliSource.Npm;
         }
 
-        if (Under(Profile, ".local", "bin") || Under(Local, "Programs", "OpenAI", "Codex"))
+        if (Under(Profile, ".local", "bin") || Under(Local, "Programs", "OpenAI", "Codex") || Under(Local, "agy"))
         {
             return CliSource.VendorInstaller;
         }

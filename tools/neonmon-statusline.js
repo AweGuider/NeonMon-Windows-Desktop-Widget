@@ -1,7 +1,9 @@
 // Claude Code statusLine command for NeonMon.
 // Saves the plan rate limits Claude Code passes to the status line so NeonMon can show them.
 // Local only: no network access, no credentials, no model calls.
+const crypto = require('crypto');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const target = path.join(process.env.LOCALAPPDATA || '.', 'NeonMon', 'claude-statusline.json');
@@ -14,9 +16,10 @@ process.stdin.on('end', () => {
   try { payload = JSON.parse(input); } catch {}
 
   const limits = payload && payload.rate_limits;
-  if (limits) {
-    try { save(payload); } catch {}
-  }
+  try {
+    if (limits) save(payload);
+    else noteSignIn();
+  } catch {}
 
   process.stdout.write(format(limits));
 });
@@ -27,6 +30,8 @@ process.stdin.on('end', () => {
 // an early reset wins, and readings from different accounts are not mixed when one session holds both windows.
 // Sessions never seen fresh only count while none was, merged the old way: a later resets_at wins, within one
 // window the higher usage wins. Windows that have already reset are kept: NeonMon shows them as fully available.
+// The signed-in account is kept only as a one-way hash, so NeonMon can keep each account's history apart and tell
+// when the saved limits belong to an account that signed out. The account id and the email are never saved.
 const forgetAfterMs = 24 * 60 * 60 * 1000;
 const seenStepMs = 60 * 60 * 1000;
 
@@ -40,17 +45,21 @@ function save(payload) {
     if (session && now - session.seenAt < forgetAfterMs) sessions[id] = session;
   }
 
+  const signedIn = account();
   const id = String(payload.session_id || 'unknown');
   const incoming = windows(payload.rate_limits);
   const api = payload.cost && typeof payload.cost.total_api_duration_ms === 'number'
     ? payload.cost.total_api_duration_ms : null;
   const previous = sessions[id];
-  const fresh = previous != null && (
+  // Right after a switch, a session never seen before can only hold the new account's limits.
+  const switched = previous == null && signedIn != null && stored.account != null && stored.account !== signedIn;
+  const fresh = switched || (previous != null && (
     (api != null && previous.api != null && api > previous.api)
-    || Object.keys(incoming).some(name => !same(incoming[name], previous.limits[name])));
+    || Object.keys(incoming).some(name => !same(incoming[name], previous.limits[name]))));
   const session = {
     seenAt: previous && now - previous.seenAt < seenStepMs ? previous.seenAt : now,
     observedAt: fresh ? now : previous ? previous.observedAt : null,
+    account: fresh ? signedIn : previous && previous.account || null,
     api,
     limits: { ...(previous ? previous.limits : {}), ...incoming }
   };
@@ -59,25 +68,52 @@ function save(payload) {
   const carried = windows(stored.rate_limits);
   const merged = {};
   let current = false;
+  let owner = stored.account || null;
   for (const name of new Set([...Object.keys(carried), ...Object.values(sessions).flatMap(s => Object.keys(s.limits))])) {
     const [source, best] = choose(name, sessions, carried[name]);
     if (best) merged[name] = best;
+    if (source != null) owner = sessions[source].account;
     if (source === id && best.resets_at > now / 1000) current = true;
   }
 
   const changed = JSON.stringify(merged) !== JSON.stringify(carried)
-    || JSON.stringify(previous) !== JSON.stringify(session);
+    || JSON.stringify(previous) !== JSON.stringify(session)
+    || owner !== (stored.account || null) || signedIn !== (stored.signedIn || null);
   // A stale session neither changes the numbers nor refreshes savedAt.
   if (!current && !changed) return;
+  write({
+    savedAt: current || !stored.savedAt ? new Date(now).toISOString() : stored.savedAt,
+    version: payload.version || null,
+    account: owner,
+    signedIn,
+    rate_limits: merged,
+    sessions
+  });
+}
+
+// A session without limits yet still shows who is signed in.
+function noteSignIn() {
+  let stored = null;
+  try { stored = JSON.parse(fs.readFileSync(target, 'utf8')); } catch {}
+  const signedIn = account();
+  if (stored && stored.rate_limits && signedIn != null && signedIn !== stored.signedIn) write({ ...stored, signedIn });
+}
+
+function account() {
+  try {
+    const folder = process.env.CLAUDE_CONFIG_DIR || os.homedir();
+    const id = JSON.parse(fs.readFileSync(path.join(folder, '.claude.json'), 'utf8')).oauthAccount.accountUuid;
+    return id ? crypto.createHash('sha256').update('neonmon:' + id).digest('hex').slice(0, 16) : null;
+  } catch {
+    return null;
+  }
+}
+
+function write(data) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const temporary = `${target}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(temporary, JSON.stringify({
-      savedAt: current || !stored.savedAt ? new Date(now).toISOString() : stored.savedAt,
-      version: payload.version || null,
-      rate_limits: merged,
-      sessions
-    }));
+    fs.writeFileSync(temporary, JSON.stringify(data));
     fs.renameSync(temporary, target);
   } catch (error) {
     try { fs.unlinkSync(temporary); } catch {}

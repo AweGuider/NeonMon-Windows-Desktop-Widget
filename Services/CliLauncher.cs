@@ -14,6 +14,8 @@ internal static class CliLauncher
     public static string? CodexCommand() =>
         CodexAppServerReader.FindCodexExecutable() is { } executable ? Invoke(CodexEntrypoint(executable)) : null;
 
+    public static string? AntigravityCommand() => CliLocator.FindAntigravity() is { } antigravity ? Invoke(antigravity.Path) : null;
+
     // winget's codex.exe can be a hardlink to a package file with another name, and Codex refuses to start its
     // background server unless it runs under the name its package metadata gives.
     internal static string CodexEntrypoint(string executable)

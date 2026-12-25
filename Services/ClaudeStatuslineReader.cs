@@ -45,9 +45,19 @@ internal sealed class ClaudeStatuslineReader
                 return _latest;
             }
 
+            var account = QuotaJson.ReadString(root, "account");
+            var signedIn = QuotaJson.ReadString(root, "signedIn");
+            if (account is not null && signedIn is not null && account != signedIn)
+            {
+                _latest = new ProviderQuota { Provider = QuotaProvider.Claude, Account = signedIn, SwitchedAccount = true };
+                FlightRecorder.Add(FlightSource.ClaudeStatusline, FlightCode.Ok);
+                return _latest;
+            }
+
             _latest = new ProviderQuota
             {
                 Provider = QuotaProvider.Claude,
+                Account = account,
                 FiveHour = ReadWindow(limits, "five_hour", 300),
                 Weekly = ReadWindow(limits, "seven_day", 10080),
                 Source = "CLI statusline",

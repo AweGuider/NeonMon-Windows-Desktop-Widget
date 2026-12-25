@@ -147,7 +147,7 @@ internal sealed class NeonMonContext : ApplicationContext
         _quota.SnapshotUpdated += QuotaForm.PostSnapshot;
         QuotaForm.CliRequested += OpenCli;
         QuotaForm.SetupRequested += ShowSetup;
-        RefreshCliAvailability(readClaudeSettings: false);
+        RefreshCliAvailability(readCliSettings: false);
 
         _systemMenu = CreateMenu(SystemForm);
         _quotaMenu = CreateMenu(QuotaForm);
@@ -236,7 +236,7 @@ internal sealed class NeonMonContext : ApplicationContext
         _ = SystemForm.Handle;
         _ = QuotaForm.Handle;
         QuotaForm.SetSnapshot(_quota.RefreshLocal());
-        if (!QuotaForm.History.Codex.Backfilled)
+        if (!QuotaForm.History[QuotaProvider.Codex].Backfilled)
         {
             Task.Run(CodexSessionReader.ReadWeeklyHistory).ContinueWith(task => QuotaForm.ApplyCodexBackfill(task.Result),
                 TaskContinuationOptions.OnlyOnRanToCompletion);
@@ -950,6 +950,11 @@ internal sealed class NeonMonContext : ApplicationContext
                 stripItems.Add(CliItem(QuotaProvider.Codex, "Open Codex CLI"));
             }
 
+            if (ShowsAntigravity)
+            {
+                stripItems.Add(CliItem(QuotaProvider.Gemini, "Open Antigravity CLI"));
+            }
+
             var displayMenu = new ToolStripMenuItem("Show quota as");
             foreach (var display in Enum.GetValues<QuotaDisplay>())
             {
@@ -963,7 +968,12 @@ internal sealed class NeonMonContext : ApplicationContext
             var hiddenTabMenu = new ToolStripMenuItem("Hidden tab");
             foreach (var style in Enum.GetValues<HiddenTabStyle>())
             {
-                var label = style == HiddenTabStyle.TwoLines ? "Two lines (weekly + 5-hour)" : "One line (worst limit)";
+                var label = style switch
+                {
+                    HiddenTabStyle.TwoLines => "Two lines (weekly + 5-hour)",
+                    HiddenTabStyle.OneLine => "One line (worst limit)",
+                    _ => "Beads (from three rows)"
+                };
                 var item = new ToolStripMenuItem(label) { Checked = _quotaSettings.HiddenTab == style };
                 item.Click += (_, _) => SetHiddenTab(style);
                 hiddenTabMenu.DropDownItems.Add(item);
@@ -1135,7 +1145,8 @@ internal sealed class NeonMonContext : ApplicationContext
                 new SettingsPage("Display", QuotaDisplayRows()),
                 new SettingsPage("Min-max", MinMaxRows()),
                 new SettingsPage("Claude", ClaudeRows()),
-                new SettingsPage("Codex", CodexRows())),
+                new SettingsPage("Codex", CodexRows()),
+                new SettingsPage("Antigravity", AntigravityRows())),
             .. PulsePages(LauncherForm, [], new SettingsPage("Entries", LauncherRows())),
             .. PulsePages(NotesForm, [],
                 new SettingsPage("Notes", NotesRows())),
@@ -1501,8 +1512,10 @@ internal sealed class NeonMonContext : ApplicationContext
         new SectionRow("Values"),
         new ChoiceRow("Show quota as", ["Remaining", "Used"], () => (int)_quotaSettings.Display, index => SetQuotaDisplay((QuotaDisplay)index)),
         new SectionRow("Hidden tab"),
-        new ChoiceRow("Tab lines", ["Two lines", "One line"], () => (int)_quotaSettings.HiddenTab, index => SetHiddenTab((HiddenTabStyle)index),
-            "Two: weekly outside, 5-hour inside. One: the tighter limit."),
+        new ChoiceRow("Tab lines", ["Two lines", "One line", "Beads"], () => (int)_quotaSettings.HiddenTab, index => SetHiddenTab((HiddenTabStyle)index),
+            _quotaSettings.HiddenTab == HiddenTabStyle.Beads
+                ? "Ring: 5-hour. Line below: weekly. From three rows; fewer keep two lines."
+                : "Two: weekly outside, 5-hour inside. One: the tighter limit."),
         new SectionRow("Peek"),
         new ToggleRow("Reset time when low", () => _quotaSettings.PeekResetWhenLow, SetPeekResetWhenLow,
             "Adds the reset time at 10% or less, and always at 0%.")
@@ -1522,7 +1535,7 @@ internal sealed class NeonMonContext : ApplicationContext
         new ToggleRow("Daily quest", () => _quotaSettings.DailyQuest, on => UpdateQuota(() => _quotaSettings.DailyQuest = on),
             "Weekly left ÷ days to reset, set at midnight."),
         new ToggleRow("Quest-done ring", () => _quotaSettings.QuestDoneRing, on => UpdateQuota(() => _quotaSettings.QuestDoneRing = on),
-            "Lights the provider dot on the hidden tab for the rest of the day."),
+            "Lights the provider dot on the hidden tab for the rest of the day, with up to three rows."),
         new ToggleRow("Results tab", () => _quotaSettings.ResultsTab, on => UpdateQuota(() => _quotaSettings.ResultsTab = on),
             "Quota / Results switch in the header."),
         new ToggleRow("Last-day alert", () => _quotaSettings.WeeklyEndsSoonAlert, on => UpdateQuota(() => _quotaSettings.WeeklyEndsSoonAlert = on),
@@ -1532,7 +1545,8 @@ internal sealed class NeonMonContext : ApplicationContext
     private List<SettingsRow> ClaudeRows() =>
     [
         new ToggleRow("Show Claude", () => _quotaSettings.ShowClaude, on => SetProviderShown(QuotaProvider.Claude, on)),
-        new ActionRow("Status line data", StatusLineStatus, "Copy setting", CopyStatusLineSetting,
+        new ActionRow("Status line data", () => StatusLineAge(ClaudeStatuslineReader.FilePath), "Copy setting",
+            () => CopyStatusLineSetting(StatusLineConfig.Claude),
             "Claude Code sends limits through its status line. Needs Node.js."),
         new SectionRow("Advanced"),
         new ToggleRow("Live endpoint fallback", () => _quotaSettings.ClaudeEndpointFallback, SetClaudeEndpointFallback,
@@ -1547,6 +1561,20 @@ internal sealed class NeonMonContext : ApplicationContext
         new SectionRow("Advanced"),
         ActiveRefreshRow(QuotaProvider.Codex, "Limit reads while Codex is in use. Idle: every 45 min."),
         new ActionRow("CLI folder", () => _quotaSettings.CodexCliDirectory, "Browse", () => ChooseCliFolder(QuotaProvider.Codex))
+    ];
+
+    private bool ShowsAntigravity => _quotaSettings.ShowGemini || _quotaSettings.ShowClaudeGpt;
+
+    private List<SettingsRow> AntigravityRows() =>
+    [
+        new ToggleRow("Show Gemini limit", () => _quotaSettings.ShowGemini, on => SetProviderShown(QuotaProvider.Gemini, on)),
+        new ToggleRow("Show Claude and GPT limit", () => _quotaSettings.ShowClaudeGpt, on => SetProviderShown(QuotaProvider.ClaudeGpt, on),
+            "Antigravity's own second limit, shared by its Claude and GPT models."),
+        new ActionRow("Status line data", () => StatusLineAge(AntigravityStatuslineReader.FilePath), "Copy setting",
+            () => CopyStatusLineSetting(StatusLineConfig.Antigravity),
+            "The agy CLI sends limits while you use it. NeonMon never starts agy itself."),
+        new SectionRow("Advanced"),
+        new ActionRow("CLI folder", () => _quotaSettings.AntigravityCliDirectory, "Browse", () => ChooseCliFolder(QuotaProvider.Gemini))
     ];
 
     private static readonly Image CoffeeIcon = LoadAsset("coffee.png");
@@ -2418,14 +2446,14 @@ internal sealed class NeonMonContext : ApplicationContext
         SystemForm.PeekValuesChanged();
     }
 
-    private string StatusLineStatus()
+    private string StatusLineAge(string dataPath)
     {
         if (_sampleStatusLine is not null)
         {
             return _sampleStatusLine;
         }
 
-        var file = new FileInfo(ClaudeStatuslineReader.FilePath);
+        var file = new FileInfo(dataPath);
         if (!file.Exists)
         {
             return "no data yet";
@@ -2492,7 +2520,7 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private void SetPulseEnabled(WidgetForm form, bool enabled)
     {
-        if (ReferenceEquals(form, QuotaForm) && enabled && !_quotaSettings.ShowClaude && !_quotaSettings.ShowCodex)
+        if (ReferenceEquals(form, QuotaForm) && enabled && _quotaSettings.ShowsNone)
         {
             _quotaSettings.ShowClaude = true;
             _quotaSettings.ShowCodex = true;
@@ -2523,20 +2551,12 @@ internal sealed class NeonMonContext : ApplicationContext
         }
     }
 
-    // Hiding both providers turns the Quota pulse off; showing one again turns it back on.
+    // Hiding every provider turns the Quota pulse off; showing one again turns it back on.
     private void SetProviderShown(QuotaProvider provider, bool shown)
     {
-        if (provider == QuotaProvider.Claude)
-        {
-            _quotaSettings.ShowClaude = shown;
-        }
-        else
-        {
-            _quotaSettings.ShowCodex = shown;
-        }
-
+        _quotaSettings.SetShown(provider, shown);
         _quota.RequestRefresh();
-        if (!_quotaSettings.ShowClaude && !_quotaSettings.ShowCodex)
+        if (_quotaSettings.ShowsNone)
         {
             SetPulseEnabled(QuotaForm, false);
             return;
@@ -2563,29 +2583,29 @@ internal sealed class NeonMonContext : ApplicationContext
         return new ToolStripMenuItem(installed ? text : $"{text} (not installed)", null, (_, _) => OpenCli(provider)) { Enabled = installed };
     }
 
-    private static string? CliCommand(QuotaProvider provider) =>
-        provider == QuotaProvider.Claude ? CliLauncher.ClaudeCommand() : CliLauncher.CodexCommand();
+    private static string? CliCommand(QuotaProvider provider) => provider switch
+    {
+        QuotaProvider.Claude => CliLauncher.ClaudeCommand(),
+        QuotaProvider.Codex => CliLauncher.CodexCommand(),
+        _ => CliLauncher.AntigravityCommand()
+    };
 
-    // File-exists and registry reads only. Claude's settings.json is read when the Quota pulse reveals or Settings
+    // File-exists and registry reads only. The CLIs' settings.json files are read when the Quota pulse reveals or Settings
     // opens or regains focus, not at startup.
-    private void RefreshCliAvailability() => RefreshCliAvailability(readClaudeSettings: true);
+    private void RefreshCliAvailability() => RefreshCliAvailability(readCliSettings: true);
 
-    private void RefreshCliAvailability(bool readClaudeSettings)
+    private void RefreshCliAvailability(bool readCliSettings)
     {
         if (_sampleStatusLine is null)
         {
-            var statusLine = readClaudeSettings ? ClaudeStatusLineConfig.Read(StatusLineCommand()) : _setup.StatusLine;
-            _setup = CliSetupStatus.Detect(_quota.Latest, statusLine);
+            StatusLineSetting Line(StatusLineConfig config, StatusLineSetting last) => readCliSettings ? config.Read(config.Command()) : last;
+            _setup = CliSetupStatus.Detect(_quota.Latest, Line(StatusLineConfig.Claude, _setup.StatusLine),
+                Line(StatusLineConfig.Antigravity, _setup.AntigravityStatusLine));
         }
 
-        // Until settings.json has been read, the status line counts as connected so no hint flashes up.
-        QuotaForm.SetCliAvailability(_setup.Claude is not null, _setup.Codex is not null,
-            _setup.StatusLine.State is ClaudeStatusLineState.NeonMon or ClaudeStatusLineState.Unknown);
+        QuotaForm.SetCliAvailability(_setup.Installed, _setup.StatusLine.Connected, _setup.AntigravityStatusLine.Connected);
         _settingsForm?.Invalidate();
     }
-
-    private static string? StatusLineCommand() =>
-        ClaudeStatusLineConfig.ScriptPath() is { } script ? ClaudeStatusLineConfig.Command(script) : null;
 
     private void ShowSetup()
     {
@@ -2605,19 +2625,8 @@ internal sealed class NeonMonContext : ApplicationContext
             InstallStep(QuotaProvider.Claude, _setup.Claude)
         };
 
-        var statusLineDone = _setup.StatusLine.State == ClaudeStatusLineState.NeonMon;
-        var nodeDone = _setup.Node is not null;
-        var installNode = CliSetup.InstallCommand(_setup, CliSetup.NodeWingetId);
-        rows.Add(nodeDone || statusLineDone
-            ? new StepRow("Node.js", StepState.Done, "Runs NeonMon's status line script.")
-            : installNode is null
-                ? new StepRow("Node.js", StepState.Current, "Runs NeonMon's status line script. winget isn't available; install Node.js LTS yourself.")
-                : new StepRow("Node.js", StepState.Current, "Runs NeonMon's status line script. Opens a terminal with winget.", "Install Node.js",
-                    () => RunSetupCommand(CliSetup.FinishedScript(installNode, "Node.js installed. Next in Setup: connect the status line.", null))));
-        rows.Add(statusLineDone
-            ? new StepRow("Connect status line", StepState.Done, $"Connected · {StatusLineStatus()}")
-            : new StepRow("Connect status line", nodeDone ? StepState.Current : StepState.Pending,
-                "Adds NeonMon's status line to Claude Code's settings, after you confirm.", "Connect", ConnectStatusLine));
+        var statusLineDone = _setup.StatusLine.State == StatusLineState.NeonMon;
+        rows.AddRange(StatusLineSteps(statusLineDone, ClaudeStatuslineReader.FilePath, "Claude Code", () => ConnectStatusLine(StatusLineConfig.Claude)));
         rows.Add(SignInStep(QuotaProvider.Claude, _setup.Claude, _setup.ClaudeSignedIn && statusLineDone,
             "Run claude and sign in with your browser. Done once Claude limits arrive."));
 
@@ -2626,6 +2635,16 @@ internal sealed class NeonMonContext : ApplicationContext
         rows.Add(InstallStep(QuotaProvider.Codex, _setup.Codex));
         rows.Add(SignInStep(QuotaProvider.Codex, _setup.Codex, _setup.CodexSignedIn,
             "Run codex and choose Sign in with ChatGPT. Done once Codex limits arrive."));
+
+        if (ShowsAntigravity)
+        {
+            var connected = _setup.AntigravityStatusLine.State == StatusLineState.NeonMon;
+            rows.Add(new SectionRow("Antigravity"));
+            rows.Add(InstallStep(QuotaProvider.Gemini, _setup.Antigravity));
+            rows.AddRange(StatusLineSteps(connected, AntigravityStatuslineReader.FilePath, "Antigravity", () => ConnectStatusLine(StatusLineConfig.Antigravity)));
+            rows.Add(SignInStep(QuotaProvider.Gemini, _setup.Antigravity, _setup.AntigravitySignedIn && connected,
+                "Run agy and sign in with Google. Done once Antigravity limits arrive."));
+        }
 
         var showCommands = _showInstallCommands || _setup.Winget is null;
         rows.Add(new SectionRow("Other ways to install"));
@@ -2641,9 +2660,26 @@ internal sealed class NeonMonContext : ApplicationContext
         return rows;
     }
 
+    // Both status line scripts run on Node.js.
+    private IEnumerable<StepRow> StatusLineSteps(bool connected, string dataPath, string owner, Action connect)
+    {
+        var nodeDone = _setup.Node is not null;
+        var installNode = CliSetup.InstallCommand(_setup, CliSetup.NodeWingetId);
+        yield return nodeDone || connected
+            ? new StepRow("Node.js", StepState.Done, "Runs NeonMon's status line script.")
+            : installNode is null
+                ? new StepRow("Node.js", StepState.Current, "Runs NeonMon's status line script. winget isn't available; install Node.js LTS yourself.")
+                : new StepRow("Node.js", StepState.Current, "Runs NeonMon's status line script. Opens a terminal with winget.", "Install Node.js",
+                    () => RunSetupCommand(CliSetup.FinishedScript(installNode, "Node.js installed. Next in Setup: connect the status line.", null)));
+        yield return connected
+            ? new StepRow("Connect status line", StepState.Done, $"Connected · {StatusLineAge(dataPath)}")
+            : new StepRow("Connect status line", nodeDone ? StepState.Current : StepState.Pending,
+                $"Adds NeonMon's status line to {owner}'s settings, after you confirm.", "Connect", connect);
+    }
+
     private StepRow InstallStep(QuotaProvider provider, CliInstall? install)
     {
-        var name = provider == QuotaProvider.Claude ? "Claude" : "Codex";
+        var name = provider.CliName();
         if (install is null)
         {
             var wingetId = CliSetup.WingetId(provider);
@@ -2708,7 +2744,7 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private StepRow SignInStep(QuotaProvider provider, CliInstall? install, bool done, string hint)
     {
-        var name = provider == QuotaProvider.Claude ? "Claude" : "Codex";
+        var name = provider.CliName();
         return done ? new StepRow("Sign in", StepState.Done, "Signed in.")
             : install is null ? new StepRow("Sign in", StepState.Pending, hint)
             : new StepRow("Sign in", StepState.Current, hint, $"Open {name} CLI", () => OpenCli(provider));
@@ -2733,10 +2769,10 @@ internal sealed class NeonMonContext : ApplicationContext
         _tray.ShowBalloonTip(2500, "NeonMon", "Copied. Paste it into PowerShell.", ToolTipIcon.Info);
     }
 
-    private void ConnectStatusLine()
+    private void ConnectStatusLine(StatusLineConfig config)
     {
         RefreshCliAvailability();
-        if (StatusLineCommand() is not { } command)
+        if (config.Command() is not { } command)
         {
             ShowNotice("The status line script is missing next to NeonMon.exe.");
             return;
@@ -2748,22 +2784,22 @@ internal sealed class NeonMonContext : ApplicationContext
             return;
         }
 
-        var current = ClaudeStatusLineConfig.Read(command);
-        using var dialog = new StatusLineConfirmForm(ClaudeStatusLineConfig.SettingsPath,
-            current.State == ClaudeStatusLineState.Other ? current.Command : null, _trayIcon);
+        var current = config.Read(command);
+        using var dialog = new StatusLineConfirmForm(config.Name, config.SettingsPath,
+            current.State == StatusLineState.Other ? current.Command : null, _trayIcon);
         dialog.ShowDialog(_settingsForm);
         switch (dialog.Choice)
         {
             case StatusLineChoice.CopyInstead:
-                CopyStatusLineSetting();
+                CopyStatusLineSetting(config);
                 break;
-            case StatusLineChoice.Connect when ClaudeStatusLineConfig.Connect(command) is { } error:
+            case StatusLineChoice.Connect when config.Connect(command) is { } error:
                 ShowNotice(error);
                 break;
             case StatusLineChoice.Connect:
                 PlaySound(SoundCue.Success);
                 _noticeUrl = null;
-                _tray.ShowBalloonTip(4000, "NeonMon", "Connected. Claude limits arrive the next time you use the claude CLI.", ToolTipIcon.Info);
+                _tray.ShowBalloonTip(4000, "NeonMon", $"Connected. {config.Name} limits arrive the next time you use the {(config == StatusLineConfig.Claude ? "claude" : "agy")} CLI.", ToolTipIcon.Info);
                 break;
         }
 
@@ -2780,16 +2816,20 @@ internal sealed class NeonMonContext : ApplicationContext
 
     internal void SaveStatusLinePreview(string path, bool replacing)
     {
-        using var dialog = new StatusLineConfirmForm(@"C:\Users\you\.claude\settings.json", replacing ? "npx ccstatusline@latest" : null, _trayIcon);
+        using var dialog = new StatusLineConfirmForm("Claude", @"C:\Users\you\.claude\settings.json", replacing ? "npx ccstatusline@latest" : null, _trayIcon);
         dialog.SavePreview(path);
     }
 
-    private string CliDirectory(QuotaProvider provider) =>
-        provider == QuotaProvider.Claude ? _quotaSettings.ClaudeCliDirectory : _quotaSettings.CodexCliDirectory;
+    private string CliDirectory(QuotaProvider provider) => provider switch
+    {
+        QuotaProvider.Claude => _quotaSettings.ClaudeCliDirectory,
+        QuotaProvider.Codex => _quotaSettings.CodexCliDirectory,
+        _ => _quotaSettings.AntigravityCliDirectory
+    };
 
     private void ChooseCliFolder(QuotaProvider provider)
     {
-        var name = provider == QuotaProvider.Claude ? "Claude" : "Codex";
+        var name = provider.CliName();
         using var dialog = new FolderBrowserDialog
         {
             Description = $"Folder the {name} CLI opens in",
@@ -2801,13 +2841,11 @@ internal sealed class NeonMonContext : ApplicationContext
             return;
         }
 
-        if (provider == QuotaProvider.Claude)
+        switch (provider)
         {
-            _quotaSettings.ClaudeCliDirectory = dialog.SelectedPath;
-        }
-        else
-        {
-            _quotaSettings.CodexCliDirectory = dialog.SelectedPath;
+            case QuotaProvider.Claude: _quotaSettings.ClaudeCliDirectory = dialog.SelectedPath; break;
+            case QuotaProvider.Codex: _quotaSettings.CodexCliDirectory = dialog.SelectedPath; break;
+            default: _quotaSettings.AntigravityCliDirectory = dialog.SelectedPath; break;
         }
 
         SaveSettings();
@@ -2815,7 +2853,7 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private void OpenCli(QuotaProvider provider)
     {
-        var name = provider == QuotaProvider.Claude ? "Claude" : "Codex";
+        var name = provider.CliName();
         if (CliCommand(provider) is not { } command)
         {
             ShowNotice($"The {name} CLI is not installed.");
@@ -2953,18 +2991,17 @@ internal sealed class NeonMonContext : ApplicationContext
         }
     }
 
-    private void CopyStatusLineSetting()
+    private void CopyStatusLineSetting(StatusLineConfig config)
     {
-        if (StatusLineCommand() is not { } statusLine)
+        if (config.Command() is not { } command)
         {
             ShowNotice("The status line script is missing next to NeonMon.exe.");
             return;
         }
 
-        var command = statusLine.Replace("\"", "\\\"");
-        Clipboard.SetText($"\"statusLine\": {{ \"type\": \"command\", \"command\": \"{command}\" }}");
+        Clipboard.SetText(config.CopyText(command));
         _noticeUrl = null;
-        _tray.ShowBalloonTip(4000, "NeonMon", "Copied. Paste it into ~/.claude/settings.json. Needs Node.js.", ToolTipIcon.Info);
+        _tray.ShowBalloonTip(4000, "NeonMon", $"Copied. Paste it into {config.ShortPath}. Needs Node.js.", ToolTipIcon.Info);
     }
 
     private void ShowNotice(string text)

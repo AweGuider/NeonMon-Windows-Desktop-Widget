@@ -11,7 +11,7 @@ internal enum StatusLineChoice
     CopyInstead
 }
 
-// Asks before NeonMon edits Claude's settings.json, and shows the status line it would replace.
+// Asks before NeonMon edits a CLI's settings.json, and shows the status line it would replace.
 internal sealed class StatusLineConfirmForm : Form
 {
     private const int LogicalWidth = 460;
@@ -24,6 +24,7 @@ internal sealed class StatusLineConfirmForm : Form
     private static readonly Color Ice = Color.FromArgb(117, 241, 255);
     private static readonly Color Warning = Color.FromArgb(255, 173, 84);
 
+    private readonly string _title;
     private readonly string _settingsPath;
     private readonly string? _replaced;
     private readonly List<(RectangleF Area, StatusLineChoice Choice)> _buttons = [];
@@ -32,11 +33,12 @@ internal sealed class StatusLineConfirmForm : Form
     private Font _codeFont = null!;
     private RectangleF _hovered;
 
-    public StatusLineConfirmForm(string settingsPath, string? replaced, Icon icon)
+    public StatusLineConfirmForm(string cliName, string settingsPath, string? replaced, Icon icon)
     {
+        _title = $"Connect {cliName} status line";
         _settingsPath = settingsPath;
         _replaced = replaced;
-        Text = "Connect Claude status line";
+        Text = _title;
         Icon = icon;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -113,7 +115,7 @@ internal sealed class StatusLineConfirmForm : Form
         var left = Px(EdgePadding);
         var width = ClientSize.Width - 2 * left;
         var y = (float)Px(EdgePadding - 2);
-        DrawText(graphics, "Connect Claude status line", _titleFont, Foreground, new RectangleF(left, y, width, Px(22)));
+        DrawText(graphics, _title, _titleFont, Foreground, new RectangleF(left, y, width, Px(22)));
         y += Px(26);
         var body = $"NeonMon will add a statusLine entry to {ShortPath(_settingsPath)}. A copy is saved as settings.json.neonmon-backup first.";
         DrawText(graphics, body, _bodyFont, Muted, new RectangleF(left, y, width, Px(34)), wrap: true);

@@ -577,12 +577,15 @@ internal sealed class QuotaSettings : StripSettings
 {
     public bool ShowClaude { get; set; } = true;
     public bool ShowCodex { get; set; } = true;
+    public bool ShowGemini { get; set; }
+    public bool ShowClaudeGpt { get; set; }
     public bool ClaudeEndpointFallback { get; set; }
     public QuotaDisplay Display { get; set; } = QuotaDisplay.Remaining;
     public HiddenTabStyle HiddenTab { get; set; } = HiddenTabStyle.TwoLines;
     public bool PeekResetWhenLow { get; set; } = true;
     public string ClaudeCliDirectory { get; set; } = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     public string CodexCliDirectory { get; set; } = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    public string AntigravityCliDirectory { get; set; } = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     public int ClaudeActiveRefreshMinutes { get; set; } = DefaultClaudeActiveRefreshMinutes;
     public int CodexActiveRefreshMinutes { get; set; } = DefaultCodexActiveRefreshMinutes;
     public MinMaxGoal Goal { get; set; } = MinMaxGoal.MaxOut;
@@ -598,8 +601,27 @@ internal sealed class QuotaSettings : StripSettings
     public const int DefaultClaudeActiveRefreshMinutes = 5;
     public const int DefaultCodexActiveRefreshMinutes = 10;
 
-    // With both providers off the pulse is disabled, so a layout never has to draw zero providers.
-    public bool Shows(QuotaProvider provider) => (!ShowClaude && !ShowCodex) || (provider == QuotaProvider.Claude ? ShowClaude : ShowCodex);
+    public bool ShowsNone => !ShowClaude && !ShowCodex && !ShowGemini && !ShowClaudeGpt;
+
+    // With every provider off the pulse is disabled, so a layout never has to draw zero providers.
+    public bool Shows(QuotaProvider provider) => provider switch
+    {
+        QuotaProvider.Claude => ShowClaude || ShowsNone,
+        QuotaProvider.Codex => ShowCodex || ShowsNone,
+        QuotaProvider.Gemini => ShowGemini,
+        _ => ShowClaudeGpt
+    };
+
+    public void SetShown(QuotaProvider provider, bool shown)
+    {
+        switch (provider)
+        {
+            case QuotaProvider.Claude: ShowClaude = shown; break;
+            case QuotaProvider.Codex: ShowCodex = shown; break;
+            case QuotaProvider.Gemini: ShowGemini = shown; break;
+            default: ShowClaudeGpt = shown; break;
+        }
+    }
 
     public bool MaxingOut => Goal == MinMaxGoal.MaxOut;
 

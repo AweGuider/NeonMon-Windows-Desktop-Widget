@@ -7,27 +7,59 @@ internal sealed class QuotaHistory
 
     public ProviderHistory Claude { get; set; } = new();
     public ProviderHistory Codex { get; set; } = new();
+    public ProviderHistory Gemini { get; set; } = new();
+    public ProviderHistory ClaudeGpt { get; set; } = new();
     public bool ResultsUnseen { get; set; }
 
-    public ProviderHistory this[QuotaProvider provider] => provider == QuotaProvider.Claude ? Claude : Codex;
+    // Claude holds the history of this account; the others wait here until they sign in again.
+    public string? ClaudeAccount { get; set; }
+    public Dictionary<string, ProviderHistory> OtherClaudeAccounts { get; set; } = [];
+
+    public ProviderHistory this[QuotaProvider provider] => provider switch
+    {
+        QuotaProvider.Claude => Claude,
+        QuotaProvider.Codex => Codex,
+        QuotaProvider.Gemini => Gemini,
+        _ => ClaudeGpt
+    };
 
     // True when something changed that should be saved.
     public bool Observe(QuotaSnapshot snapshot, DateTimeOffset now, TimeZoneInfo zone)
     {
-        var claude = Claude.Observe(snapshot.Claude, now, zone, out var claudeWeekEnded);
-        var codex = Codex.Observe(snapshot.Codex, now, zone, out var codexWeekEnded);
-        if (claudeWeekEnded || codexWeekEnded)
+        var changed = FollowClaudeAccount(snapshot[QuotaProvider.Claude].Account);
+        foreach (var provider in QuotaProviders.All)
         {
-            ResultsUnseen = true;
+            changed |= this[provider].Observe(snapshot[provider], now, zone, out var weekEnded);
+            ResultsUnseen |= weekEnded;
         }
 
-        return claude || codex;
+        return changed;
+    }
+
+    private bool FollowClaudeAccount(string? account)
+    {
+        if (account is null || account == ClaudeAccount)
+        {
+            return false;
+        }
+
+        // History from before accounts were told apart belongs to the first account seen.
+        if (ClaudeAccount is not null)
+        {
+            OtherClaudeAccounts[ClaudeAccount] = Claude;
+            Claude = OtherClaudeAccounts.Remove(account, out var known) ? known : new ProviderHistory();
+        }
+
+        ClaudeAccount = account;
+        return true;
     }
 
     public static QuotaHistory Sample(QuotaSnapshot snapshot, DateTimeOffset now, TimeZoneInfo zone) => new()
     {
-        Claude = ProviderHistory.Sample(snapshot.Claude, now, zone, 88, 15, [true, true, false, true], [52, 78, 88, 47, 91, 98, 96, 97]),
-        Codex = ProviderHistory.Sample(snapshot.Codex, now, zone, 98, 16, [true, false, false, false], [35, 70, 31, 81, 55, 84, 62, 74]),
+        Claude = ProviderHistory.Sample(snapshot[QuotaProvider.Claude], now, zone, 88, 15, [true, true, false, true], [52, 78, 88, 47, 91, 98, 96, 97]),
+        Codex = ProviderHistory.Sample(snapshot[QuotaProvider.Codex], now, zone, 98, 16, [true, false, false, false], [35, 70, 31, 81, 55, 84, 62, 74]),
+        Gemini = ProviderHistory.Sample(snapshot[QuotaProvider.Gemini], now, zone, 100, 29, [false, false, true, false], [12, 0, 45, 38, 71, 26, 64, 58]),
+        ClaudeGpt = ProviderHistory.Sample(snapshot[QuotaProvider.ClaudeGpt], now, zone, 57, 13, [true, false, true, true], [20, 44, 60, 52, 83, 77, 90, 96]),
         ResultsUnseen = true
     };
 }
@@ -168,7 +200,7 @@ internal sealed class ProviderHistory
 
     public DailyQuest? Quest(ProviderQuota quota, DateTimeOffset now, TimeZoneInfo zone)
     {
-        if (quota.Weekly is not { } weekly || weekly.HasReset(now) || Day != LocalDate(now, zone))
+        if (quota.Weekly is not { NotStarted: false } weekly || weekly.HasReset(now) || Day != LocalDate(now, zone))
         {
             return null;
         }

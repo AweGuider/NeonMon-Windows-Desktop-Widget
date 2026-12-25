@@ -20,6 +20,7 @@ internal sealed class QuotaService : IDisposable
     private readonly Func<QuotaProvider, bool> _shown;
     private readonly ClaudeStatuslineReader _claude = new();
     private readonly ClaudeUsageEndpoint _claudeEndpoint = new();
+    private readonly AntigravityStatuslineReader _antigravity = new();
     private readonly CodexSessionReader _codexSession = new();
     private readonly CodexAppServerReader _codexAppServer = new();
     private readonly CancellationTokenSource _cancellation = new();
@@ -188,7 +189,8 @@ internal sealed class QuotaService : IDisposable
         }
 
         var now = DateTimeOffset.Now;
-        var current = Newest(_claude.Read(), _endpointQuota);
+        var statusline = _claude.Read();
+        var current = Newest(statusline, EndpointFor(statusline));
         var freshEnough = current?.CapturedAt is { } capturedAt && now - capturedAt < EndpointMaxAge(_active, _claudeActivity, now, _activeReadInterval(QuotaProvider.Claude));
         if (freshEnough || !_claudeEndpoint.CanRequest(now))
         {
@@ -207,8 +209,12 @@ internal sealed class QuotaService : IDisposable
         }
     }
 
+    // After an account switch the last endpoint reading can still belong to the account that signed out.
+    private ProviderQuota? EndpointFor(ProviderQuota? statusline) =>
+        statusline is { SwitchedAccount: true } && _endpointQuota?.Account != statusline.Account ? null : _endpointQuota;
+
     private static ProviderQuota? Newest(ProviderQuota? first, ProviderQuota? second) =>
-        first is null || (second is not null && second.CapturedAt > first.CapturedAt) ? second : first;
+        first is null || (second is not null && (first.CapturedAt is null || second.CapturedAt > first.CapturedAt)) ? second : first;
 
     private void Wake()
     {
@@ -304,10 +310,24 @@ internal sealed class QuotaService : IDisposable
 
     private QuotaSnapshot Compose(IReadOnlyList<ProviderQuota> sessions, ProviderQuota? statusline)
     {
-        var claude = _claudeEndpointEnabled() ? Newest(statusline, _endpointQuota) : statusline;
-        return new QuotaSnapshot(
-            claude ?? new ProviderQuota { Provider = QuotaProvider.Claude },
-            _shown(QuotaProvider.Codex) ? MergeCodex(sessions, _appServerQuota) : new ProviderQuota { Provider = QuotaProvider.Codex })
+        var claude = _claudeEndpointEnabled() ? Newest(statusline, EndpointFor(statusline)) : statusline;
+        var providers = new List<ProviderQuota>();
+        if (claude is not null)
+        {
+            providers.Add(claude);
+        }
+
+        if (_shown(QuotaProvider.Codex))
+        {
+            providers.Add(MergeCodex(sessions, _appServerQuota));
+        }
+
+        if (_shown(QuotaProvider.Gemini) || _shown(QuotaProvider.ClaudeGpt))
+        {
+            providers.AddRange(_antigravity.Read().Where(quota => _shown(quota.Provider)));
+        }
+
+        return new QuotaSnapshot(providers)
         {
             ClaudeEndpointRequests = _claudeEndpoint.RequestCount,
             ClaudeEndpointStatus = _claudeEndpointEnabled() ? _claudeEndpoint.Status : null

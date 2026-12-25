@@ -59,6 +59,32 @@ internal static class NotesStore
         }
     }
 
+    private const int KeptBackups = 5;
+
+    // A copy of the notes as they are now, kept before an import adds to them.
+    public static bool Backup(NotesData data) => Backup(data, Path.Combine(Path.GetDirectoryName(NotesPath)!, "backups"), DateTime.Now);
+
+    internal static bool Backup(NotesData data, string folder, DateTime now)
+    {
+        if (!Save(data, Path.Combine(folder, $"notes-{now:yyyyMMdd-HHmmss}.json")))
+        {
+            return false;
+        }
+
+        try
+        {
+            foreach (var old in Directory.GetFiles(folder, "notes-*.json").OrderDescending(StringComparer.Ordinal).Skip(KeptBackups))
+            {
+                File.Delete(old);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        return true;
+    }
+
     internal static NotesData? Read(string path)
     {
         try

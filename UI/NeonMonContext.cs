@@ -118,7 +118,8 @@ internal sealed class NeonMonContext : ApplicationContext
             ApplyLauncherHotkey();
             _settingsForm?.Invalidate();
         };
-        NotesForm = new NotesPulseForm(_notesSettings, SaveSettings) { Data = NotesStore.Load(), Store = NotesStore.Save, StyleMenu = ApplyMenuStyle };
+        NotesForm = new NotesPulseForm(_notesSettings, SaveSettings) { Data = NotesStore.Load(), Store = NotesStore.Save, Backup = NotesStore.Backup, StyleMenu = ApplyMenuStyle, ExportMenuItem = NotesExportItem };
+        NotesForm.ImportChanged += OnNotesImportChanged;
         FocusForm = new FocusPulseForm(_focusSettings, SaveSettings) { StyleMenu = ApplyMenuStyle };
         _pulses = [(SystemForm, "System pulse"), (QuotaForm, "Quota pulse"), (LauncherForm, "Launcher pulse"), (NotesForm, "Notes pulse"),
             (FocusForm, "Focus pulse")];
@@ -877,6 +878,11 @@ internal sealed class NeonMonContext : ApplicationContext
         {
             stripItems.AddRange(LauncherAddItems(LauncherForm));
             stripItems.Add(new ToolStripSeparator());
+        }
+
+        if (ReferenceEquals(target, NotesForm))
+        {
+            stripItems.AddRange([NotesExportItem(), NotesImportItem(), new ToolStripSeparator()]);
         }
 
         stripItems.AddRange(
@@ -2066,8 +2072,144 @@ internal sealed class NeonMonContext : ApplicationContext
                 "Reset", ResetNotesHotkey)],
         new SectionRow("Claude Code and Codex", "Say \"check my notes\" in any project. They only read, never change notes."),
         new ToggleRow("Let them read my notes", () => _notesSkillInstalled, SetNotesSkill,
-            "Adds a neonmon-notes skill to .claude\\skills and .agents\\skills.")
+            "Adds a neonmon-notes skill to .claude\\skills and .agents\\skills."),
+        new SectionRow("Export and import", "Import only adds notes you don't have. It never changes existing ones."),
+        new ChoiceRow("Format", ["Markdown folder", "Backup file"], () => _notesAsMarkdown ? 0 : 1, index => _notesAsMarkdown = index == 0,
+            _notesAsMarkdown ? "One .md file per note, for Obsidian. Leaves out your manual order." : "One file with everything, for NeonMon only."),
+        new ActionRow("Export all notes", () => "", "Export…", () => ExportNotes(_settingsForm, NotesForm.AllNotes(), _notesAsMarkdown), _notesExportText),
+        new ActionRow("Import notes", () => "", "Import…", () => ImportNotes(_settingsForm, _notesAsMarkdown), _notesImportText),
+        .. NotesForm.CanUndoImport
+            ? [new ActionRow("Take out the imported notes", () => "", "Undo", () => _notesImportText = NotesForm.UndoImport())]
+            : Array.Empty<SettingsRow>()
     ];
+
+    private bool _notesAsMarkdown = true;
+    private string? _notesExportText;
+    private string? _notesImportText;
+
+    private ToolStripItem NotesExportItem()
+    {
+        var notes = NotesForm.NotesToExport();
+        var count = NotesForm.SelectedCount;
+        var item = NotesTransferItem(count == 0 ? "&Export all notes" : $"&Export {count} selected {(count == 1 ? "note" : "notes")}",
+            markdown => ExportNotes(NotesForm, notes, markdown));
+        item.Enabled = notes.Count > 0;
+        return item;
+    }
+
+    private ToolStripItem NotesImportItem() => NotesTransferItem("&Import notes", markdown => ImportNotes(NotesForm, markdown));
+
+    private ToolStripMenuItem NotesTransferItem(string text, Action<bool> run)
+    {
+        var item = new ToolStripMenuItem(text);
+        if (item.DropDown is ToolStripDropDownMenu formats)
+        {
+            formats.ShowImageMargin = false;
+        }
+
+        // Posted twice so it runs after the closing menu has handed the focus back, which would take it from the dialog.
+        void Run(bool markdown) => NotesForm.BeginInvoke(() => NotesForm.BeginInvoke(() => NotesForm.RunWithDialog(() => run(markdown))));
+        item.DropDownItems.Add("&Markdown folder…", null, (_, _) => Run(true));
+        item.DropDownItems.Add("&Backup file…", null, (_, _) => Run(false));
+        return item;
+    }
+
+    private void ExportNotes(IWin32Window? owner, List<Note> notes, bool markdown)
+    {
+        if (notes.Count == 0)
+        {
+            _notesExportText = "No notes to export";
+            FinishNotesTransfer(false);
+            return;
+        }
+
+        using var picker = new FolderBrowserDialog
+        {
+            Description = markdown ? "Where to put the new folder of notes" : "Where to put the backup file",
+            UseDescriptionForTitle = true
+        };
+        if (picker.ShowDialog(owner) != DialogResult.OK)
+        {
+            return;
+        }
+
+        string? path;
+        try
+        {
+            path = markdown ? NotesTransfer.ExportMarkdown(notes, picker.SelectedPath, DateTime.Now)
+                : NotesTransfer.ExportBackup(notes, picker.SelectedPath, DateTime.Now);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            path = null;
+        }
+
+        _notesExportText = path is null ? "Could not save there" : $"Exported {notes.Count} {(notes.Count == 1 ? "note" : "notes")}";
+        NotesForm.ShowResult(_notesExportText);
+        FinishNotesTransfer(path is not null);
+    }
+
+    private void ImportNotes(IWin32Window? owner, bool markdown)
+    {
+        List<Note>? notes;
+        try
+        {
+            if (markdown)
+            {
+                using var picker = new FolderBrowserDialog { Description = "Import the .md files in a folder", UseDescriptionForTitle = true };
+                if (picker.ShowDialog(owner) != DialogResult.OK)
+                {
+                    return;
+                }
+
+                notes = NotesTransfer.ReadMarkdown(picker.SelectedPath);
+            }
+            else
+            {
+                using var dialog = new OpenFileDialog { Title = "Import a NeonMon notes backup", Filter = "NeonMon notes backup|*.json" };
+                if (dialog.ShowDialog(owner) != DialogResult.OK)
+                {
+                    return;
+                }
+
+                notes = NotesTransfer.ReadBackup(dialog.FileName);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            notes = null;
+        }
+
+        var ok = false;
+        if (notes is null)
+        {
+            _notesImportText = markdown ? "Could not read that folder" : "That file is not a NeonMon backup";
+            NotesForm.ShowResult(_notesImportText);
+        }
+        else
+        {
+            (ok, _notesImportText) = NotesForm.Import(notes);
+        }
+
+        FinishNotesTransfer(ok);
+    }
+
+    private void FinishNotesTransfer(bool ok)
+    {
+        PlaySound(ok ? SoundCue.Success : SoundCue.Failure);
+        _settingsForm?.Invalidate();
+    }
+
+    // The pulse's own Undo must also change what Settings shows.
+    private void OnNotesImportChanged()
+    {
+        if (!NotesForm.CanUndoImport)
+        {
+            _notesImportText = "Import undone";
+        }
+
+        _settingsForm?.Invalidate();
+    }
 
     private void SetNotesSkill(bool on)
     {

@@ -348,6 +348,11 @@ internal static class Program
                     return 23;
                 }
 
+                if (!SelfTestNotesTransfer())
+                {
+                    return 24;
+                }
+
                 if (!SelfTestProblemReport())
                 {
                     return 21;
@@ -587,6 +592,7 @@ internal static class Program
     private static void PrepareNotesPreview(NotesPulseForm form, string? view, bool useSample)
     {
         form.Store = _ => true;
+        form.Backup = _ => true;
         if (useSample)
         {
             var now = TelemetrySnapshot.Sample.CapturedAt.UtcDateTime;
@@ -598,6 +604,11 @@ internal static class Program
         form.PreviewArchive = string.Equals(view, "archive", StringComparison.OrdinalIgnoreCase);
         form.PreviewResize = string.Equals(view, "resize", StringComparison.OrdinalIgnoreCase);
         form.PreviewSelect = string.Equals(view, "select", StringComparison.OrdinalIgnoreCase);
+        if (string.Equals(view, "import", StringComparison.OrdinalIgnoreCase))
+        {
+            form.Import([.. form.Data.Notes.Select(note => note.Copy()), new Note { Text = "Packing list #travel", Color = NoteColor.Blue }, new Note { Text = "Ask about the spare key" }]);
+        }
+
         if (string.Equals(view, "read", StringComparison.OrdinalIgnoreCase))
         {
             form.PreviewReadText = "# Release checklist\ndotnet build -c Release -o C:\\tmp\\nm\n## Tests\nrun --self-test, check exit 0";
@@ -905,6 +916,86 @@ internal static class Program
             if (Directory.Exists(folder))
             {
                 Directory.Delete(folder, true);
+            }
+        }
+    }
+
+    // Notes leave and come back through both formats in a temporary folder, merging only adds, and undo takes out only what was added.
+    private static bool SelfTestNotesTransfer()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"neonmon-selftest-{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(folder);
+            var now = new DateTime(2026, 10, 5, 12, 0, 0, DateTimeKind.Utc);
+            var notes = NotesData.Sample(now).Notes;
+            notes.AddRange(
+            [
+                new Note { Text = "---\nnot: front matter\n---\n\\# plain\n1\\. plain\n  - item\n\n", Color = NoteColor.Pink, Pinned = true, Created = now, Edited = now.AddMinutes(1) },
+                new Note { Text = "\nCON", Color = NoteColor.Red, Created = now, Edited = now.AddMinutes(2) },
+                new Note { Text = "a/b: [c]? \U0001F600", Created = now, Edited = now.AddMinutes(3) },
+                new Note { Text = "Same title\none", Created = now, Edited = now.AddMinutes(4) },
+                new Note { Text = "Same title\r\ntwo", Created = now, Edited = now.AddMinutes(5) }
+            ]);
+            static bool Same(Note a, Note b) => a.Text == b.Text && a.Color == b.Color && a.Pinned == b.Pinned && a.Archived == b.Archived
+                && a.Created == b.Created && a.Edited == b.Edited && a.ArchivedAt == b.ArchivedAt;
+
+            var markdown = NotesTransfer.ExportMarkdown(notes, folder, now);
+            var second = NotesTransfer.ExportMarkdown(notes, folder, now);
+            var read = NotesTransfer.ReadMarkdown(markdown);
+            var markdownKept = second != markdown && Directory.GetFiles(markdown).Length == notes.Count && read.Count == notes.Count
+                && notes.All(note => read.Count(other => Same(note, other)) == 1);
+
+            var backup = NotesTransfer.ExportBackup(notes, folder, now);
+            var restored = backup is null ? null : NotesTransfer.ReadBackup(backup);
+            var backupKept = restored is not null && restored.Count == notes.Count
+                && notes.Zip(restored).All(pair => pair.First.Id == pair.Second.Id && Same(pair.First, pair.Second))
+                && NotesTransfer.ExportBackup(notes, folder, now) is { } another && another != backup;
+
+            var other = Path.Combine(folder, "other");
+            Directory.CreateDirectory(other);
+            File.WriteAllText(Path.Combine(other, "Trip.md"), "---\r\ntags: [a]\r\ncreated: 2026-01-02\r\n---\r\nPack bags\r\n");
+            File.WriteAllText(Path.Combine(other, "Rule.md"), "---\nfirst part\n---\n# Rest");
+            File.WriteAllText(Path.Combine(other, "Empty.md"), "\n");
+            File.WriteAllText(Path.Combine(other, "other.json"), "{ \"Pulses\": 1 }");
+            var foreign = NotesTransfer.ReadMarkdown(other);
+            var foreignRead = foreign.Count == 2 && foreign.Any(note => note.Text == "---\nfirst part\n---\n# Rest")
+                && foreign.Any(note => note.Text == "# Trip\nPack bags" && note.Created == new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Local).ToUniversalTime())
+                && NotesTransfer.ReadBackup(Path.Combine(other, "other.json")) is null && NotesTransfer.ReadBackup(Path.Combine(other, "Trip.md")) is null;
+
+            var backups = 0;
+            using var form = new NotesPulseForm(new NotesSettings(), () => { })
+            {
+                Data = new NotesData { Notes = [.. notes.Take(4).Select(note => note.Copy())] },
+                Backup = _ => ++backups > 0
+            };
+            var before = form.Data.Notes.Select(note => note.Copy()).ToList();
+            restored![0].Text += " changed";
+            var imported = form.Import(restored);
+            var merged = imported == (true, $"Imported {notes.Count - 3} notes, 3 already here") && backups == 1 && form.Data.Notes.Count == notes.Count + 1
+                && before.All(note => form.Data.Notes.Count(found => found.Id == note.Id && Same(found, note)) == 1)
+                && form.Data.Notes.DistinctBy(note => note.Id).Count() == form.Data.Notes.Count
+                && form.Import(restored) is (true, var again) && again == $"All {notes.Count} notes are already here" && backups == 1 && form.CanUndoImport;
+            form.Data.Notes.First(note => note.Text == "Gift ideas for the holidays").Text = "edited after the import";
+            var undone = form.UndoImport() == $"Took out {notes.Count - 4} notes, kept 1 you edited" && !form.CanUndoImport && form.Data.Notes.Count == 5
+                && before.All(note => form.Data.Notes.Any(found => found.Id == note.Id && Same(found, note)));
+
+            form.Backup = _ => false;
+            var refused = form.Import(NotesTransfer.ReadBackup(backup!)!) is (false, _) && form.Data.Notes.Count == 5;
+
+            var kept = Path.Combine(folder, "backups");
+            var rotated = Enumerable.Range(0, 7).All(hour => NotesStore.Backup(form.Data, kept, now.AddHours(hour)))
+                && Directory.GetFiles(kept) is { Length: 5 } files && files.All(file => !file.Contains("-120000") && !file.Contains("-130000"));
+            return markdownKept && backupKept && foreignRead && merged && undone && refused && rotated;
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(folder, true);
+            }
+            catch
+            {
             }
         }
     }

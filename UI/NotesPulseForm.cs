@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using NeonMon.Models;
+using NeonMon.Services;
 
 namespace NeonMon.UI;
 
@@ -42,6 +43,7 @@ internal sealed class NotesPulseForm : WidgetForm
     private const int LimitWarning = 200;
     private const int ToastSeconds = 6;
     private const int DroppedSeconds = 20;
+    private const int ImportSeconds = 20;
     private const int WmContextMenu = 0x007B;
 
     private static readonly Color Violet = Color.FromArgb(180, 140, 255);
@@ -55,6 +57,9 @@ internal sealed class NotesPulseForm : WidgetForm
     private readonly SmoothScroll _listScroll;
     private NotesData _data = new();
     private Func<NotesData, bool> _store = _ => true;
+    // The last import's notes with their text as it came in, for taking them out again.
+    private List<(Note Note, string Text)> _imported = [];
+    private bool _dialogOpen;
     private bool _archiveView;
     private string _search = string.Empty;
     // Colors the list is filtered to; empty shows every note. Each chip click adds or removes its color.
@@ -169,6 +174,16 @@ internal sealed class NotesPulseForm : WidgetForm
     }
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal Func<NotesData, bool> Backup { get; set; } = _ => true;
+
+    // The export entry for the menu of a selected note.
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal Func<ToolStripItem>? ExportMenuItem { get; set; }
+
+    // Raised when an import can no longer be undone, or can be again.
+    internal event Action? ImportChanged;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal NotesData Data
     {
         get => _data;
@@ -242,7 +257,7 @@ internal sealed class NotesPulseForm : WidgetForm
         _ => size.ToString()[0].ToString()
     };
 
-    protected override bool HoldsOpen => _editing is not null || (_editor is not null && ActiveForm == _editor) || _searchBox is not null || _resizing || _dragNote is not null
+    protected override bool HoldsOpen => _dialogOpen || _editing is not null || (_editor is not null && ActiveForm == _editor) || _searchBox is not null || _resizing || _dragNote is not null
         || _menu?.Visible == true;
 
     private float DpiScale => DeviceDpi / 96f;
@@ -2744,6 +2759,111 @@ internal sealed class NotesPulseForm : WidgetForm
         });
     }
 
+    // ---- export and import ----
+
+    internal int SelectedCount => _selected.Count;
+
+    // Every note, archived ones too, except a new one still without text.
+    internal List<Note> AllNotes()
+    {
+        ApplyPendingText();
+        return [.. _data.Notes.Where(note => note.Text.Trim().Length > 0)];
+    }
+
+    internal List<Note> NotesToExport() => _selected.Count == 0 ? AllNotes() : [.. AllNotes().Where(_selected.Contains)];
+
+    // Runs a menu command that opens a file dialog: the strip stays open meanwhile, then shows the result.
+    internal void RunWithDialog(Action command)
+    {
+        _dialogOpen = true;
+        try
+        {
+            command();
+        }
+        finally
+        {
+            _dialogOpen = false;
+            ScheduleCollapse();
+        }
+    }
+
+    internal void ShowResult(string text) => ShowToast(text, null);
+
+    // Adds the notes that are not here yet, after a backup, and says what happened. Existing notes never change.
+    internal (bool Ok, string Text) Import(IReadOnlyList<Note> incoming)
+    {
+        CloseDetail();
+        var fitting = incoming.Where(note => note.Text.Length <= NotesTransfer.MaxImportLength).ToList();
+        var added = NotesTransfer.Missing(_data.Notes, fitting);
+        var text = ImportText(added.Count, fitting.Count - added.Count, incoming.Count - fitting.Count);
+        if (added.Count == 0)
+        {
+            ShowToast(text, null);
+            return (incoming.Count > 0, text);
+        }
+
+        if (_data.Notes.Count > 0 && !Backup(_data))
+        {
+            const string failed = "Nothing imported: no backup could be saved";
+            ShowToast(failed, null);
+            return (false, failed);
+        }
+
+        ClearSelection();
+        _archiveView = false;
+        _search = string.Empty;
+        _colorFilter = [];
+        _scroll = 0;
+        var index = _data.Notes.FindIndex(existing => !existing.Archived && !existing.Pinned);
+        _data.Notes.InsertRange(index < 0 ? _data.Notes.Count : index, added);
+        _imported = [.. added.Select(note => (note, note.Text))];
+        if (!Save())
+        {
+            RemoveImported();
+            const string failed = "Nothing imported: notes could not be saved";
+            ShowToast(failed, null);
+            return (false, failed);
+        }
+
+        ShowToast(text, () => RemoveImported(), ImportSeconds);
+        ImportChanged?.Invoke();
+        return (true, text);
+    }
+
+    internal static string ImportText(int added, int same, int tooLong)
+    {
+        var skipped = string.Join(", ", new[] { same > 0 ? $"{same} already here" : "", tooLong > 0 ? $"{tooLong} too long" : "" }.Where(part => part.Length > 0));
+        return added > 0 ? $"Imported {NoteCount(added)}{(skipped.Length > 0 ? $", {skipped}" : "")}"
+            : skipped.Length == 0 ? "No notes found there"
+            : tooLong > 0 ? $"Nothing imported: {skipped}"
+            : same == 1 ? "That note is already here"
+            : $"All {same} notes are already here";
+    }
+
+    internal bool CanUndoImport => _imported.Count > 0;
+
+    internal string UndoImport()
+    {
+        CloseDetail();
+        ClearSelection();
+        var text = RemoveImported();
+        Save();
+        ShowToast(text, null);
+        return text;
+    }
+
+    // Notes whose text was edited after the import stay.
+    private string RemoveImported()
+    {
+        var removed = _imported.Where(item => item.Note.Text == item.Text).Select(item => item.Note).ToHashSet();
+        var kept = _imported.Count(item => item.Note.Text != item.Text && _data.Notes.Contains(item.Note));
+        var count = _data.Notes.RemoveAll(removed.Contains);
+        _selected.ExceptWith(removed);
+        _imported = [];
+        ImportChanged?.Invoke();
+        return $"Took out {NoteCount(count)}{(kept > 0 ? $", kept {kept} you edited" : "")}";
+    }
+
     private static string Shorten(string text) => text.Length <= 28 ? text : text[..27] + "…";
 
     private void ShowToast(string text, Action? undo, int seconds = ToastSeconds)
@@ -2806,6 +2926,7 @@ internal sealed class NotesPulseForm : WidgetForm
             menu.Items.Add("Restore", null, (_, _) => Restore(note));
             menu.Items.Add("Copy text", null, (_, _) => Copy(note));
             menu.Items.Add(new ToolStripSeparator());
+            AddExportItem(menu, note);
             menu.Items.Add(new ToolStripMenuItem("Delete permanently", null, (_, _) => Delete(note)) { Tag = Critical, ForeColor = Critical });
         }
         else
@@ -2819,12 +2940,22 @@ internal sealed class NotesPulseForm : WidgetForm
                 SetColor(note, color);
             }));
             menu.Items.Add(new ToolStripSeparator());
+            AddExportItem(menu, note);
             menu.Items.Add("Move to top", null, (_, _) => MoveToTop(note));
             menu.Items.Add("Archive", null, (_, _) => Archive(note));
             menu.Items.Add(new ToolStripMenuItem("Delete", null, (_, _) => Delete(note)) { Tag = Critical, ForeColor = Critical });
         }
 
         menu.Show(screen);
+    }
+
+    private void AddExportItem(ContextMenuStrip menu, Note note)
+    {
+        if (_selected.Contains(note) && ExportMenuItem?.Invoke() is { } item)
+        {
+            menu.Items.Add(item);
+            menu.Items.Add(new ToolStripSeparator());
+        }
     }
 
     private void ShowSortMenu()

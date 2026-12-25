@@ -2003,7 +2003,9 @@ internal sealed class QuotaPulseForm : WidgetForm
             : age.TotalMinutes < 60 ? $"{(int)age.TotalMinutes} min ago"
             : age.TotalHours < 48 ? $"{(int)age.TotalHours}h ago"
             : $"{(int)age.TotalDays}d ago";
-        return quota.IsStale(now) ? $"{text} · stale" : text;
+        return quota.IsStale(now) ? $"{text} · stale"
+            : quota.Provider.IsAntigravity() && age.TotalHours >= 1 ? $"last used {text}"
+            : text;
     }
 
     private static Color AgeColor(ProviderQuota quota, DateTimeOffset now) => quota.IsStale(now) ? Warning : Muted;

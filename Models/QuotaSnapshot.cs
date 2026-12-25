@@ -63,7 +63,10 @@ internal sealed record ProviderQuota
 
     public bool HasData => FiveHour is not null || Weekly is not null;
 
-    public bool IsStale(DateTimeOffset now) => CapturedAt is null || now - CapturedAt.Value > StaleAfter;
+    public bool IsOld(DateTimeOffset now) => CapturedAt is null || now - CapturedAt.Value > StaleAfter;
+
+    // agy sends limits only while it is used, so an old Antigravity reading means a quiet spell, not a failed refresh.
+    public bool IsStale(DateTimeOffset now) => IsOld(now) && !(Provider.IsAntigravity() && CapturedAt is not null);
 
     public double? WorstRemaining(DateTimeOffset now) => (FiveHour, Weekly) switch
     {

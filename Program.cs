@@ -1424,7 +1424,11 @@ internal static class Program
             using var written = JsonDocument.Parse(File.ReadAllText(config.SettingsPath));
             var keepsBuiltIn = written.RootElement.GetProperty("statusLine").GetProperty("stack_with_default").GetBoolean()
                 && written.RootElement.GetProperty("trustedWorkspaces").GetArrayLength() == 1;
-            return readsBoth && knowsUntouched && noFalseWeeks && ignoresUnknown && connected && keepsBuiltIn;
+            var savedAt = inUse[0].CapturedAt!.Value;
+            var quiet = !inUse[0].IsStale(savedAt.AddHours(3)) && inUse[0].IsOld(savedAt.AddHours(3))
+                && (inUse[0] with { Provider = QuotaProvider.Codex }).IsStale(savedAt.AddHours(3))
+                && new ProviderQuota { Provider = QuotaProvider.Gemini }.IsStale(savedAt);
+            return quiet && readsBoth && knowsUntouched && noFalseWeeks && ignoresUnknown && connected && keepsBuiltIn;
         }
         finally
         {

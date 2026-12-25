@@ -197,7 +197,7 @@ internal sealed partial class MetricsBridge : IDisposable
             plan = quota.Plan,
             source = quota.Source,
             capturedAt = quota.CapturedAt,
-            stale = quota.IsStale(now),
+            stale = quota.IsOld(now),
             fiveHour = Window(quota.FiveHour),
             weekly = Window(quota.Weekly),
             weeklyRunsOutFirst = quota.WeeklyRunsOutFirst(now),

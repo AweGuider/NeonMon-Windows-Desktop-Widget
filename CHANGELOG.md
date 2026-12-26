@@ -2,6 +2,24 @@
 
 Release notes for each version. When a version tag is pushed, the Release workflow copies the matching section into the GitHub release. The [devlog](docs/devlog.md) has the longer story with screenshots.
 
+## v0.17.0
+
+### What's new
+
+- **Tags in Notes.** Type `#` and a word anywhere in a note, such as `#work`. Tags show as small chips on the note's card and get an outline while you read or type. Search for `#work` to find every note with that tag.
+- **Let Claude Code and Codex read your notes.** Turn on **Settings → Notes pulse → Notes → Let them read my notes**, then say "check my notes" in any project. It is off until you turn it on. It adds a small instruction file that tells them to read your notes and never change them, and turning it off removes that file.
+- **Every pulse is on from the start.** New installs now show the Launcher and Notes too, not only System and Quota. If you already use NeonMon, your choice stays as it is. Turn any pulse on or off in **Settings → General → Pulses**.
+
+### Fixes
+
+- **Quota pulse:** Claude values should no longer stay at an old, higher number after Anthropic resets a limit early ([#8](https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/issues/8)). NeonMon now keeps each Claude Code session's numbers apart and shows the most recent answer. This was tested with simulated sessions, not yet with a real early reset, so please report it if yours still looks wrong.
+- **Quota pulse:** limits from two Claude accounts are now kept apart. Switching accounts with `/login` has not been tested yet.
+- **Hidden pulses are easier to find** ([#9](https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/issues/9)). A pulse peeks for a moment when you turn it on, so you see where it went. A pulse on an edge between two monitors moves to a free edge, because the pointer slips past a tab there.
+- **Notes:** closing a note you were reading could sometimes crash NeonMon. It no longer does.
+- **Building from source:** `build.bat` works on a fresh copy of the code. Before, it stopped because it skipped downloading a package.
+- **Problem reports:** the area, how bad it is and how often it happens now reach the GitHub form, and you can leave the area open if you are not sure.
+
+**Full Changelog**: https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/compare/v0.16.0...v0.17.0
 ## v0.16.0
 
 ### What's new

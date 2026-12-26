@@ -41,8 +41,8 @@ It has four pulses, each on its own tab:
 
 - **System pulse** shows uptime, CPU and GPU load and temperature, memory, free disk space, the busiest process, and recent GPU-timeout diagnostics.
 - **Quota pulse** shows Claude Code and Codex 5-hour and weekly limits side by side, counting down from 100%, with reset times, a weekly pace marker, and Codex reset credits. Its min-max mode turns the week into a daily quest, so less quota goes unused, and a Results view shows quests this week, last week's result, and the last 8 weeks.
-- **Launcher pulse** (optional) is a grid of tiles for the apps, shortcuts, files, folders and links you open often. An **Always** row stays in every profile, and up to five colored profiles (Work, Gaming…) switch the rest with a click or **Ctrl+Alt+L**.
-- **Notes pulse** (optional) keeps quick notes on the screen edge, with a reading view, Markdown headings as titles, lists, pins, colors, multi-select, search and an archive, and **Ctrl+Alt+N** starts one from any app.
+- **Launcher pulse** is a grid of tiles for the apps, shortcuts, files, folders and links you open often. An **Always** row stays in every profile, and up to five colored profiles (Work, Gaming…) switch the rest with a click or **Ctrl+Alt+L**.
+- **Notes pulse** keeps quick notes on the screen edge, with a reading view, Markdown headings as titles, lists, pins, colors, #tags, multi-select, search and an archive, and **Ctrl+Alt+N** starts one from any app. If you turn it on, Claude Code and Codex can read your notes too, so "check my notes" works in any project.
 
 ![Launcher pulse with app, folder, file and link tiles](docs/images/launcher-medium.png)
 
@@ -60,7 +60,7 @@ More screenshots are in the [gallery](docs/gallery.md), and the [devlog](docs/de
 ## Highlights
 
 - **Out of the way:** hidden by default and never steals focus. Strips stay above fullscreen apps by default, or can hide while a fullscreen app runs on the primary monitor (**Settings → General → Over fullscreen apps**).
-- **Light:** sampling pauses while a strip is hidden. Measured with both strips hidden, NeonMon uses about 0.1% of one CPU core and about 35 MB of memory.
+- **Light:** most work pauses while a strip is hidden. Measured with every strip hidden, NeonMon uses about 0.5% of one CPU core and about 55 MB of memory.
 - **Multi-monitor:** put each strip on any monitor, dock it to any edge, and drag it along that edge. **Follow mouse** moves a hidden strip to whichever monitor the pointer is on, or pick one on a map of your monitors in **Settings**. A strip remembers its monitor by the monitor itself, so it stays put when Windows reorders displays or you switch to Remote Desktop. Text and layout scale correctly across monitors with different scaling.
 - **Readable anywhere:** the hidden tab pairs a dark body with a light ring, so it stays visible on white pages, bright video, and dark fullscreen video alike.
 - **Three layouts:** small, medium, and large for each strip. Notes has small, large, and a Custom size you drag.
@@ -116,7 +116,7 @@ Each [release](https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/relea
 | Download | Size | .NET |
 | --- | --- | --- |
 | `NeonMon-<version>-setup.exe` | about 2.5 MB | Needs the [.NET 9 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/9.0) |
-| `NeonMon-<version>-standalone-setup.exe` | about 45 MB | Included |
+| `NeonMon-<version>-standalone-setup.exe` | about 35 MB | Included |
 | `NeonMon-<version>.zip` | under 1 MB | Needs the .NET 9 Desktop Runtime |
 | `NeonMon-<version>-standalone.zip` | about 45 MB | Included |
 
@@ -150,7 +150,7 @@ bin\Release\net9.0-windows\NeonMon.exe
 Or use PowerShell:
 
 ```powershell
-dotnet build -c Release --no-restore -p:TargetPlatformDisplayName=Windows
+dotnet build -c Release
 .\bin\Release\net9.0-windows\NeonMon.exe
 ```
 
@@ -191,7 +191,7 @@ The bridge is disabled by default, binds only to `127.0.0.1`, and accepts no com
 
 ### How do I see my Claude Code usage limit on Windows?
 
-Run NeonMon and paste the status line from **Settings → Quota pulse → Copy setting** into `~/.claude/settings.json`. Your 5-hour and weekly limits then stay on the screen edge.
+Run NeonMon and click **Set up** on the Quota pulse. The steps install the Claude Code CLI if needed, let you sign in, and connect its status line. Your 5-hour and weekly limits then stay on the screen edge.
 
 ### When does my Claude Code 5-hour limit reset?
 

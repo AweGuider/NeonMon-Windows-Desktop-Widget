@@ -4,6 +4,21 @@ How NeonMon grew from a single system-monitor strip into a desktop widget with f
 
 [Back to the README](../README.md)
 
+## December 26, 2026: tags, and notes your agent can read (v0.17.0)
+
+Notes had colors, but a color only says one thing, and nine of them run out. Tags needed no new button: a `#` and a word anywhere in the text is a tag, so a note stays plain Markdown. The cards show tags as tinted chips on a row of their own. Drawing the same outline in the editor was the harder part. It is painted over the text after the text box has drawn itself, because changing the text's own formatting would have confused the code that styles headings and lists.
+
+![Notes pulse with tags shown as chips on the cards](images/history-notes-tags.png)
+
+Many of those notes are about a project that Claude Code or Codex is working on, so there is now a switch that lets them read the notes. It installs a small skill, a text file that says where the notes are and that they are read-only. The Codex app runs in a sandbox that points to a different app data folder, so the installed file names the real path.
+
+Two problems came in as GitHub issues, and the new report window helped with one of them.
+
+- **"No Note pulse anywhere."** Notes was simply off by default, and nothing said so. New installs now start with every pulse on, and a pulse peeks for a moment when it is turned on. It also turned out that a tab on the edge between two monitors is nearly impossible to hit, because the pointer slides on to the next screen. Such a pulse now moves to a free edge.
+- **An early reset that never showed.** Every open Claude Code session keeps redrawing its status line with the last numbers it saw, so NeonMon kept the highest value to avoid jumping back. When Anthropic reset a limit early, the old high number won until the week was over. The report came with the cause and a suggested fix, and the fix follows its main idea: keep each session apart, and trust the one that heard from Claude most recently.
+
+The first of the two arrived with an almost empty form, because GitHub ignores list answers that come from a link. NeonMon now writes them into text fields instead.
+
 ## December 5, 2026: reporting a problem (v0.16.0)
 
 Problems on other PCs took a long time to solve: a Codex setup error, high memory and odd uptime all came in as screenshots and guesses. NeonMon can now report a problem itself. Ctrl+Alt+Shift+D, any pulse's menu, the tray or Settings opens a short form: what went wrong, how bad it is, and pictures if you like. The report then becomes a file to send, or a GitHub issue that opens filled in for you to finish.

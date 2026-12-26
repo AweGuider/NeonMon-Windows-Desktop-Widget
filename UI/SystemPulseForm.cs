@@ -439,14 +439,14 @@ internal sealed class SystemPulseForm : WidgetForm
     private float DrawPeekText(Graphics graphics, string text, Color color, float x, float y, float height)
     {
         var width = MeasureText(graphics, text, _peekFont);
-        DrawText(graphics, text, _peekFont, color, new RectangleF(x, y, width + 2, height));
+        DrawText(graphics, text, _peekFont, color, new RectangleF(x, y, width + 2 * DeviceDpi / 96f, height));
         return x + width;
     }
 
     private void DrawPeekCentered(Graphics graphics, string text, Color color, float y, float height)
     {
         var width = MeasureText(graphics, text, _peekFont);
-        DrawText(graphics, text, _peekFont, color, new RectangleF((Width - width) / 2f, y, width + 2, height));
+        DrawText(graphics, text, _peekFont, color, new RectangleF((Width - width) / 2f, y, width + 2 * DeviceDpi / 96f, height));
     }
 
     private static float MeasureText(Graphics graphics, string text, Font font)

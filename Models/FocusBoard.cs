@@ -27,15 +27,15 @@ internal sealed class FocusBoard
             new() { Id = title, Title = title, Auto = box, Step = step, Date = date, Goal = goal, Fav = fav, Late = late };
         static FocusCard Detailed(FocusCard card)
         {
-            card.Note = "Job search 2026";
+            card.Note = "Spring trip";
             card.Subtasks =
             [
                 .. new (string Text, int Depth)[]
                 {
-                    ("Read the job post", 0), ("Note the three must-have skills", 1), ("Match them to portfolio pieces", 1),
-                    ("Update CV headline", 0), ("Add plugin bullet", 1), ("Pick two projects", 0), ("Write the first paragraph", 0),
-                    ("Mention the VR plugin", 1), ("Write the closing", 0), ("Proofread out loud", 0), ("Export as PDF", 0),
-                    ("Send through the form", 0)
+                    ("Choose the dates", 0), ("Ask for the days off", 1), ("Check the school calendar", 1),
+                    ("Set a budget", 0), ("Add the hotel", 1), ("Compare two routes", 0), ("Pick a morning train", 0),
+                    ("Check the time to change", 1), ("Reserve the seats", 0), ("Pay for the tickets", 0), ("Save them as PDF", 0),
+                    ("Add the trip to the calendar", 0)
                 }.Select((step, index) => new FocusSubtask { Text = step.Text, Depth = step.Depth, Done = index < 8 })
             ];
             return card;
@@ -47,21 +47,21 @@ internal sealed class FocusBoard
             GeneratedAt = new DateTimeOffset(now.AddMinutes(-12)),
             Cards =
             [
-                Detailed(Card("Apply: gameplay programmer role", FocusBox.Do, "open the job post, read the first line", In(1), "job")),
-                Card("Portfolio: record demo walkthrough", FocusBox.Do, "start OBS and press record", In(3), "job"),
-                Card("Fix exporter warning", FocusBox.Handoff, "paste the brief into Codex", In(2)),
-                Card("Reply to recruiter message", FocusBox.Do, "open the thread", In(5), "job"),
+                Detailed(Card("Book the train for the spring trip", FocusBox.Do, "open the timetable, pick a train", In(1), "trip")),
+                Card("Renew the library card", FocusBox.Do, "find the card number", In(3), "home"),
+                Card("Update the recipe page", FocusBox.Handoff, "paste the brief into Codex", In(2)),
+                Card("Reply about the picnic", FocusBox.Do, "open the group chat", In(5), "friends"),
                 Card("Rerun the backup check", FocusBox.Handoff, "start the runner job", In(4)),
-                Card("Plugin docs: quick-start page", FocusBox.Plan, "open README, write one heading", In(20), "vr-plugin"),
-                Card("Portfolio media: hero image", FocusBox.Plan, null, In(24), "job"),
-                Card("Plugin: grab pose presets", FocusBox.Plan, "open the pose asset", In(30), "vr-plugin"),
-                Card("CV: add plugin bullet", FocusBox.Plan, "open the CV source note", In(40), "job"),
+                Card("Garden: plant the herbs", FocusBox.Plan, "fill one pot with soil", In(20), "garden"),
+                Card("Photo book: pick a cover", FocusBox.Plan, null, In(24), "family"),
+                Card("Garden: build a raised bed", FocusBox.Plan, "measure the corner", In(30), "garden"),
+                Card("Learn ten travel phrases", FocusBox.Plan, "open lesson one", In(40), "trip"),
                 Card("Tidy dashboard links", FocusBox.Drop, "ask Claude for a link check", goal: "system"),
-                Card("Weekly recap video idea", FocusBox.Drop, "decide: keep or archive", In(-40), "linkedin", late: true),
+                Card("Sort the old cables", FocusBox.Drop, "decide: keep or recycle", In(-40), "home", late: true),
                 Card("Rename old screenshots", FocusBox.Drop, "open the folder"),
                 Card("Pixel art sketch", FocusBox.Drop, "open Aseprite", fav: true),
-                Card("Synth patch", FocusBox.Drop, "load a preset", fav: true),
-                Card("Shader toy", FocusBox.Plan, "open last file", In(28), "vr-plugin", fav: true),
+                Card("Guitar riff", FocusBox.Drop, "tune one string", fav: true),
+                Card("Paper model kit", FocusBox.Plan, "open the box", In(28), "hobby", fav: true),
                 .. Enumerable.Range(1, 6).Select(i => Card($"Loose idea {i}", FocusBox.Unsorted, null))
             ]
         };

@@ -19,16 +19,16 @@ internal static class FocusSetupPrompt
           "cards": [
             {
               "id": "a stable id, the same on every run",
-              "title": "Apply: gameplay programmer role",
+              "title": "Book the train for the spring trip",
               "auto": "do",
-              "step": "open the job post, read the first line",
+              "step": "open the timetable, pick a train",
               "date": "2026-12-12",
               "late": false,
-              "goal": "job",
+              "goal": "trip",
               "fav": false,
-              "link": "obsidian://open?vault=Notes&file=Job%20search",
-              "note": "Job search",
-              "subtasks": [ { "text": "Read the job post", "depth": 0, "done": true } ]
+              "link": "obsidian://open?vault=Notes&file=Spring%20trip",
+              "note": "Spring trip",
+              "subtasks": [ { "text": "Choose the dates", "depth": 0, "done": true } ]
             }
           ]
         }

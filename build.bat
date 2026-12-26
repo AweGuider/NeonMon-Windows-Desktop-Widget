@@ -4,7 +4,7 @@ pushd "%~dp0"
 
 set "APP_PATH=%~dp0bin\Release\net9.0-windows\NeonMon.exe"
 
-tasklist /FI "IMAGENAME eq NeonMon.exe" | find /I "NeonMon.exe" >nul
+"%SystemRoot%\System32\tasklist.exe" /FI "IMAGENAME eq NeonMon.exe" | "%SystemRoot%\System32\find.exe" /I "NeonMon.exe" >nul
 if errorlevel 1 goto build
 
 set "CLOSE_APP="
@@ -14,11 +14,11 @@ if /i "%CLOSE_APP%"=="N" goto build
 echo Closing NeonMon...
 if exist "%APP_PATH%" "%APP_PATH%" --exit
 for /L %%i in (1,1,5) do (
-    tasklist /FI "IMAGENAME eq NeonMon.exe" | find /I "NeonMon.exe" >nul || goto closed
-    timeout /t 1 /nobreak >nul
+    "%SystemRoot%\System32\tasklist.exe" /FI "IMAGENAME eq NeonMon.exe" | "%SystemRoot%\System32\find.exe" /I "NeonMon.exe" >nul || goto closed
+    "%SystemRoot%\System32\timeout.exe" /t 1 /nobreak >nul
 )
 echo NeonMon did not exit in time; forcing it to close.
-taskkill /IM NeonMon.exe /F >nul 2>&1
+"%SystemRoot%\System32\taskkill.exe" /IM NeonMon.exe /F >nul 2>&1
 
 :closed
 echo NeonMon closed.

@@ -37,7 +37,10 @@ internal abstract class WidgetForm : Form
     private readonly Action _saveSettings;
     private readonly System.Windows.Forms.Timer _animationTimer;
     private readonly System.Windows.Forms.Timer _collapseTimer;
-    private readonly System.Windows.Forms.Timer _hoverTimer;
+    // Hidden pulses share one hover check: every extra timer wakes the UI thread on its own.
+    private static readonly System.Windows.Forms.Timer HiddenHoverTimer = CreateHiddenHoverTimer();
+    private static readonly List<WidgetForm> HiddenPulses = [];
+    private readonly System.Windows.Forms.Timer _revealedHoverTimer;
     private readonly System.Windows.Forms.Timer _dwellTimer;
     private readonly System.Windows.Forms.Timer _glimpseTimer = new() { Interval = 3000 };
     private bool _glimpsing;
@@ -123,8 +126,8 @@ internal abstract class WidgetForm : Form
         };
 
         _glimpseTimer.Tick += (_, _) => EndGlimpse();
-        _hoverTimer = new System.Windows.Forms.Timer { Interval = HiddenHoverInterval };
-        _hoverTimer.Tick += (_, _) => EvaluatePointerState();
+        _revealedHoverTimer = new System.Windows.Forms.Timer { Interval = RevealedHoverInterval };
+        _revealedHoverTimer.Tick += (_, _) => EvaluatePointerState();
         _dwellTimer = new System.Windows.Forms.Timer { Interval = RevealDwell };
         _dwellTimer.Tick += (_, _) =>
         {
@@ -160,8 +163,7 @@ internal abstract class WidgetForm : Form
             ApplyWindowRegion();
             Invalidate();
         };
-        // A turned-off or fullscreen-hidden pulse has nothing to hover, so its timer stops instead of waking the app.
-        VisibleChanged += (_, _) => _hoverTimer.Enabled = Visible;
+        VisibleChanged += (_, _) => UpdateHoverCheck();
     }
 
     internal event Action<WidgetForm, RevealState>? RevealStateChanged;
@@ -513,7 +515,7 @@ internal abstract class WidgetForm : Form
             PlaySound(revealCue);
         }
 
-        _hoverTimer.Interval = state == RevealState.Hidden ? HiddenHoverInterval : RevealedHoverInterval;
+        UpdateHoverCheck();
         if (state != RevealState.Hidden)
         {
             BringToTop();
@@ -994,6 +996,32 @@ internal abstract class WidgetForm : Form
         var bounds = CalculateBounds(_state);
         bounds.Inflate(margin, margin);
         return _state == RevealState.Peek ? Rectangle.Union(bounds, GetReservedHoverBounds(Settings.DockOffset)) : bounds;
+    }
+
+    private static System.Windows.Forms.Timer CreateHiddenHoverTimer()
+    {
+        var timer = new System.Windows.Forms.Timer { Interval = HiddenHoverInterval };
+        timer.Tick += (_, _) =>
+        {
+            foreach (var pulse in HiddenPulses.ToArray())
+            {
+                pulse.EvaluatePointerState();
+            }
+        };
+        return timer;
+    }
+
+    // A turned-off or fullscreen-hidden pulse has nothing to hover, so it is not checked at all.
+    private void UpdateHoverCheck()
+    {
+        _revealedHoverTimer.Enabled = Visible && _state != RevealState.Hidden;
+        HiddenPulses.Remove(this);
+        if (Visible && _state == RevealState.Hidden)
+        {
+            HiddenPulses.Add(this);
+        }
+
+        HiddenHoverTimer.Enabled = HiddenPulses.Count > 0;
     }
 
     private void EvaluatePointerState()
@@ -1802,7 +1830,8 @@ internal abstract class WidgetForm : Form
         {
             _animationTimer.Dispose();
             _collapseTimer.Dispose();
-            _hoverTimer.Dispose();
+            HiddenPulses.Remove(this);
+            _revealedHoverTimer.Dispose();
             _dwellTimer.Dispose();
             _glimpseTimer.Dispose();
             _toolTip.Dispose();

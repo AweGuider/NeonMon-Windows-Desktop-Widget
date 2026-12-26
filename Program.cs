@@ -381,6 +381,11 @@ internal static class Program
                     return 25;
                 }
 
+                if (!SelfTestHiddenMetrics())
+                {
+                    return 26;
+                }
+
                 if (!context.SelfTestSettingsPages())
                 {
                     return 27;
@@ -1488,6 +1493,33 @@ internal static class Program
             && afterReset.FiveHour?.UsedPercent == 1
             && newWindow.FiveHour?.UsedPercent == 3
             && exhausted.FiveHour?.UsedPercent == 100 && exhausted.Source == "app-server";
+    }
+
+    // The GPU load is the busiest engine of the card over the time between two readings. Hidden averages arrive once per
+    // interval, the first one at once, and closing does not wait for the next one.
+    private static bool SelfTestHiddenMetrics()
+    {
+        if (LoadSampler.BusiestEngine([100, 0, 50], [2_000_100, 6_000_000, 50], TimeSpan.FromSeconds(1)) is not 60
+            || LoadSampler.BusiestEngine([], [5], TimeSpan.FromSeconds(1)) is not null)
+        {
+            return false;
+        }
+
+        var arrivals = new List<(long At, IReadOnlyList<double> Values)>();
+        using var arrived = new SemaphoreSlim(0);
+        var telemetry = new TelemetryService();
+        telemetry.HiddenMetricsUpdated += values =>
+        {
+            arrivals.Add((Environment.TickCount64, values));
+            arrived.Release();
+        };
+        telemetry.SetHiddenMetrics([HiddenMetric.Cpu, HiddenMetric.Gpu], 1);
+        var received = arrived.Wait(3000) && arrived.Wait(3000);
+        var closing = Environment.TickCount64;
+        telemetry.Dispose();
+        return received && Environment.TickCount64 - closing < 900
+            && arrivals[1].At - arrivals[0].At is > 700 and < 2500
+            && arrivals.All(arrival => arrival.Values.Count == 2 && arrival.Values.All(value => value is >= 0 and <= 100));
     }
 
     private static bool SelfTestRefreshPolicy()

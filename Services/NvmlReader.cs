@@ -61,11 +61,13 @@ internal sealed class NvmlReader : IDisposable
         }
     }
 
-    // Clock queries cost about 2 ms of CPU each, against well under 1 ms for utilization, so callers skip them
-    // unless the clocks are shown.
+    public bool Available => _initialized;
+
+    // NVIDIA's own figure reads higher than Task Manager's at low clocks, so it only stands in when Windows has none.
     public double ReadUtilization() =>
         _initialized && _getUtilization is not null && _getUtilization(_device, out var usage) == Success ? usage.Gpu : 0;
 
+    // Clock queries cost about 2 ms of CPU each, so callers skip them unless the clocks are shown.
     public GpuMetrics Read(bool clocks)
     {
         if (!_initialized)
@@ -73,15 +75,9 @@ internal sealed class NvmlReader : IDisposable
             return GpuMetrics.Empty;
         }
 
-        var utilization = 0d;
         double? temperature = null;
         uint? graphicsClock = null;
         uint? memoryClock = null;
-
-        if (_getUtilization is not null && _getUtilization(_device, out var usage) == Success)
-        {
-            utilization = usage.Gpu;
-        }
 
         if (_getTemperature is not null && _getTemperature(_device, TemperatureGpu, out var temp) == Success)
         {
@@ -107,7 +103,7 @@ internal sealed class NvmlReader : IDisposable
             }
         }
 
-        return new GpuMetrics(utilization, temperature, graphicsClock, memoryClock, _driver ?? "Unavailable");
+        return new GpuMetrics(temperature, graphicsClock, memoryClock, _driver ?? "Unavailable");
     }
 
     private nint LoadLibrary()
@@ -158,11 +154,10 @@ internal sealed class NvmlReader : IDisposable
 }
 
 internal sealed record GpuMetrics(
-    double Utilization,
     double? TemperatureC,
     uint? GraphicsClockMhz,
     uint? MemoryClockMhz,
     string Driver)
 {
-    public static GpuMetrics Empty { get; } = new(0, null, null, null, "Unavailable");
+    public static GpuMetrics Empty { get; } = new(null, null, null, "Unavailable");
 }

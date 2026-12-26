@@ -932,12 +932,12 @@ internal sealed class QuotaPulseForm : WidgetForm
         x += (PeekIcon + PeekIconGap) * scale;
         var textHeight = TextLineHeight(graphics, _peekFont, 0);
         var textWidth = MeasureText(graphics, item.Primary, _peekFont);
-        DrawText(graphics, item.Primary, _peekFont, item.Color, new RectangleF(x, centerY - textHeight / 2f, textWidth + 2, textHeight));
+        DrawText(graphics, item.Primary, _peekFont, item.Color, new RectangleF(x, centerY - textHeight / 2f, textWidth + 2 * scale, textHeight));
         if (item.Countdown is not null)
         {
             var countdownWidth = MeasureText(graphics, item.Countdown, _peekFont);
             DrawText(graphics, item.Countdown, _peekFont, item.CountdownColor,
-                new RectangleF(x + textWidth + CountdownGap * scale, centerY - textHeight / 2f, countdownWidth + 2, textHeight));
+                new RectangleF(x + textWidth + CountdownGap * scale, centerY - textHeight / 2f, countdownWidth + 2 * scale, textHeight));
             textWidth += CountdownGap * scale + countdownWidth;
         }
 
@@ -955,12 +955,12 @@ internal sealed class QuotaPulseForm : WidgetForm
         y += 17 * scale;
         var textHeight = TextLineHeight(graphics, _peekFont, 0);
         var textWidth = MeasureText(graphics, item.Primary, _peekFont);
-        DrawText(graphics, item.Primary, _peekFont, item.Color, new RectangleF(centerX - textWidth / 2f, y, textWidth + 2, textHeight));
+        DrawText(graphics, item.Primary, _peekFont, item.Color, new RectangleF(centerX - textWidth / 2f, y, textWidth + 2 * scale, textHeight));
         y += 16 * scale;
         if (item.Countdown is not null)
         {
             var countdownWidth = MeasureText(graphics, item.Countdown, _peekFont);
-            DrawText(graphics, item.Countdown, _peekFont, item.CountdownColor, new RectangleF(centerX - countdownWidth / 2f, y - scale, countdownWidth + 2, textHeight));
+            DrawText(graphics, item.Countdown, _peekFont, item.CountdownColor, new RectangleF(centerX - countdownWidth / 2f, y - scale, countdownWidth + 2 * scale, textHeight));
             y += 15 * scale;
         }
 
@@ -974,7 +974,7 @@ internal sealed class QuotaPulseForm : WidgetForm
             if (parts.Length == 2)
             {
                 var resetWidth = MeasureText(graphics, parts[1], _peekFont);
-                DrawText(graphics, parts[1], _peekFont, Color.FromArgb(200, Warning), new RectangleF(centerX - resetWidth / 2f, y, resetWidth + 2, textHeight));
+                DrawText(graphics, parts[1], _peekFont, Color.FromArgb(200, Warning), new RectangleF(centerX - resetWidth / 2f, y, resetWidth + 2 * scale, textHeight));
                 y += 15 * scale;
             }
         }
@@ -993,7 +993,7 @@ internal sealed class QuotaPulseForm : WidgetForm
         using var border = new Pen(Color.FromArgb(170, Warning));
         graphics.FillPath(fill, path);
         graphics.DrawPath(border, path);
-        DrawText(graphics, text, _peekFont, Warning, new RectangleF(x + 4 * scale, centerY - textHeight / 2f, textWidth + 2, textHeight));
+        DrawText(graphics, text, _peekFont, Warning, new RectangleF(x + 4 * scale, centerY - textHeight / 2f, textWidth + 2 * scale, textHeight));
     }
 
     protected override void DrawTitle(Graphics graphics)
@@ -1345,7 +1345,7 @@ internal sealed class QuotaPulseForm : WidgetForm
         var detailHeight = TextLineHeight(graphics, DetailFont, 2 * scale);
         var valueWidth = MeasureText(graphics, value, ValueFont);
         var detailTop = area.Y + valueHeight - detailHeight - 2 * scale;
-        DrawText(graphics, value, ValueFont, valueColor, new RectangleF(area.X, area.Y, valueWidth + 2, valueHeight));
+        DrawText(graphics, value, ValueFont, valueColor, new RectangleF(area.X, area.Y, valueWidth + 2 * scale, valueHeight));
         DrawText(graphics, unit, DetailFont, Muted, new RectangleF(area.X + valueWidth + 4 * scale, detailTop, 60 * scale, detailHeight));
         DrawTextRight(graphics, detail, DetailFont, detailColor, new RectangleF(area.X, detailTop, area.Width, detailHeight));
     }
@@ -1416,7 +1416,7 @@ internal sealed class QuotaPulseForm : WidgetForm
             var maxed = MaxingOut && used >= _quotaSettings.MaxedAt;
             var value = $"{used:0}%";
             var valueWidth = MeasureText(graphics, value, UptimeFont);
-            DrawText(graphics, value, UptimeFont, maxed ? Ice : Foreground, new RectangleF(330 * scale, valueTop, valueWidth + 2, valueHeight + 2));
+            DrawText(graphics, value, UptimeFont, maxed ? Ice : Foreground, new RectangleF(330 * scale, valueTop, valueWidth + 2 * scale, valueHeight + 2));
             if (maxed)
             {
                 DrawText(graphics, "★ maxed", DetailFont, Ice,
@@ -1770,7 +1770,7 @@ internal sealed class QuotaPulseForm : WidgetForm
         var stale = quota.IsStale(now);
         var value = $"{quest.Progress:0}";
         var valueWidth = MeasureText(graphics, value, UptimeFont);
-        DrawText(graphics, value, UptimeFont, stale ? Muted : Foreground, new RectangleF(area.X, area.Y + labelHeight, valueWidth + 2, valueHeight + 2));
+        DrawText(graphics, value, UptimeFont, stale ? Muted : Foreground, new RectangleF(area.X, area.Y + labelHeight, valueWidth + 2 * scale, valueHeight + 2));
         DrawText(graphics, $"/ {quest.Target:0}%", DetailFont, Muted,
             new RectangleF(area.X + valueWidth + 4 * scale, area.Y + labelHeight + valueHeight - detailHeight - scale, 60 * scale, detailHeight));
 
@@ -1863,7 +1863,7 @@ internal sealed class QuotaPulseForm : WidgetForm
         var value = $"{budget.Value:0.0}%";
         var valueWidth = MeasureText(graphics, value, ValueFont);
         var valueTop = area.Y + labelHeight;
-        DrawText(graphics, value, ValueFont, quota.IsStale(now) ? Muted : Ice, new RectangleF(area.X, valueTop, valueWidth + 2, valueHeight));
+        DrawText(graphics, value, ValueFont, quota.IsStale(now) ? Muted : Ice, new RectangleF(area.X, valueTop, valueWidth + 2 * scale, valueHeight));
         DrawText(graphics, "/day", DetailFont, Muted, new RectangleF(area.X + valueWidth + 4 * scale, valueTop + valueHeight - detailHeight - 2 * scale, 40 * scale, detailHeight));
     }
 
@@ -2060,7 +2060,7 @@ internal sealed class QuotaPulseForm : WidgetForm
         using var path = RoundedRectangle(chip, 3.5f * scale);
         using var border = new Pen(borderColor);
         graphics.DrawPath(border, path);
-        DrawText(graphics, text, _chipFont, textColor, new RectangleF(x + 4.5f * scale, y + (chip.Height - textHeight) / 2f, textWidth + 2, textHeight));
+        DrawText(graphics, text, _chipFont, textColor, new RectangleF(x + 4.5f * scale, y + (chip.Height - textHeight) / 2f, textWidth + 4 * scale, textHeight));
         return chip.Width;
     }
 

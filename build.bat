@@ -26,7 +26,7 @@ echo.
 
 :build
 echo Building NeonMon - Release...
-dotnet build NeonMon.csproj -c Release --no-restore -p:TargetPlatformDisplayName=Windows
+dotnet build NeonMon.csproj -c Release -p:TargetPlatformDisplayName=Windows
 set "BUILD_EXIT=%ERRORLEVEL%"
 
 echo.

@@ -6,9 +6,8 @@ namespace NeonMon.Services;
 internal sealed class TelemetryService : IDisposable
 {
     private readonly CancellationTokenSource _cancellation = new();
-    private readonly SystemCpuSampler _cpu = new();
-    private readonly SystemCpuSampler _hiddenCpu = new();
     private readonly NvmlReader _nvml = new();
+    private readonly LoadSampler _loads;
     private readonly MsiEcReader _msi = new();
     private readonly Dictionary<int, ProcessSample> _processSamples = [];
     private readonly AutoResetEvent _wake = new(false);
@@ -26,14 +25,13 @@ internal sealed class TelemetryService : IDisposable
     private volatile HiddenMetric[] _hiddenMetrics = [];
     private volatile int _hiddenSeconds = 15;
     private volatile bool _hiddenRestart = true;
-    private double[] _hiddenSums = [];
-    private int _hiddenCount;
-    private double _hiddenDriveUsed;
+    private double _loadSeconds;
+    private double _cpuSum;
+    private double _gpuSum;
 
     public TelemetryService()
     {
-        _cpu.Read();
-        _hiddenCpu.Read();
+        _loads = new LoadSampler(_nvml.Available);
         // Its own thread: a short job every second would keep thread pool workers spinning for about 2 ms each time.
         _loop = new Thread(SampleLoop) { IsBackground = true, Name = "NeonMon telemetry" };
         _loop.Start();
@@ -75,7 +73,7 @@ internal sealed class TelemetryService : IDisposable
         }
     }
 
-    // While the strip is hidden only these metrics are sampled, as rarely as the average over the interval allows.
+    // While the strip is hidden only these metrics are read, once per interval; the load counters add up by themselves.
     public void SetHiddenMetrics(IReadOnlyList<HiddenMetric> metrics, int seconds)
     {
         _hiddenMetrics = [.. metrics.Take(2)];
@@ -105,14 +103,6 @@ internal sealed class TelemetryService : IDisposable
     }
 
     private void Wake() => _wake.Set();
-
-    // The CPU counters add up by themselves and the GPU driver keeps recent samples, so one read covers a whole step.
-    // Some drivers keep only about 20 seconds, hence the cap. A driver that keeps none is read every second.
-    internal static int HiddenStepMs(int seconds, bool pollGpu)
-    {
-        const int longest = 15;
-        return pollGpu ? 1000 : seconds * 1000 / ((seconds + longest - 1) / longest);
-    }
 
     // LastWakeTime uses the same interrupt-time clock as TickCount64; Fast Startup "boots" count as wakes.
     internal static TimeSpan SinceLastWake(TimeSpan sinceBoot)
@@ -154,18 +144,17 @@ internal sealed class TelemetryService : IDisposable
                 var restarted = _hiddenRestart;
                 _hiddenRestart = false;
                 var metrics = _hiddenMetrics;
-                var seconds = _hiddenSeconds;
-                var step = HiddenStepMs(seconds, !_nvml.KeepsHistory && metrics.Contains(HiddenMetric.Gpu));
-                nextHiddenSample = Environment.TickCount64 + step;
                 try
                 {
-                    SampleHiddenMetrics(metrics, seconds * 1000 / step, restarted);
+                    SampleHiddenMetrics(metrics, restarted);
                     FlightRecorder.NoteMemory();
                 }
                 catch (Exception exception)
                 {
                     FlightRecorder.Add(FlightSource.Telemetry, FlightCode.SampleFailed, exception.HResult);
                 }
+
+                nextHiddenSample = Environment.TickCount64 + _hiddenSeconds * 1000L;
             }
 
             var due = Math.Min(hidden ? nextHiddenSample : long.MaxValue, _background ? nextBackgroundCapture : long.MaxValue);
@@ -197,20 +186,16 @@ internal sealed class TelemetryService : IDisposable
         NativeMethods.GlobalMemoryStatusEx(memory);
         var usedBytes = memory.TotalPhysical - memory.AvailablePhysical;
         var drives = ReadDrives();
-        // And the other way round: the first hidden value after a Peek does not average the Peek.
-        if (_active || _peeking)
-        {
-            _hiddenCpu.Read();
-        }
+        var (cpuPercent, gpuPercent) = ReadLoads(fresh: true);
 
         return new TelemetrySnapshot
         {
             CapturedAt = DateTimeOffset.Now,
             Uptime = SinceLastWake(TimeSpan.FromMilliseconds(Environment.TickCount64)),
             WindowsUptime = TimeSpan.FromMilliseconds(Environment.TickCount64),
-            CpuPercent = _cpu.Read(),
+            CpuPercent = cpuPercent,
             CpuTemperatureC = msi.CpuTemperatureC,
-            GpuPercent = gpu.Utilization,
+            GpuPercent = gpuPercent,
             GpuTemperatureC = gpu.TemperatureC ?? msi.GpuTemperatureC,
             GpuClockMhz = gpu.GraphicsClockMhz,
             GpuMemoryClockMhz = gpu.MemoryClockMhz,
@@ -226,66 +211,47 @@ internal sealed class TelemetryService : IDisposable
         };
     }
 
-    // The first sample after a restart is published at once so the tab never waits a whole interval.
-    private void SampleHiddenMetrics(HiddenMetric[] metrics, int samples, bool restarted)
+    // Adds every reading to the hidden average, because the bridge reads in between while the strip is hidden.
+    private (double Cpu, double Gpu) ReadLoads(bool fresh)
     {
-        if (restarted)
-        {
-            _hiddenSums = new double[metrics.Length];
-            _hiddenCount = 0;
-        }
-
-        for (var index = 0; index < metrics.Length; index++)
-        {
-            _hiddenSums[index] += ReadHiddenMetric(metrics[index], restarted);
-        }
-
-        _hiddenCount++;
-        if (!restarted && _hiddenCount < samples)
-        {
-            return;
-        }
-
-        var averages = _hiddenSums.Select(sum => sum / _hiddenCount).ToList();
-        _hiddenSums = new double[metrics.Length];
-        _hiddenCount = 0;
-        HiddenMetricsUpdated?.Invoke(averages);
+        var load = _loads.Read(fresh);
+        var gpu = load.Gpu ?? _nvml.ReadUtilization();
+        _loadSeconds += load.Seconds;
+        _cpuSum += load.Cpu * load.Seconds;
+        _gpuSum += gpu * load.Seconds;
+        return (load.Cpu, gpu);
     }
 
-    private double ReadHiddenMetric(HiddenMetric metric, bool restarted)
+    // The first round after a restart shows the load right now, so the tab never waits a whole interval.
+    private void SampleHiddenMetrics(HiddenMetric[] metrics, bool restarted)
     {
-        switch (metric)
+        var (cpu, gpu) = metrics.Any(metric => metric is HiddenMetric.Cpu or HiddenMetric.Gpu) ? ReadLoads(restarted) : default;
+        if (!restarted && _loadSeconds > 0)
         {
-            case HiddenMetric.Cpu:
-                // Moves the full snapshot's starting point along, so the first Peek does not average the whole hidden time.
-                if (!_background)
-                {
-                    _cpu.Read();
-                }
-
-                return _hiddenCpu.Read();
-            case HiddenMetric.Gpu:
-                if (restarted)
-                {
-                    _nvml.RestartHistory();
-                    return _nvml.ReadUtilization();
-                }
-
-                return _nvml.ReadAverageUtilization();
-            case HiddenMetric.Memory:
-                var memory = new NativeMethods.MemoryStatusEx();
-                NativeMethods.GlobalMemoryStatusEx(memory);
-                return memory.TotalPhysical == 0 ? 0 : 100d * (memory.TotalPhysical - memory.AvailablePhysical) / memory.TotalPhysical;
-            default:
-                // Disk fullness changes slowly, so it is read once per interval.
-                if (_hiddenCount == 0)
-                {
-                    var drive = new DriveInfo(SystemDrive);
-                    _hiddenDriveUsed = drive.TotalSize == 0 ? 0 : 100d * (drive.TotalSize - drive.AvailableFreeSpace) / drive.TotalSize;
-                }
-
-                return _hiddenDriveUsed;
+            (cpu, gpu) = (_cpuSum / _loadSeconds, _gpuSum / _loadSeconds);
         }
+
+        (_loadSeconds, _cpuSum, _gpuSum) = (0, 0, 0);
+        HiddenMetricsUpdated?.Invoke([.. metrics.Select(metric => metric switch
+        {
+            HiddenMetric.Cpu => cpu,
+            HiddenMetric.Gpu => gpu,
+            HiddenMetric.Memory => ReadMemoryUsed(),
+            _ => ReadSystemDriveUsed()
+        })]);
+    }
+
+    private static double ReadMemoryUsed()
+    {
+        var memory = new NativeMethods.MemoryStatusEx();
+        NativeMethods.GlobalMemoryStatusEx(memory);
+        return memory.TotalPhysical == 0 ? 0 : 100d * (memory.TotalPhysical - memory.AvailablePhysical) / memory.TotalPhysical;
+    }
+
+    private static double ReadSystemDriveUsed()
+    {
+        var drive = new DriveInfo(SystemDrive);
+        return drive.TotalSize == 0 ? 0 : 100d * (drive.TotalSize - drive.AvailableFreeSpace) / drive.TotalSize;
     }
 
     public static string SystemDrive => (Environment.GetEnvironmentVariable("SystemDrive") ?? "C:").TrimEnd('\\');
@@ -389,6 +355,7 @@ internal sealed class TelemetryService : IDisposable
         _loop.Join(TimeSpan.FromSeconds(2));
 
         _msi.Dispose();
+        _loads.Dispose();
         _nvml.Dispose();
         _cancellation.Dispose();
         _wake.Dispose();

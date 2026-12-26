@@ -2,6 +2,27 @@
 
 Release notes for each version. When a version tag is pushed, the Release workflow copies the matching section into the GitHub release. The [devlog](docs/devlog.md) has the longer story with screenshots.
 
+## v0.18.0
+
+### What's new
+
+- **Focus pulse (beta).** A board on the edge of your screen that sorts your tasks into Do, Plan, Hand off and Drop, with a first small step on every card. Hover over a card for the whole task, and drag it to another box. Focus is off by default, and it isn't a to-do app: it reads a file that another tool of yours writes. [How Focus works](https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/blob/main/docs/focus.md) shows how to get one, for example from an AI agent.
+- **Google Antigravity limits.** Quota pulse can show up to four limits. Turn on Gemini, or the limit Antigravity's Claude and GPT models share, in **Settings → Quota → Providers**. NeonMon never starts Antigravity itself, so these rows update while you use it.
+- **Notes export and import.** Save all notes as Markdown files, which Obsidian reads, or as one backup file. Importing only adds notes you don't have, saves a backup first, and can be undone. It is in **Settings → Notes → Notes** and the Notes menu.
+- **New Settings window.** Icons, tabs for each pulse, and every option in clear groups. Hotkeys and quota providers have their own pages, and scrolling is smooth. Your settings stay as they are; some moved: **Strip** is now **Layout**, and System's **Hidden tab** and **Peek** are now **Display**.
+- **A new README** with guides for [quota setup](https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/blob/main/docs/quota.md), [installing](https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/blob/main/docs/install.md) and [Focus](https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/blob/main/docs/focus.md).
+
+### Improvements
+
+- **Quota pulse:** each Claude account keeps its own weeks and quests.
+- **Quota pulse:** the Codex resets pill shows its whole expiry date.
+
+### Fixes
+
+- **Quota and System pulses:** numbers are no longer cut off at high display scaling.
+- **Launcher settings:** dragging an entry in a scrolled list drops it where you let go.
+
+**Full Changelog**: https://github.com/AweGuider/NeonMon-Windows-Desktop-Widget/compare/v0.17.0...v0.18.0
 ## v0.17.0
 
 ### What's new

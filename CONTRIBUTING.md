@@ -11,6 +11,8 @@ dotnet build -c Release
 .\bin\Release\net9.0-windows\NeonMon.exe --self-test
 ```
 
+Or double-click `build.bat`: it offers to close a running NeonMon, builds, and starts the new build.
+
 The self-test exits with code 0 when the local bridge, quota data, and safety checks work. CI runs the same build and self-test on every push and pull request.
 
 ## Checking UI changes
@@ -22,7 +24,7 @@ NeonMon can render any strip to a PNG with fixed sample data, which makes UI cha
 .\bin\Release\net9.0-windows\NeonMon.exe --render-preview quota.png Large --strip quota --state Peek --dock Top --sample
 ```
 
-Options: `--strip system|quota`, `--state Hidden|Peek|Open`, `--dock Top|Bottom|Left|Right`, and a size of `Small`, `Medium`, or `Large`. For Quota pulse, `--view results` renders the Results view, `--goal MaxOut|Off` sets min-max mode, and `--colors Warn|Reward` sets the low-quota colours. If a change is not meant to affect a view, its render should stay pixel-identical. Include before and after renders in pull requests that change the UI.
+Options: `--strip system|quota|launcher|notes|focus`, `--state Hidden|Peek|Open`, `--dock Top|Bottom|Left|Right`, and a size of `Small`, `Medium`, or `Large`. For Quota pulse, `--rows 3|4` adds the Antigravity limits, `--view results` renders the Results view, `--goal MaxOut|Off` sets min-max mode, and `--colors Warn|Reward` sets the low-quota colours. If a change is not meant to affect a view, its render should stay pixel-identical. Include before and after renders in pull requests that change the UI.
 
 ## Releasing
 

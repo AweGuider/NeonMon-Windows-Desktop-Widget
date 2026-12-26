@@ -1,8 +1,24 @@
 # Devlog
 
-How NeonMon grew from a single system-monitor strip into a desktop widget with four pulses. Every screenshot below is rendered by the build from that point in history. Newest changes come first.
+How NeonMon grew from a single system-monitor strip into a desktop widget with five pulses. Every screenshot below is rendered by the build from that point in history. Newest changes come first.
 
 [Back to the README](../README.md)
+
+## December 2026: Focus, four limits and a new face (v0.18.0)
+
+**Focus** started from a simple problem: a long task list doesn't tell you what to do next. The fifth pulse sorts tasks into the four boxes of the Eisenhower matrix and shows a first step that takes under a minute on every card. The main decision was what it should not be. NeonMon has no business owning anyone's tasks, so Focus only reads a file that another tool writes, and keeps the cards you moved in a file of its own. That makes it harder to start with, so the empty pulse offers an example board and a prompt that lets an AI agent write the missing tool. It ships as a beta, switched off.
+
+![Focus pulse with sample tasks in four boxes](images/focus-large.png)
+
+**Quota pulse** was built for two providers. Google Antigravity brought two more limits, and with them a question: how do you fit four rows into a tab a few pixels high? With three rows, each provider keeps its dot and two short lines; with four, the dots become small caps. The first plan was to ask Antigravity's command-line tool for the numbers in the background, but Google doesn't support that on personal plans. So Antigravity hands NeonMon its limits through its status line while you use it, as Claude Code does, and the rows say when that last happened.
+
+![Quota pulse with four limits](images/quota-four-large.png)
+
+**Settings** had grown page by page until options were hard to find. The window got icons, tabs for each pulse and one kind of card for everything. Every option was checked against the old window, so nothing went missing. Because the window draws itself, smooth scrolling needed its own solution: a page is drawn once and then only moved.
+
+![The new Settings window with tabs and cards](images/settings-providers.png)
+
+**The README** still described a usage tool, though NeonMon had long become more than that. It went through seven rounds of pictures, from a busy desktop to one line of text and a heartbeat. The long setup text moved to pages of its own.
 
 ## December 26, 2026: tags, and notes your agent can read (v0.17.0)
 
@@ -14,7 +30,7 @@ Many of those notes are about a project that Claude Code or Codex is working on,
 
 Two problems came in as GitHub issues, and the new report window helped with one of them.
 
-- **"No Note pulse anywhere."** Notes was simply off by default, and nothing said so. New installs now start with every pulse on, and a pulse peeks for a moment when it is turned on. It also turned out that a tab on the edge between two monitors is nearly impossible to hit, because the pointer slides on to the next screen. Such a pulse now moves to a free edge.
+- **"No Note pulse anywhere."** Notes was on, but its tab most likely sat on the edge between two monitors, where the pointer slides on to the next screen and an empty tab is easy to miss. A pulse now peeks for a moment when it is turned on, and moves off such an edge to a free one. New installs also start with every pulse on, so nobody has to look for one first.
 - **An early reset that never showed.** Every open Claude Code session keeps redrawing its status line with the last numbers it saw, so NeonMon kept the highest value to avoid jumping back. When Anthropic reset a limit early, the old high number won until the week was over. The report came with the cause and a suggested fix, and the fix follows its main idea: keep each session apart, and trust the one that heard from Claude most recently.
 
 The first of the two arrived with an almost empty form, because GitHub ignores list answers that come from a link. NeonMon now writes them into text fields instead.

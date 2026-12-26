@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace NeonMon.UI;
@@ -27,9 +28,9 @@ internal sealed class SmoothScroll : IDisposable
     private float _position;
     private float _raw;
     private float _written;
-    private long _lastWheel;
-    private long _lastTick;
-    private long _lastNotch;
+    private double _lastWheel;
+    private double _lastTick;
+    private double _lastNotch;
 
     // current: where the view is now; max: the furthest it rests; apply: moves the view, past the ends included.
     public SmoothScroll(Func<float> current, Func<float> max, Action<float> apply)
@@ -42,6 +43,13 @@ internal sealed class SmoothScroll : IDisposable
 
     // Pixels the view may be pulled past an end.
     public float Stretch { get; set; } = 18;
+
+    // How often the view moves. Windows ticks about every 15.6 ms, so an interval just under that can skip every other tick
+    // when a step takes a few milliseconds; a shorter one catches each.
+    public int FrameMs
+    {
+        set => _timer.Interval = value;
+    }
 
     public bool Active => _timer.Enabled;
 
@@ -60,7 +68,7 @@ internal sealed class SmoothScroll : IDisposable
             return;
         }
 
-        var now = Environment.TickCount64;
+        var now = Now();
         if (now - _lastNotch < QuickMs)
         {
             pixels *= Boost;
@@ -89,7 +97,7 @@ internal sealed class SmoothScroll : IDisposable
             return;
         }
 
-        var now = Environment.TickCount64;
+        var now = Now();
         var max = Math.Max(0, _max());
         var rested = now - _lastWheel >= RestMs;
         if (rested)
@@ -98,7 +106,7 @@ internal sealed class SmoothScroll : IDisposable
         }
 
         var target = _raw < 0 ? -Resist(-_raw) : _raw > max ? max + Resist(_raw - max) : _raw;
-        var elapsed = Math.Max(1, now - _lastTick);
+        var elapsed = (float)Math.Max(1, now - _lastTick);
         _lastTick = now;
         var returning = rested && (_position < 0 || _position > max);
         _position += (target - _position) * (1 - MathF.Exp(-elapsed / (returning ? ReturnMs : GlideMs)));
@@ -113,6 +121,10 @@ internal sealed class SmoothScroll : IDisposable
 
     // Each pixel past the end moves the view less, approaching Stretch but never reaching it.
     private float Resist(float over) => Stretch * (1 - 1 / (1 + over / Stretch));
+
+    // Milliseconds. Environment.TickCount64 only moves every 15.6 ms or so, about one frame, which made some frames stand still
+    // and the next one jump.
+    private static double Now() => Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency;
 
     private void Write(float value)
     {

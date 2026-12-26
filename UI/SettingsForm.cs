@@ -126,6 +126,18 @@ internal sealed class SettingsForm : Form
     private const int CardPadding = 16;
     private const int HeartFillMs = 700;
     private const int HeartDrainMs = 280;
+    private const int ScrollStretch = 54;
+    private const int BarZone = 16;
+    private const int BarRestMs = 1000;
+    private const int BarFrameMs = 10;
+    private const int BarInMs = 180;
+    private const int BarOutMs = 260;
+    private const int SwitchMs = 240;
+    private const int PushMs = 280;
+    private const int PressMs = 60;
+    private const int ReleaseMs = 180;
+    private const int DragEdge = 48;
+    private const int DragSpeed = 12;
 
     private static readonly Color Background = Color.FromArgb(7, 16, 21);
     private static readonly Color Foreground = Color.FromArgb(224, 246, 249);
@@ -163,6 +175,28 @@ internal sealed class SettingsForm : Form
     private RectangleF _track;
     private RectangleF _thumb;
     private bool _draggingThumb;
+    private readonly SmoothScroll _glide;
+    private readonly System.Windows.Forms.Timer _barTimer = new();
+    private float _barShown;
+    private long _barUsed;
+    private long _barTick;
+    private Point? _pointer;
+    private readonly Tweens _controls;
+    private readonly Tweens _pageMotion;
+    private string _section = "";
+    private RectangleF _tabLine;
+    private Bitmap? _leaving;
+    private Point _leavingAt;
+    private Size _pushWay;
+    private float _pushed;
+    private Rectangle _pressedArea;
+    private int _bodyTop;
+
+    // How many of the hit areas, counted from the first, belong to the list and the pinned header; the rest scroll below it.
+    private int _fixedAreas;
+    private Strip? _strip;
+    private readonly System.Windows.Forms.Timer _dragScroll = new() { Interval = 10 };
+    private int _dragY;
     private Rectangle _hoveredArea;
     private float _dragStartY;
     private float _dragStartScroll;
@@ -180,6 +214,11 @@ internal sealed class SettingsForm : Form
     {
         _pages = pages;
         _shine = new ButtonShine(this);
+        _glide = new SmoothScroll(() => _scroll, () => MaxScroll, position => MoveTo(MathF.Round(position))) { FrameMs = 10 };
+        _barTimer.Tick += (_, _) => StepBar();
+        _controls = new Tweens(this);
+        _pageMotion = new Tweens(this);
+        _dragScroll.Tick += (_, _) => StepDragScroll();
         Text = "NeonMon settings";
         Icon = icon;
         FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -255,30 +294,45 @@ internal sealed class SettingsForm : Form
             return true;
         }
 
-        float? scroll = keyData switch
+        float? by = keyData switch
         {
-            Keys.Up => _scroll - Px(RowHeight),
-            Keys.Down => _scroll + Px(RowHeight),
-            Keys.PageUp => _scroll - ClientSize.Height * 0.8f,
-            Keys.PageDown => _scroll + ClientSize.Height * 0.8f,
-            Keys.Home => 0,
-            Keys.End => float.MaxValue,
+            Keys.Up => -Px(RowHeight),
+            Keys.Down => Px(RowHeight),
+            Keys.PageUp => -BodyArea.Height * 0.8f,
+            Keys.PageDown => BodyArea.Height * 0.8f,
+            Keys.Home => -_scroll,
+            Keys.End => MaxScroll - _scroll,
             _ => null
         };
-        if (scroll is null)
+        if (by is null)
         {
             return false;
         }
 
-        _scroll = scroll.Value;
+        Glide(by.Value);
         return true;
     }
 
     private void Select(SettingsPage page)
     {
         var wasSupport = _selected.Title == SupportTitle;
+        if (_selected != (page.Group, page.Title))
+        {
+            StartPush(page);
+            if (page.Group is null || page.Group != _selected.Group)
+            {
+                _pageMotion.Forget(TabLeft);
+                _pageMotion.Forget(TabWidth);
+            }
+
+            _controls.Clear();
+        }
+
+        DropStrip();
         _selected = (page.Group, page.Title);
+        _glide.Stop();
         _scroll = 0;
+        WakeBar();
         if (wasSupport != (page.Title == SupportTitle))
         {
             AnimateHeart(page.Title == SupportTitle);
@@ -286,6 +340,10 @@ internal sealed class SettingsForm : Form
     }
 
     internal const string SupportTitle = "Support";
+    private const string PagePush = "page";
+    private const string ListLight = "list";
+    private const string TabLeft = "tab left";
+    private const string TabWidth = "tab width";
 
     // Opening Support fills its heart from the inside out, then it beats twice, the second time softer; leaving empties it
     // back to the middle. A new run replaces one still going.
@@ -369,6 +427,10 @@ internal sealed class SettingsForm : Form
     private static bool HasTabs(IReadOnlyList<SettingsPage> pages, SettingsPage page) =>
         page.Group is not null && pages.Count(other => other.Group == page.Group) > 1;
 
+    // The page name, switch and tabs stay put; everything below them scrolls.
+    private int PinnedHeight(IReadOnlyList<SettingsPage> pages, SettingsPage page) =>
+        Px(PageTop) + Px(TitleHeight) + (HasTabs(pages, page) ? Px(8) + Px(TabsHeight) + Px(1) + 1 : Px(8));
+
     private float HeadHeight(IReadOnlyList<SettingsPage> pages, SettingsPage page) =>
         Px(PageTop) + Px(TitleHeight) + (HasTabs(pages, page) ? Px(8) + Px(TabsHeight) + Px(16) : Px(14)) + (page.Intro is null ? 0 : Px(IntroHeight));
 
@@ -445,6 +507,8 @@ internal sealed class SettingsForm : Form
     {
         base.OnDpiChanged(args);
         CreateFonts();
+        EndPush();
+        DropStrip();
         ClientSize = WindowSize(Screen.FromControl(this));
         Invalidate();
     }
@@ -454,20 +518,92 @@ internal sealed class SettingsForm : Form
         var graphics = args.Graphics;
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+        // Only the bar moved, and nothing of the page is under it.
+        if (!_track.IsEmpty && args.ClipRectangle.X >= ClientSize.Width - Px(BarZone))
+        {
+            DrawScrollBar(graphics, _contentHeight);
+            return;
+        }
+
+        var content = ContentArea;
+        if (_leaving is not null)
+        {
+            _strip ??= CreateStrip(graphics);
+            _pushed = _pageMotion.Follow(PagePush, 1, PushMs, content, settle: true);
+            if (_pushed >= 1)
+            {
+                EndPush();
+            }
+        }
+
+        if (_leaving is not null
+            || ((_glide.Active || _draggingThumb) && !_controls.Active && _draggedEntry < 0 && !_externalDrop && _pressedArea.IsEmpty))
+        {
+            _strip ??= CreateStrip(graphics);
+            DrawStrip(graphics, _strip, args.ClipRectangle);
+        }
+        else
+        {
+            DropStrip();
+            var pages = _pages();
+            var page = pages[SelectedIndex(pages)];
+            var layout = Arrange(graphics, pages, page);
+            _contentHeight = layout.Height;
+            if (!_glide.Active)
+            {
+                _scroll = Math.Clamp(_scroll, 0, MaxScroll);
+            }
+
+            DrawFixed(graphics, pages, page);
+            graphics.SetClip(BodyArea);
+            DrawContent(graphics, pages, page, layout, ClientSize.Height);
+            graphics.SetClip(content);
+        }
+
+        if (!_tabLine.IsEmpty)
+        {
+            var row = _tabLine with { X = ContentLeft, Width = ContentRight - ContentLeft };
+            var left = _pageMotion.Follow(TabLeft, _tabLine.X, PushMs, row, settle: true);
+            var width = _pageMotion.Follow(TabWidth, _tabLine.Width, PushMs, row, settle: true);
+            using var accent = new SolidBrush(Cyan);
+            graphics.FillRectangle(accent, left, row.Y, width, row.Height);
+        }
+
+        // The name of the page changes at once, so it comes up softly while the page below it moves in.
+        if (_leaving is not null && _pushWay.Height != 0)
+        {
+            using var veil = new SolidBrush(Color.FromArgb((int)(180 * (1 - _pushed)), Background));
+            graphics.FillRectangle(veil, content.X, 0, content.Width, _bodyTop);
+        }
+
+        graphics.ResetClip();
+        DrawScrollBar(graphics, _contentHeight);
+    }
+
+    private Rectangle ContentArea => new(Px(NavWidth) + 1, 0, ClientSize.Width - Px(NavWidth) - 1, ClientSize.Height);
+
+    private Rectangle BodyArea => Rectangle.FromLTRB(ContentArea.Left, _bodyTop, ContentArea.Right, ContentArea.Bottom);
+
+    private void DrawFixed(Graphics graphics, IReadOnlyList<SettingsPage> pages, SettingsPage page)
+    {
+        _bodyTop = PinnedHeight(pages, page);
         _hitAreas.Clear();
+        DrawNavigation(graphics, pages, page);
+        DrawHead(graphics, pages, page);
+        _fixedAreas = _hitAreas.Count;
+    }
+
+    private void DrawContent(Graphics graphics, IReadOnlyList<SettingsPage> pages, SettingsPage page, PageLayout layout, float bottom)
+    {
         _identifyAreas.Clear();
         _entryAreas.Clear();
         _dropBlock.Clear();
+        if (page.Intro is not null)
+        {
+            DrawText(graphics, page.Intro, _hintFont, Soft,
+                new RectangleF(ContentLeft, HeadHeight(pages, page) - Px(IntroHeight) - _scroll, ContentRight - ContentLeft, Px(18)), StringAlignment.Near);
+        }
 
-        var pages = _pages();
-        var page = pages[SelectedIndex(pages)];
-        var layout = Arrange(graphics, pages, page);
-        _contentHeight = layout.Height;
-        _scroll = Math.Clamp(_scroll, 0, Math.Max(0, _contentHeight - ClientSize.Height));
-
-        DrawNavigation(graphics, pages, page);
-        graphics.SetClip(new RectangleF(Px(NavWidth) + 1, 0, ClientSize.Width, ClientSize.Height));
-        DrawHead(graphics, pages, page);
         foreach (var card in layout.Cards)
         {
             DrawPanel(graphics, new RectangleF(ContentLeft, card.Top - _scroll, ContentRight - ContentLeft, card.Height));
@@ -475,8 +611,14 @@ internal sealed class SettingsForm : Form
 
         foreach (var placed in layout.Rows)
         {
+            if (placed.Row is SectionRow or CardRow)
+            {
+                _section = placed.Row.Label;
+            }
+
+            // A drag counts entries by their place in the list, so those scrolled out of view are drawn too.
             var y = placed.Top - _scroll;
-            if (y + placed.Height > 0 && y < ClientSize.Height)
+            if (placed.Row is LauncherEntryRow || (y + placed.Height > 0 && y < bottom))
             {
                 var controls = _hitAreas.Count;
                 DrawRow(graphics, placed, y);
@@ -496,58 +638,277 @@ internal sealed class SettingsForm : Form
 
         DrawDropBlock(graphics);
         DrawEntryDropLine(graphics);
-        graphics.ResetClip();
         if (!page.Rows.OfType<CardRow>().Any(card => card.Lines.Any(line => line.Shine)))
         {
             _shine.Stop();
         }
-
-        DrawScrollBar(graphics, _contentHeight);
     }
 
-    // The page area scrolls when it is taller than the window; the navigation stays put.
+    // The whole page drawn once, unscrolled, with what can be clicked on it. While the page glides or fades in, each frame
+    // only moves this picture: drawing all the text again takes longer than a frame lasts. It is dropped once the page rests.
+    private sealed record Strip(Bitmap Picture, IReadOnlyList<SettingsPage> Pages, SettingsPage Page, List<(Rectangle Area, Action Click)> Hits,
+        List<(Rectangle Area, LauncherEntryRow Row)> Entries, List<Rectangle> Drops, List<(Rectangle Area, Rectangle Monitor, int Number)> Monitors);
+
+    private Strip CreateStrip(Graphics screen)
+    {
+        var pages = _pages();
+        var page = pages[SelectedIndex(pages)];
+        var layout = Arrange(screen, pages, page);
+        _contentHeight = layout.Height;
+        var content = ContentArea;
+        var height = (int)Math.Max(_contentHeight, content.Height);
+        var picture = new Bitmap(content.Width, height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        picture.SetResolution(screen.DpiX, screen.DpiY);
+        using var graphics = Graphics.FromImage(picture);
+        graphics.Clear(Background);
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+        graphics.TranslateTransform(-content.X, 0);
+        var (scroll, hovered, entry) = (_scroll, _hoveredArea, _hoveredEntry);
+        (_scroll, _hoveredArea, _hoveredEntry) = (0, Rectangle.Empty, -1);
+        _hitAreas.Clear();
+        DrawContent(graphics, pages, page, layout, height);
+        (_scroll, _hoveredArea, _hoveredEntry) = (scroll, hovered, entry);
+        _fixedAreas = -1;
+        return new Strip(picture, pages, page, [.. _hitAreas], [.. _entryAreas], [.. _dropBlock], [.. _identifyAreas]);
+    }
+
+    private void DrawStrip(Graphics graphics, Strip strip, Rectangle clip)
+    {
+        if (_fixedAreas < 0 || clip.X < ContentArea.X || clip.Y < _bodyTop)
+        {
+            DrawFixed(graphics, strip.Pages, strip.Page);
+        }
+        else
+        {
+            _hitAreas.RemoveRange(_fixedAreas, _hitAreas.Count - _fixedAreas);
+        }
+
+        var entering = _leaving is null ? Size.Empty : Pushed(1 - _pushed);
+        var top = entering.Height - (int)MathF.Round(_scroll);
+        Rectangle Moved(Rectangle area) => new(area.X + entering.Width, area.Y + top, area.Width, area.Height);
+        _hitAreas.AddRange(strip.Hits.Select(hit => (Moved(hit.Area), hit.Click)));
+        _entryAreas.Clear();
+        _entryAreas.AddRange(strip.Entries.Select(entry => (Moved(entry.Area), entry.Row)));
+        _dropBlock.Clear();
+        _dropBlock.AddRange(strip.Drops.Select(Moved));
+        _identifyAreas.Clear();
+        _identifyAreas.AddRange(strip.Monitors.Select(monitor => (Moved(monitor.Area), monitor.Monitor, monitor.Number)));
+
+        graphics.SetClip(BodyArea);
+        DrawBody(graphics, strip);
+        graphics.SetClip(ContentArea);
+    }
+
+    // How far a page is along the way of the push, in whole pixels: 0 in place, 1 a full page away.
+    private Size Pushed(float amount) => new((int)MathF.Round(_pushWay.Width * amount), (int)MathF.Round(_pushWay.Height * amount));
+
+    private void DrawBody(Graphics graphics, Strip strip)
+    {
+        var entering = Size.Empty;
+        if (_leaving is not null)
+        {
+            entering = Pushed(1 - _pushed);
+            DrawPicture(graphics, _leaving, _leavingAt.X + entering.Width - _pushWay.Width, _leavingAt.Y + entering.Height - _pushWay.Height);
+        }
+
+        // The picture is blank where the pinned header goes; that part must not cover the page that leaves.
+        var state = graphics.Save();
+        var body = BodyArea;
+        body.Offset(entering.Width, entering.Height);
+        graphics.IntersectClip(body);
+        DrawPicture(graphics, strip.Picture, ContentArea.X + entering.Width, entering.Height - (int)MathF.Round(_scroll));
+        graphics.Restore(state);
+    }
+
+    private static void DrawPicture(Graphics graphics, Bitmap picture, int x, int y)
+    {
+        var state = graphics.Save();
+        graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+        graphics.PixelOffsetMode = PixelOffsetMode.Half;
+        graphics.CompositingMode = CompositingMode.SourceCopy;
+        graphics.DrawImage(picture, new Rectangle(x, y, picture.Width, picture.Height), 0, 0, picture.Width, picture.Height, GraphicsUnit.Pixel);
+        graphics.Restore(state);
+    }
+
+    // The new page pushes the old one out: sideways between tabs, up or down between pages of the list. What leaves is a
+    // picture of what is on screen now, so a quick second click carries on from the middle of the first push.
+    private void StartPush(SettingsPage page)
+    {
+        if (!Motion.Enabled || !IsHandleCreated || _bodyTop == 0)
+        {
+            return;
+        }
+
+        var pages = _pages().ToList();
+        var from = pages.FindIndex(other => other.Group == _selected.Group && other.Title == _selected.Title);
+        var to = pages.FindIndex(other => other.Group == page.Group && other.Title == page.Title);
+        var body = BodyArea;
+        var picture = new Bitmap(body.Width, body.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        using (var screen = CreateGraphics())
+        using (var graphics = Graphics.FromImage(picture))
+        {
+            _strip ??= CreateStrip(screen);
+            graphics.Clear(Background);
+            graphics.TranslateTransform(-body.X, -body.Y);
+            DrawBody(graphics, _strip);
+        }
+
+        _leaving?.Dispose();
+        _leaving = picture;
+        _leavingAt = body.Location;
+        var way = to < from ? -1 : 1;
+        _pushWay = page.Group is not null && page.Group == _selected.Group ? new Size(way * body.Width, 0) : new Size(0, way * body.Height);
+        _pushed = 0;
+        _pageMotion.Set(PagePush, 0);
+    }
+
+    private void EndPush()
+    {
+        _leaving?.Dispose();
+        _leaving = null;
+        _pushed = 0;
+    }
+
+    private void DropStrip()
+    {
+        _strip?.Picture.Dispose();
+        _strip = null;
+    }
+
+    // The page area scrolls when it is taller than the window; the navigation stays put. At rest the bar is off the
+    // right edge; it slides in from there and back out.
     private void DrawScrollBar(Graphics graphics, float contentHeight)
     {
-        var visible = (float)ClientSize.Height;
+        var visible = (float)ClientSize.Height - _bodyTop;
+        contentHeight -= _bodyTop;
         if (contentHeight <= visible)
         {
             _track = _thumb = RectangleF.Empty;
             return;
         }
 
-        _track = new RectangleF(ClientSize.Width - Px(9), Px(8), Px(5), visible - Px(16));
+        _track = new RectangleF(ClientSize.Width - Px(9), _bodyTop + Px(8), Px(5), visible - Px(16));
         var thumbHeight = Math.Max(Px(28), _track.Height * visible / contentHeight);
-        var thumbTop = _track.Y + (_track.Height - thumbHeight) * _scroll / (contentHeight - visible);
+        var thumbTop = _track.Y + (_track.Height - thumbHeight) * Math.Clamp(_scroll / (contentHeight - visible), 0, 1);
         _thumb = new RectangleF(_track.X, thumbTop, _track.Width, thumbHeight);
-        using (var trackPath = RoundedRectangle(_track, _track.Width / 2))
+        if (_barShown <= 0)
+        {
+            return;
+        }
+
+        var hidden = Px(BarZone) * (1 - _barShown * _barShown * (3 - 2 * _barShown));
+        using (var trackPath = RoundedRectangle(_track with { X = _track.X + hidden }, _track.Width / 2))
         using (var trackBrush = new SolidBrush(Color.FromArgb(16, Cyan)))
         {
             graphics.FillPath(trackBrush, trackPath);
         }
 
-        using var thumbPath = RoundedRectangle(_thumb, _thumb.Width / 2);
+        using var thumbPath = RoundedRectangle(_thumb with { X = _thumb.X + hidden }, _thumb.Width / 2);
         using var thumbBrush = new SolidBrush(Color.FromArgb(_draggingThumb ? 150 : 90, Cyan));
         graphics.FillPath(thumbBrush, thumbPath);
     }
 
-    private void ScrollTo(float scroll)
+    private bool HasTabLine => !_tabLine.IsEmpty;
+
+    private float MaxScroll => Math.Max(0, _contentHeight - ClientSize.Height);
+
+    // What is under the pointer changes with the page, but is only lit again once the page rests.
+    private void MoveTo(float scroll)
     {
         _scroll = scroll;
-        Invalidate();
+        WakeBar();
+        Invalidate(HasTabLine ? BodyArea : ContentArea);
+        if (_pointer is { } pointer && !_glide.Active && !_draggingThumb && _pressedEntry < 0)
+        {
+            Update();
+            UpdateHover(pointer, quiet: true);
+        }
+    }
+
+    // The wheel, the keys and a click beside the thumb glide like the Notes list; dragging the thumb follows the pointer.
+    private void Glide(float pixels)
+    {
+        _glide.Stretch = Px(ScrollStretch);
+        _glide.Wheel(pixels);
     }
 
     protected override void OnMouseWheel(MouseEventArgs args)
     {
         base.OnMouseWheel(args);
-        ScrollTo(_scroll - args.Delta / 120f * Px(RowHeight * 2));
+        Glide(-args.Delta / 120f * Px(RowHeight * 2));
+    }
+
+    protected override void OnShown(EventArgs args)
+    {
+        base.OnShown(args);
+        WakeBar();
+    }
+
+    // The bar stays while the pointer is beside it, and otherwise shows for a moment after a scroll or a page change.
+    private bool BarHeld => _draggingThumb || (!_track.IsEmpty && _pointer is { } pointer && pointer.X >= ClientSize.Width - Px(BarZone));
+
+    private void WakeBar()
+    {
+        if (!IsHandleCreated)
+        {
+            return;
+        }
+
+        _barUsed = Environment.TickCount64;
+        if (!_barTimer.Enabled || _barTimer.Interval != BarFrameMs)
+        {
+            _barTick = _barUsed;
+            _barTimer.Interval = BarFrameMs;
+            _barTimer.Start();
+        }
+    }
+
+    // Slides toward shown or hidden, then sleeps until the bar has rested long enough. Nothing runs while it is hidden or held.
+    private void StepBar()
+    {
+        var now = Environment.TickCount64;
+        var held = BarHeld;
+        var rest = BarRestMs - (now - _barUsed);
+        var target = held || rest > 0 ? 1 : 0;
+        if (_barTimer.Interval != BarFrameMs)
+        {
+            _barTick = now;
+            _barTimer.Interval = BarFrameMs;
+        }
+
+        var step = Motion.Enabled ? (now - _barTick) / (float)(target == 1 ? BarInMs : BarOutMs) : 1;
+        _barTick = now;
+        _barShown = target == 1 ? Math.Min(1, _barShown + step) : Math.Max(0, _barShown - step);
+        Invalidate(new Rectangle(ClientSize.Width - Px(BarZone), 0, Px(BarZone), ClientSize.Height));
+        if (_barShown != target)
+        {
+            return;
+        }
+
+        if (target == 0 || held)
+        {
+            _barTimer.Stop();
+        }
+        else
+        {
+            _barTimer.Interval = (int)Math.Max(16, rest);
+        }
     }
 
     protected override void OnMouseDown(MouseEventArgs args)
     {
         base.OnMouseDown(args);
         _suppressClick = false;
+        if (args.Button == MouseButtons.Left && HitAt(args.Location).Area is { IsEmpty: false } pressed)
+        {
+            _pressedArea = pressed;
+            _controls.Set(pressed, 0);
+            Invalidate();
+        }
+
         if (args.Button == MouseButtons.Left && !_track.Contains(args.Location.X, args.Location.Y)
-            && !_hitAreas.Any(hit => hit.Area.Contains(args.Location)) && EntryAt(args.Location) is var entry and >= 0)
+            && HitAt(args.Location).Click is null && EntryAt(args.Location) is var entry and >= 0)
         {
             _pressedEntry = entry;
             _entryPressPoint = args.Location;
@@ -562,6 +923,7 @@ internal sealed class SettingsForm : Form
 
         if (_thumb.Contains(args.Location.X, args.Location.Y))
         {
+            _glide.Stop();
             _draggingThumb = true;
             _dragStartY = args.Y;
             _dragStartScroll = _scroll;
@@ -570,13 +932,14 @@ internal sealed class SettingsForm : Form
         }
         else
         {
-            ScrollTo(_scroll + (args.Y < _thumb.Y ? -1 : 1) * ClientSize.Height * 0.8f);
+            Glide((args.Y < _thumb.Y ? -1 : 1) * BodyArea.Height * 0.8f);
         }
     }
 
     protected override void OnMouseUp(MouseEventArgs args)
     {
         base.OnMouseUp(args);
+        ReleasePress();
         if (_pressedEntry >= 0)
         {
             var from = _draggedEntry;
@@ -603,6 +966,16 @@ internal sealed class SettingsForm : Form
         {
             _draggingThumb = false;
             Capture = false;
+            WakeBar();
+            Invalidate();
+        }
+    }
+
+    private void ReleasePress()
+    {
+        if (!_pressedArea.IsEmpty)
+        {
+            _pressedArea = Rectangle.Empty;
             Invalidate();
         }
     }
@@ -643,17 +1016,21 @@ internal sealed class SettingsForm : Form
     {
         var item = new RectangleF(Px(8), y, Px(NavWidth - 16), Px(NavItemHeight));
         var hovered = IsHovered(item);
-        if (selected || hovered)
+        if (hovered && !selected)
         {
-            using var fill = new SolidBrush(selected ? Color.FromArgb(26, Cyan) : Color.FromArgb(13, Ice));
+            using var fill = new SolidBrush(Color.FromArgb(13, Ice));
             using var path = RoundedRectangle(item, Px(6));
             graphics.FillPath(fill, path);
         }
 
         if (selected)
         {
+            var light = item with { Y = _pageMotion.Follow(ListLight, item.Y, PushMs, new RectangleF(0, 0, Px(NavWidth), ClientSize.Height), settle: true) };
+            using var fill = new SolidBrush(Color.FromArgb(26, Cyan));
+            using var path = RoundedRectangle(light, Px(6));
+            graphics.FillPath(fill, path);
             using var accent = new SolidBrush(Cyan);
-            graphics.FillRectangle(accent, item.X, item.Y + Px(7), Px(2), item.Height - Px(14));
+            graphics.FillRectangle(accent, light.X, light.Y + Px(7), Px(2), light.Height - Px(14));
         }
 
         var opacity = page.Switch is { } pulse && !pulse.Get() ? 0.5f : 1;
@@ -696,7 +1073,9 @@ internal sealed class SettingsForm : Form
     // The page name, a pulse's switch, and the tabs when it has more than one page.
     private void DrawHead(Graphics graphics, IReadOnlyList<SettingsPage> pages, SettingsPage page)
     {
-        var y = Px(PageTop) - _scroll;
+        _section = "";
+        _tabLine = RectangleF.Empty;
+        float y = Px(PageTop);
         var title = new RectangleF(ContentLeft, y, ContentRight - ContentLeft, Px(TitleHeight));
         DrawText(graphics, page.Name, _titleFont, Foreground, title, StringAlignment.Center);
         if (page.Beta)
@@ -727,24 +1106,17 @@ internal sealed class SettingsForm : Form
                 DrawText(graphics, tab.Title, _controlFont, current || IsHovered(area) ? Foreground : Soft, area, StringAlignment.Center, centered: true);
                 if (current)
                 {
-                    using var accent = new SolidBrush(Cyan);
-                    graphics.FillRectangle(accent, area.X, bottom - Px(1), area.Width, Px(2));
+                    _tabLine = new RectangleF(area.X, bottom - Px(1), area.Width, Px(2));
                 }
 
                 _hitAreas.Add((Rectangle.Round(area), () => Select(tab)));
                 x += area.Width + Px(4);
             }
-
-            y = bottom + Px(16);
         }
-        else
+        else if (_scroll > 0)
         {
-            y += Px(14);
-        }
-
-        if (page.Intro is not null)
-        {
-            DrawText(graphics, page.Intro, _hintFont, Soft, new RectangleF(ContentLeft, y, ContentRight - ContentLeft, Px(18)), StringAlignment.Near);
+            using var line = new Pen(Line);
+            graphics.DrawLine(line, ContentLeft, _bodyTop - 1, ContentRight, _bodyTop - 1);
         }
     }
 
@@ -1123,11 +1495,12 @@ internal sealed class SettingsForm : Form
         {
             if (line.Primary)
             {
-                using var fill = new SolidBrush(Cyan);
+                using var fill = new SolidBrush(Blend(Cyan, Color.FromArgb(36, 178, 153), Pressed(button)));
                 graphics.FillPath(fill, path);
             }
             else
             {
+                DrawPress(graphics, button, path);
                 using var border = new Pen(IsHovered(button) ? Ice : ButtonBorder);
                 graphics.DrawPath(border, path);
             }
@@ -1156,7 +1529,14 @@ internal sealed class SettingsForm : Form
         graphics.DrawLine(pen, first.Left + Px(6), y, first.Right - Px(6), y);
     }
 
-    private int EntryAt(Point point) => _entryAreas.FindIndex(entry => entry.Area.Contains(point));
+    private int EntryAt(Point point) => point.Y < _bodyTop ? -1 : _entryAreas.FindIndex(entry => entry.Area.Contains(point));
+
+    // What scrolls under the pinned header cannot be clicked through it.
+    private (Rectangle Area, Action? Click) HitAt(Point point)
+    {
+        var index = _hitAreas.FindIndex(hit => hit.Area.Contains(point));
+        return index < 0 || (index >= _fixedAreas && point.Y < _bodyTop) ? default : _hitAreas[index];
+    }
 
     // Set while the Launcher page is shown: it adds dropped files and links at a list position and says whether any were usable.
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -1171,6 +1551,30 @@ internal sealed class SettingsForm : Form
         return drop < 0 ? _entryAreas.Count : drop;
     }
 
+    // Something dragged near the top or bottom edge scrolls the page, faster the closer it gets.
+    private void StepDragScroll()
+    {
+        if (_draggedEntry < 0 && !_externalDrop)
+        {
+            _dragScroll.Stop();
+            return;
+        }
+
+        var edge = Px(DragEdge);
+        var push = Math.Clamp((_dragY - (ClientSize.Height - edge)) / (float)edge, 0, 1) - Math.Clamp((_bodyTop + edge - _dragY) / (float)edge, 0, 1);
+        var scroll = Math.Clamp(MathF.Round(_scroll + push * Px(DragSpeed)), 0, MaxScroll);
+        if (scroll == _scroll)
+        {
+            return;
+        }
+
+        _glide.Stop();
+        MoveTo(scroll);
+        Update();
+        _entryDropIndex = DropIndexAt(_dragY);
+        Invalidate(ContentArea);
+    }
+
     protected override void OnDragEnter(DragEventArgs args)
     {
         base.OnDragEnter(args);
@@ -1182,7 +1586,13 @@ internal sealed class SettingsForm : Form
         base.OnDragOver(args);
         var accepted = AcceptsDrop(args);
         args.Effect = accepted ? DragDropEffects.Link : DragDropEffects.None;
-        var index = accepted ? DropIndexAt(PointToClient(new Point(args.X, args.Y)).Y) : -1;
+        _dragY = PointToClient(new Point(args.X, args.Y)).Y;
+        var index = accepted ? DropIndexAt(_dragY) : -1;
+        if (accepted)
+        {
+            _dragScroll.Start();
+        }
+
         if (accepted != _externalDrop || index != _entryDropIndex)
         {
             _externalDrop = accepted;
@@ -1305,7 +1715,7 @@ internal sealed class SettingsForm : Form
 
     private void UpdateIdentify(Point location)
     {
-        var target = _identifyAreas.FirstOrDefault(candidate => candidate.Area.Contains(location));
+        var target = _identifyAreas.FirstOrDefault(candidate => location.Y >= _bodyTop && candidate.Area.Contains(location));
         if (target.Area == _identifiedArea)
         {
             return;
@@ -1341,16 +1751,22 @@ internal sealed class SettingsForm : Form
     {
         var on = toggle.Get();
         var track = new RectangleF(right - Px(32), centerY - Px(8.5f), Px(32), Px(17));
+        var shown = _controls.Follow((_section, toggle.Label, "switch"), on ? 1 : 0, SwitchMs, track);
         using (var path = RoundedRectangle(track, track.Height / 2))
-        using (var fill = new SolidBrush(on ? Cyan : Color.FromArgb(128, 91, 117, 126)))
+        using (var fill = new SolidBrush(Blend(Color.FromArgb(128, 91, 117, 126), Cyan, shown)))
         {
             graphics.FillPath(fill, path);
         }
 
+        // The knob stretches while it travels and is round again when it arrives.
         var knob = Px(13);
-        using (var brush = new SolidBrush(on ? Background : Foreground))
+        var stretch = Px(7) * 4 * shown * (1 - shown);
+        var travel = track.Width - knob - 2 * Px(2);
+        var left = Math.Clamp(track.X + Px(2) + travel * shown - stretch / 2, track.X + Px(2), track.Right - Px(2) - knob - stretch);
+        using (var brush = new SolidBrush(Blend(Foreground, Background, shown)))
+        using (var path = RoundedRectangle(new RectangleF(left, track.Y + Px(2), knob + stretch, knob), knob / 2f))
         {
-            graphics.FillEllipse(brush, on ? track.Right - knob - Px(2) : track.X + Px(2), track.Y + Px(2), knob, knob);
+            graphics.FillPath(brush, path);
         }
 
         _hitAreas.Add((Rectangle.Round(RectangleF.Inflate(track, Px(4), Px(6))), () => toggle.Set(!on)));
@@ -1359,6 +1775,12 @@ internal sealed class SettingsForm : Form
             DrawText(graphics, value, _valueFont, Soft, new RectangleF(track.X - Px(10 + ValueWidth), track.Y - Px(4), Px(ValueWidth), track.Height + Px(8)),
                 StringAlignment.Center, alignRight: true);
         }
+    }
+
+    private static Color Blend(Color from, Color to, float amount)
+    {
+        int Mix(int a, int b) => (int)MathF.Round(a + (b - a) * amount);
+        return Color.FromArgb(Mix(from.A, to.A), Mix(from.R, to.R), Mix(from.G, to.G), Mix(from.B, to.B));
     }
 
     private float[] ChoiceWidths(Graphics graphics, IReadOnlyList<string> options) =>
@@ -1371,19 +1793,21 @@ internal sealed class SettingsForm : Form
         var outline = new RectangleF(x, centerY - Px(ControlHeight) / 2f, widths.Sum(), Px(ControlHeight));
         var selected = choice.Get();
         using var path = RoundedRectangle(outline, Px(6));
+        if (selected >= 0)
+        {
+            var left = _controls.Follow((_section, choice.Label, "left"), widths.Take(selected).Sum(), SwitchMs, outline);
+            var width = _controls.Follow((_section, choice.Label, "width"), widths[selected], SwitchMs, outline);
+            var state = graphics.Save();
+            graphics.SetClip(new RectangleF(outline.X + left, outline.Y, width, outline.Height), CombineMode.Intersect);
+            using var fill = new SolidBrush(Color.FromArgb(36, Cyan));
+            graphics.FillPath(fill, path);
+            graphics.Restore(state);
+        }
+
         for (var i = 0; i < choice.Options.Count; i++)
         {
             var index = i;
             var segment = new RectangleF(x, outline.Y, widths[i], outline.Height);
-            if (i == selected)
-            {
-                var state = graphics.Save();
-                graphics.SetClip(segment, CombineMode.Intersect);
-                using var fill = new SolidBrush(Color.FromArgb(36, Cyan));
-                graphics.FillPath(fill, path);
-                graphics.Restore(state);
-            }
-
             DrawText(graphics, choice.Options[i], _hintFont, i == selected || IsHovered(segment) ? Foreground : Soft, segment, StringAlignment.Center, centered: true);
             _hitAreas.Add((Rectangle.Round(segment), () => choice.Set(index)));
             x += widths[i];
@@ -1400,6 +1824,23 @@ internal sealed class SettingsForm : Form
             new RectangleF(button.X - Px(10 + ValueWidth), button.Y, Px(ValueWidth), button.Height), StringAlignment.Center, alignRight: true);
     }
 
+    // How far a button is pressed, from 0 to 1: quick on the way in, softer when let go.
+    private float Pressed(RectangleF button)
+    {
+        var area = Rectangle.Round(button);
+        var down = _pressedArea == area;
+        return down || _controls.Knows(area) ? _controls.Follow(area, down ? 1 : 0, down ? PressMs : ReleaseMs, button) : 0;
+    }
+
+    private void DrawPress(Graphics graphics, RectangleF button, GraphicsPath path)
+    {
+        if (Pressed(button) is var pressed and > 0)
+        {
+            using var fill = new SolidBrush(Color.FromArgb((int)(56 * pressed), Cyan));
+            graphics.FillPath(fill, path);
+        }
+    }
+
     private float ButtonWidth(Graphics graphics, string text) => MeasureText(graphics, text, _controlFont) + Px(24);
 
     // copied keeps the button's own width, so nothing on the row moves.
@@ -1410,6 +1851,7 @@ internal sealed class SettingsForm : Form
         using (var path = RoundedRectangle(button, Px(6)))
         using (var border = new Pen(copied ? Cyan : IsHovered(button) ? Ice : ButtonBorder))
         {
+            DrawPress(graphics, button, path);
             graphics.DrawPath(border, path);
         }
 
@@ -1458,10 +1900,11 @@ internal sealed class SettingsForm : Form
         graphics.DrawString(text, font, brush, new RectangleF(bounds.X - pad, top, bounds.Width + 2 * pad, 2 * font.Height), format);
     }
 
+    // Halves always round the same way: rounding them to the nearest even pixel makes text hop against its row while the page scrolls.
     private static float CenteredTop(Graphics graphics, Font font, RectangleF bounds)
     {
         var (inkTop, inkBottom) = CapitalInk(graphics, font, StringFormat.GenericDefault);
-        return MathF.Round(bounds.Y + bounds.Height / 2f - (inkTop + inkBottom) / 2f);
+        return MathF.Floor(bounds.Y + bounds.Height / 2f - (inkTop + inkBottom) / 2f + 0.5f);
     }
 
     // Where the middle of the capitals lands when DrawText centres text in these bounds; whole pixels can put it half a pixel off.
@@ -1543,11 +1986,11 @@ internal sealed class SettingsForm : Form
     protected override void OnMouseMove(MouseEventArgs args)
     {
         base.OnMouseMove(args);
+        _pointer = args.Location;
         if (_draggingThumb)
         {
             var range = _track.Height - _thumb.Height;
-            var contentRange = _contentHeight - ClientSize.Height;
-            ScrollTo(_dragStartScroll + (args.Y - _dragStartY) * (range > 0 ? contentRange / range : 0));
+            MoveTo(Math.Clamp(_dragStartScroll + (args.Y - _dragStartY) * (range > 0 ? MaxScroll / range : 0), 0, MaxScroll));
             return;
         }
 
@@ -1560,29 +2003,40 @@ internal sealed class SettingsForm : Form
 
             if (_draggedEntry >= 0)
             {
-                var drop = _entryAreas.FindIndex(entry => args.Y < entry.Area.Top + entry.Area.Height / 2);
-                _entryDropIndex = drop < 0 ? _entryAreas.Count : drop;
+                _entryDropIndex = DropIndexAt(args.Y);
+                _dragY = args.Y;
+                _dragScroll.Start();
                 Cursor = Cursors.SizeNS;
                 Invalidate();
                 return;
             }
         }
 
-        var hoveredEntry = EntryAt(args.Location);
+        if (BarHeld || (_barShown > 0 && !_barTimer.Enabled))
+        {
+            WakeBar();
+        }
+
+        UpdateHover(args.Location, quiet: false);
+    }
+
+    private void UpdateHover(Point location, bool quiet)
+    {
+        var hoveredEntry = EntryAt(location);
         if (hoveredEntry != _hoveredEntry)
         {
             _hoveredEntry = hoveredEntry;
             Invalidate();
         }
 
-        UpdateIdentify(args.Location);
-        var hovered = _hitAreas.FirstOrDefault(hit => hit.Area.Contains(args.Location)).Area;
+        UpdateIdentify(location);
+        var hovered = HitAt(location).Area;
         Cursor = hovered.IsEmpty ? Cursors.Default : Cursors.Hand;
         if (hovered != _hoveredArea)
         {
             _hoveredArea = hovered;
             Invalidate();
-            if (!hovered.IsEmpty)
+            if (!hovered.IsEmpty && !quiet)
             {
                 SoundRequested?.Invoke(SoundCue.Hover);
             }
@@ -1592,6 +2046,7 @@ internal sealed class SettingsForm : Form
     protected override void OnMouseLeave(EventArgs args)
     {
         base.OnMouseLeave(args);
+        _pointer = null;
         _hoveredArea = Rectangle.Empty;
         if (_draggedEntry < 0)
         {
@@ -1599,6 +2054,10 @@ internal sealed class SettingsForm : Form
         }
 
         Invalidate();
+        if (_barShown > 0)
+        {
+            WakeBar();
+        }
 
         UpdateIdentify(new Point(-1, -1));
     }
@@ -1612,21 +2071,18 @@ internal sealed class SettingsForm : Form
     protected override void OnMouseClick(MouseEventArgs args)
     {
         base.OnMouseClick(args);
+        ReleasePress();
         if (args.Button != MouseButtons.Left || _suppressClick)
         {
             _suppressClick = false;
             return;
         }
 
-        foreach (var hit in _hitAreas)
+        if (HitAt(args.Location).Click is { } click)
         {
-            if (hit.Area.Contains(args.Location))
-            {
-                hit.Click();
-                SoundRequested?.Invoke(SoundCue.Click);
-                Invalidate();
-                return;
-            }
+            click();
+            SoundRequested?.Invoke(SoundCue.Click);
+            Invalidate();
         }
     }
 
@@ -1636,6 +2092,13 @@ internal sealed class SettingsForm : Form
         {
             DisposeFonts();
             _shine.Dispose();
+            _glide.Dispose();
+            _barTimer.Dispose();
+            _dragScroll.Dispose();
+            _controls.Dispose();
+            _pageMotion.Dispose();
+            EndPush();
+            DropStrip();
             _identify?.Dispose();
         }
 

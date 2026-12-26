@@ -14,6 +14,8 @@ Release notes for each version. When a version tag is pushed, the Release workfl
 
 ### Improvements
 
+- **System pulse:** CPU and GPU load now match Task Manager. GPU load should also work on AMD and Intel graphics, but that has not been tested yet.
+- **Lighter:** NeonMon uses about a quarter less CPU while its pulses are hidden.
 - **Quota pulse:** each Claude account keeps its own weeks and quests.
 - **Quota pulse:** the Codex resets pill shows its whole expiry date.
 

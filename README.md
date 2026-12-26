@@ -82,7 +82,7 @@ More screenshots are in the [gallery](docs/gallery.md).
 
 ## Light and private
 
-- With every pulse hidden, NeonMon uses about 0.5% of one CPU core and about 55 MB of memory.
+- With its pulses hidden, NeonMon uses about 0.25% of one CPU core and about 50 MB of memory. That was measured on one PC with the small download and the four pulses that are on by default; the standalone download may use more memory.
 - It never calls a model and never uses API keys. [Where each number comes from](docs/quota.md#where-the-numbers-come-from)
 - Once a day it asks GitHub for a newer version. It sends no account or usage data, never installs anything by itself, and you can turn it off in **Settings → General → Check for updates**.
 

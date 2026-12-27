@@ -8,7 +8,8 @@ internal sealed class QuotaService : IDisposable
     private static readonly TimeSpan ActivityTimeout = TimeSpan.FromMinutes(10);
 
     private static readonly TimeSpan AppServerRetry = TimeSpan.FromMinutes(5);
-    private static readonly TimeSpan AppServerRefreshOnOpen = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan AppServerRefreshOnOpen = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan AppServerAfterReset = TimeSpan.FromSeconds(5);
 
     private static readonly TimeSpan EndpointRefreshWhileOpen = TimeSpan.FromMinutes(2);
 
@@ -179,7 +180,13 @@ internal sealed class QuotaService : IDisposable
 
         _appServerQuota = quota;
         _lastAppServerSuccess = now;
+        _appServerDueAt = NextResetRead(quota, now);
     }
+
+    // One read just after each planned reset, so an idle Codex shows its new limits without waiting for the next idle read.
+    internal static DateTimeOffset NextResetRead(ProviderQuota quota, DateTimeOffset now) =>
+        new[] { quota.FiveHour?.ResetsAt, quota.Weekly?.ResetsAt }.OfType<DateTimeOffset>().Where(resetsAt => resetsAt > now)
+            .Select(resetsAt => resetsAt + AppServerAfterReset).DefaultIfEmpty(DateTimeOffset.MaxValue).Min();
 
     private async Task RefreshClaudeEndpointAsync()
     {

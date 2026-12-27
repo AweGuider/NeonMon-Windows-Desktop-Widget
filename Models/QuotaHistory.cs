@@ -86,12 +86,18 @@ internal sealed class ProviderHistory
 {
     // Reset times drift by seconds between reads; a reset later by more than this starts a new week.
     private static readonly TimeSpan NewWeekGap = TimeSpan.FromHours(1);
+    private static readonly TimeSpan ResetDrift = TimeSpan.FromMinutes(2);
 
     public DateTimeOffset? WeekResetsAt { get; set; }
     public double WeekUsed { get; set; }
     public DateOnly? Day { get; set; }
     public double DayStartRemaining { get; set; }
     public double DayTarget { get; set; }
+
+    // Progress made today before a limit reset, and the least left since the day began or that reset.
+    public double DayCarried { get; set; }
+    public double? DayLowest { get; set; }
+    public DateTimeOffset? LastReadAt { get; set; }
     public List<QuestDay> Days { get; set; } = [];
     public List<FinishedWeek> Weeks { get; set; } = [];
     public bool Backfilled { get; set; }
@@ -149,19 +155,31 @@ internal sealed class ProviderHistory
             return false;
         }
 
+        // After a restart the first reading can be an older one, such as an old session log. A time ahead of the clock
+        // was saved before the clock was set back, so it blocks nothing.
+        if (quota.CapturedAt < LastReadAt && LastReadAt <= now)
+        {
+            return false;
+        }
+
+        LastReadAt = quota.CapturedAt;
         var changed = false;
+        var today = LocalDate(now, zone);
+        var remaining = weekly.Remaining(now);
+        var early = WeekResetsAt is { } planned && planned - resetsAt.AddDays(-7) > ResetDrift;
         if (WeekResetsAt is { } known && resetsAt - known > NewWeekGap)
         {
-            Weeks.Add(new FinishedWeek(known, WeekUsed));
-            if (Weeks.Count > QuotaHistory.KeptWeeks)
+            // Codex moves an unused week's reset along with the clock, which ends nothing.
+            if (early && WeekUsed <= 0)
             {
-                Weeks.RemoveRange(0, Weeks.Count - QuotaHistory.KeptWeeks);
+                WeekResetsAt = resetsAt;
+                changed = true;
             }
-
-            Days.Clear();
-            WeekUsed = 0;
-            Day = null;
-            weekEnded = true;
+            else
+            {
+                EndWeek(known, early && Day == today);
+                weekEnded = true;
+            }
         }
 
         if (WeekResetsAt is null || weekEnded)
@@ -178,16 +196,29 @@ internal sealed class ProviderHistory
             WeekUsed = used;
         }
 
-        var today = LocalDate(now, zone);
         if (Day != today)
         {
             Day = today;
-            DayStartRemaining = weekly.Remaining(now);
+            DayStartRemaining = remaining;
+            DayCarried = 0;
+            DayLowest = remaining;
             DayTarget = DayStartRemaining / Math.Max(1, Math.Ceiling(weekly.TimeLeft(now)!.Value.TotalDays));
             Days.RemoveAll(day => day.Date == today);
             Days.Add(new QuestDay(today, false));
             changed = true;
         }
+
+        var lowest = DayLowest ?? Math.Min(DayStartRemaining, remaining);
+        if (remaining >= 95 && remaining - lowest >= 5)
+        {
+            // Reset without a new reset time. A small rise is only two sources disagreeing.
+            CarryDay(lowest);
+            lowest = 100;
+            changed = true;
+        }
+
+        changed |= DayLowest is null || Math.Floor(remaining) < Math.Floor(lowest);
+        DayLowest = Math.Min(lowest, remaining);
 
         if (Quest(quota, now, zone) is { Done: true } && Days.FindIndex(day => day.Date == today && !day.Done) is var index and >= 0)
         {
@@ -198,6 +229,36 @@ internal sealed class ProviderHistory
         return changed;
     }
 
+    // A limit reset before its time, by a used reset or by the provider, starts a new week but keeps today's quest.
+    private void EndWeek(DateTimeOffset end, bool keepsDay)
+    {
+        Weeks.Add(new FinishedWeek(end, WeekUsed));
+        if (Weeks.Count > QuotaHistory.KeptWeeks)
+        {
+            Weeks.RemoveRange(0, Weeks.Count - QuotaHistory.KeptWeeks);
+        }
+
+        if (keepsDay)
+        {
+            Days.RemoveAll(day => day.Date != Day);
+            CarryDay(DayLowest ?? 100 - WeekUsed);
+        }
+        else
+        {
+            Days.Clear();
+            Day = null;
+        }
+
+        WeekUsed = 0;
+    }
+
+    private void CarryDay(double lowest)
+    {
+        DayCarried += Math.Max(0, DayStartRemaining - lowest);
+        DayStartRemaining = 100;
+        DayLowest = 100;
+    }
+
     public DailyQuest? Quest(ProviderQuota quota, DateTimeOffset now, TimeZoneInfo zone)
     {
         if (quota.Weekly is not { NotStarted: false } weekly || weekly.HasReset(now) || Day != LocalDate(now, zone))
@@ -205,7 +266,7 @@ internal sealed class ProviderHistory
             return null;
         }
 
-        var progress = Math.Max(0, DayStartRemaining - weekly.Remaining(now));
+        var progress = DayCarried + Math.Max(0, DayStartRemaining - (DayLowest ?? weekly.Remaining(now)));
         var done = progress >= DayTarget - 0.05 || Days.Any(day => day.Date == Day && day.Done);
         return new DailyQuest(progress, DayTarget, done);
     }

@@ -52,7 +52,7 @@ internal static class VisibilityDiagnostics
             GetWindowRect(handle, out var rect);
             var actual = rect.ToRectangle();
             var exStyle = GetWindowLongPtr(handle, GwlExStyle).ToInt64();
-            text.AppendLine($"{name}: enabled {form.Settings.Enabled} visible {form.Visible} shown-to-windows {IsWindowVisible(handle)} "
+            text.AppendLine($"{name}: enabled {form.Settings.Enabled} hover-muted {form.HoverMuted} visible {form.Visible} shown-to-windows {IsWindowVisible(handle)} "
                 + $"cloaked {IsCloaked(handle)} topmost {(exStyle & WsExTopmost) != 0} state {form.State} animating {form.Animating} dpi {form.DeviceDpi}");
             text.AppendLine($"  bounds {Format(actual)} expected {Format(form.ExpectedBounds)} on-monitor {OnMonitorPercent(actual)}% "
                 + $"dock {form.Settings.DockEdge}{(form.Settings.ChosenDockEdge is { } chosen && chosen != form.Settings.DockEdge ? $" (chose {chosen})" : "")} "

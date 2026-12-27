@@ -44,6 +44,13 @@ internal enum HiddenTabStyle
     Beads
 }
 
+internal enum MuteLength
+{
+    Hour,
+    Tomorrow,
+    UntilOff
+}
+
 internal enum MinMaxGoal
 {
     MaxOut,

@@ -38,6 +38,7 @@ internal sealed class NeonMonContext : ApplicationContext
     private HotkeyWindow? _hotkeyWindow;
     private HotkeyWindow? _notesHotkeyWindow;
     private HotkeyWindow? _launcherHotkeyWindow;
+    private HotkeyWindow? _muteHotkeyWindow;
     private HotkeyWindow? _diagnosticsHotkeyWindow;
     private DiagnosticInputs? _menuInputs;
     private DateTime _menuCapturedAt;
@@ -56,12 +57,16 @@ internal sealed class NeonMonContext : ApplicationContext
     private bool _hotkeyTaken;
     private bool _notesHotkeyTaken;
     private bool _launcherHotkeyTaken;
+    private bool _muteHotkeyTaken;
+    private readonly System.Windows.Forms.Timer _muteTimer = new();
+    private readonly List<TabNotice> _tabNotices = [];
 
     private enum HotkeyTarget
     {
         Peek,
         Notes,
-        Launcher
+        Launcher,
+        Mute
     }
     private string? _hotkeyRecordingHint;
     private SettingsForm? _settingsForm;
@@ -132,6 +137,7 @@ internal sealed class NeonMonContext : ApplicationContext
         _forms = [.. _pulses.Select(pulse => pulse.Form)];
         UpdateNotesHotkeyText();
         _groupReveal = new GroupReveal(() => Forms);
+        _muteTimer.Tick += (_, _) => RefreshMutes();
         foreach (var form in Forms)
         {
             form.CanReveal = CanReveal;
@@ -251,6 +257,7 @@ internal sealed class NeonMonContext : ApplicationContext
             }
         }
 
+        RefreshMutes();
         ShowStrips();
 
         if (_quotaSettingsCreated || _launcherSettingsCreated || _notesSettingsCreated)
@@ -268,6 +275,8 @@ internal sealed class NeonMonContext : ApplicationContext
         UpdateQuotaWork();
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+        SystemEvents.PowerModeChanged += OnMuteClockChanged;
+        SystemEvents.TimeChanged += OnMuteClockChanged;
         try
         {
             _fullscreenWatcher = new FullscreenWatcher();
@@ -289,6 +298,9 @@ internal sealed class NeonMonContext : ApplicationContext
         _launcherHotkeyWindow = new HotkeyWindow();
         _launcherHotkeyWindow.Pressed += OnLauncherHotkey;
         ApplyLauncherHotkey();
+        _muteHotkeyWindow = new HotkeyWindow();
+        _muteHotkeyWindow.Pressed += OnMuteHotkey;
+        ApplyMuteHotkey();
         _diagnosticsHotkeyWindow = new HotkeyWindow();
         _diagnosticsHotkeyWindow.Pressed += () =>
         {
@@ -936,6 +948,7 @@ internal sealed class NeonMonContext : ApplicationContext
         var keepOpen = new ToolStripMenuItem("Keep open") { Checked = target.Settings.KeepOpen };
         keepOpen.Click += (_, _) => target.SetKeepOpen(!target.Settings.KeepOpen);
         stripItems.Add(keepOpen);
+        stripItems.Add(MuteItem(target));
 
         if (ReferenceEquals(target, QuotaForm))
         {
@@ -1008,6 +1021,8 @@ internal sealed class NeonMonContext : ApplicationContext
             });
         }
 
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(MuteListItem());
         AddCommonItems(menu, null);
     }
 
@@ -1028,6 +1043,183 @@ internal sealed class NeonMonContext : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => Exit());
     }
+
+    private static readonly MuteLength[] MuteLengths = Enum.GetValues<MuteLength>();
+
+    private static string MuteLengthName(MuteLength length) => length switch
+    {
+        MuteLength.Hour => "1 hour",
+        MuteLength.Tomorrow => $"Until tomorrow, {StripSettings.MuteEnd(length, DateTime.Now):HH:mm}",
+        _ => "Until turned off"
+    };
+
+    // "until 14:20", or nothing for a mute that lasts until it is turned off.
+    internal static string MuteEndText(DateTimeOffset? until, DateTime now) =>
+        until is not { } end || end == StripSettings.MuteForever ? ""
+        : end.LocalDateTime.Date == now.Date || end.LocalDateTime - now < TimeSpan.FromHours(12) ? $"until {end.LocalDateTime:HH:mm}"
+        : end.LocalDateTime.Date == now.Date.AddDays(1) ? $"until tomorrow, {end.LocalDateTime:HH:mm}"
+        : $"until {end.LocalDateTime:d MMM HH:mm}";
+
+    // One pulse's own menu: how long to mute it, or a way back.
+    private ToolStripMenuItem MuteItem(WidgetForm form)
+    {
+        if (form.HoverMuted)
+        {
+            var end = MuteEndText(form.Settings.MutedUntil, DateTime.Now);
+            return new ToolStripMenuItem(end.Length == 0 ? "Unmute hover" : $"Unmute hover ({end})", null, (_, _) => SetMuted([form], null));
+        }
+
+        var item = new ToolStripMenuItem("Mute hover");
+        foreach (var length in MuteLengths)
+        {
+            item.DropDownItems.Add(new ToolStripMenuItem(MuteLengthName(length), null, (_, _) => SetMuted([form], length)));
+        }
+
+        return item;
+    }
+
+    // The tray's list mutes any number of pulses: it stays open while they and the length are ticked.
+    private ToolStripMenuItem MuteListItem()
+    {
+        var mute = new ToolStripMenuItem("Mute hover") { Enabled = EnabledPulses.Any() };
+        var all = new ToolStripMenuItem("All pulses");
+        all.Click += (_, _) => ToggleAllMuted();
+        mute.DropDownItems.Add(all);
+        mute.DropDownItems.Add(new ToolStripSeparator());
+        var pulses = new List<(WidgetForm Form, ToolStripMenuItem Item)>();
+        foreach (var (form, name) in Pulses.Where(pulse => pulse.Form.Settings.Enabled))
+        {
+            var item = new ToolStripMenuItem(name);
+            item.Click += (_, _) => SetMuted([form], form.HoverMuted ? null : _settings.MuteLength);
+            pulses.Add((form, item));
+            mute.DropDownItems.Add(item);
+        }
+
+        mute.DropDownItems.Add(new ToolStripSeparator());
+        mute.DropDownItems.Add(new ToolStripMenuItem("FOR") { Enabled = false });
+        var lengths = new List<(MuteLength Length, ToolStripMenuItem Item)>();
+        foreach (var length in MuteLengths)
+        {
+            var item = new ToolStripMenuItem(MuteLengthName(length));
+            item.Click += (_, _) => SetMuteLength(length);
+            lengths.Add((length, item));
+            mute.DropDownItems.Add(item);
+        }
+
+        void Refresh()
+        {
+            all.Checked = AllMuted;
+            foreach (var (form, item) in pulses)
+            {
+                item.Checked = form.HoverMuted;
+                item.ShortcutKeyDisplayString = form.HoverMuted ? MuteEndText(form.Settings.MutedUntil, DateTime.Now) : "";
+            }
+
+            foreach (var (length, item) in lengths)
+            {
+                item.Checked = _settings.MuteLength == length;
+            }
+        }
+
+        Refresh();
+        mute.DropDown.ItemClicked += (_, _) => mute.DropDown.BeginInvoke(Refresh);
+        mute.DropDown.Closing += (_, args) => args.Cancel = args.CloseReason == ToolStripDropDownCloseReason.ItemClicked;
+        return mute;
+    }
+
+    private IEnumerable<WidgetForm> EnabledPulses => Forms.Where(form => form.Settings.Enabled);
+
+    private bool AllMuted => EnabledPulses.Any() && EnabledPulses.All(form => form.HoverMuted);
+
+    private void ToggleAllMuted() => SetMuted([.. EnabledPulses], AllMuted ? null : _settings.MuteLength);
+
+    private void SetMuted(IReadOnlyList<WidgetForm> forms, MuteLength? length)
+    {
+        DateTimeOffset? until = length is { } chosen ? StripSettings.MuteEnd(chosen, DateTime.Now) : null;
+        foreach (var form in forms)
+        {
+            form.SetMuted(until);
+        }
+
+        SaveSettings();
+        RefreshMutes();
+        ShowTabNotices(forms);
+        _settingsForm?.Invalidate();
+    }
+
+    // Also moves the end of every mute that is running, so the list and Settings never show a length that is not in use.
+    private void SetMuteLength(MuteLength length)
+    {
+        _settings.MuteLength = length;
+        SetMuted([.. EnabledPulses.Where(form => form.HoverMuted)], length);
+    }
+
+    // Ends the mutes that ran out and waits for the next one; nothing runs while no mute has an end.
+    private void RefreshMutes()
+    {
+        _muteTimer.Stop();
+        var now = DateTimeOffset.Now;
+        var ended = Forms.Where(form => form.Settings.MutedUntil <= now).ToList();
+        foreach (var form in ended)
+        {
+            form.SetMuted(null);
+        }
+
+        if (ended.Count > 0)
+        {
+            SaveSettings();
+            _settingsForm?.Invalidate();
+        }
+
+        if (MuteWait(Forms.Select(form => form.Settings.MutedUntil), now) is { } wait)
+        {
+            _muteTimer.Interval = wait;
+            _muteTimer.Start();
+        }
+    }
+
+    // Milliseconds until the first mute ends, or null when none has an end.
+    internal static int? MuteWait(IEnumerable<DateTimeOffset?> ends, DateTimeOffset now) =>
+        ends.Min() is { } next && next != StripSettings.MuteForever
+            ? (int)Math.Clamp((next - now).TotalMilliseconds + 1, 1, int.MaxValue)
+            : null;
+
+    // A timer does not count the time the PC slept, and the clock itself can be moved.
+    private void OnMuteClockChanged(object? sender, EventArgs args) => RefreshMutes();
+
+    private void ShowTabNotices(IReadOnlyList<WidgetForm> forms)
+    {
+        CloseTabNotices();
+        foreach (var form in forms.Where(form => form.Visible))
+        {
+            var end = MuteEndText(form.Settings.MutedUntil, DateTime.Now);
+            var text = !form.HoverMuted ? "Hover on" : end.Length == 0 ? "Hover muted" : $"Hover muted {end}";
+            var notice = new TabNotice(text, form.HoverMuted, form.ExpectedBounds, form.Settings.DockEdge, form.DockScreen.WorkingArea,
+                [.. _tabNotices.Select(other => other.Bounds)], form.DeviceDpi);
+            _tabNotices.Add(notice);
+            notice.FormClosed += (_, _) => _tabNotices.Remove(notice);
+            notice.Show();
+        }
+    }
+
+    private void CloseTabNotices()
+    {
+        foreach (var notice in _tabNotices.ToArray())
+        {
+            notice.Close();
+        }
+    }
+
+    private List<SettingsRow> MuteRows() =>
+    [
+        new SectionRow("Mute hover", SettingsIcon.Mute, "Pointing at a muted tab does nothing. Clicks, hotkeys and hold to peek still work."),
+        new ChoiceRow("Mute for", ["1 hour", "Until tomorrow", "Until turned off"], () => (int)_settings.MuteLength, index => SetMuteLength((MuteLength)index)),
+        .. Pulses.Where(pulse => pulse.Form.Settings.Enabled).Select(pulse =>
+            new ToggleRow(pulse.Name, () => pulse.Form.HoverMuted, on => SetMuted([pulse.Form], on ? _settings.MuteLength : null))
+            {
+                Value = MuteEndText(pulse.Form.Settings.MutedUntil, DateTime.Now)
+            })
+    ];
 
     // The order is also placement priority: a later pulse moves aside for an earlier one.
     private (WidgetForm Form, string Name)[] Pulses => _pulses;
@@ -1108,6 +1300,7 @@ internal sealed class NeonMonContext : ApplicationContext
         [
             new SectionRow("Pulses", SettingsIcon.HiddenTab),
             .. Pulses.Select(pulse => PulseSwitch(pulse.Form, pulse.Name)),
+            .. EnabledPulses.Any() ? MuteRows() : [],
             new SectionRow("Startup and updates", SettingsIcon.Power),
             new ToggleRow("Start with Windows", () => _startWithWindows, SetStartWithWindows,
                 _startupOtherCopy ? "Starts a copy in another folder. Turn off and on to use this one." : "Adds NeonMon to your Startup folder."),
@@ -1854,7 +2047,15 @@ internal sealed class NeonMonContext : ApplicationContext
         .. IsDefaultLauncherHotkey
             ? Array.Empty<SettingsRow>()
             : [new ActionRow("Default", () => HotkeyWindow.Describe(LauncherSettings.DefaultHotkeyModifiers, LauncherSettings.DefaultHotkeyKey),
-                "Reset", ResetLauncherHotkey)]
+                "Reset", ResetLauncherHotkey)],
+        new SectionRow("Mute hover", SettingsIcon.Mute, "Mutes every pulse, or unmutes them when all are muted."),
+        new ToggleRow("Use the hotkey", () => _settings.MuteHotkeyEnabled, SetMuteHotkeyEnabled),
+        new ActionRow("Hotkey", () => RecordingMuteHotkey ? "Press the keys…" : MuteHotkeyText, RecordingMuteHotkey ? "Cancel" : "Change",
+            () => ToggleHotkeyRecording(HotkeyTarget.Mute), MuteHotkeyHint()),
+        .. IsDefaultMuteHotkey
+            ? Array.Empty<SettingsRow>()
+            : [new ActionRow("Default", () => HotkeyWindow.Describe(AppSettings.DefaultMuteHotkeyModifiers, AppSettings.DefaultMuteHotkeyKey),
+                "Reset", ResetMuteHotkey)]
     ];
 
     // A turned-off pulse never holds its keys, so its section is faded and says what to turn on.
@@ -1872,6 +2073,51 @@ internal sealed class NeonMonContext : ApplicationContext
     private bool RecordingNotesHotkey => _recordingHotkey && _recordingTarget == HotkeyTarget.Notes;
 
     private bool RecordingLauncherHotkey => _recordingHotkey && _recordingTarget == HotkeyTarget.Launcher;
+
+    private bool RecordingMuteHotkey => _recordingHotkey && _recordingTarget == HotkeyTarget.Mute;
+
+    private string MuteHotkeyText => HotkeyWindow.Describe(_settings.MuteHotkeyModifiers, _settings.MuteHotkeyKey);
+
+    private bool IsDefaultMuteHotkey => _settings.MuteHotkeyModifiers == AppSettings.DefaultMuteHotkeyModifiers
+        && _settings.MuteHotkeyKey == AppSettings.DefaultMuteHotkeyKey;
+
+    private string? MuteHotkeyHint() => RecordingMuteHotkey
+        ? _hotkeyRecordingHint ?? "Hold Ctrl, Alt, Shift or Win and press a key. Esc cancels."
+        : _muteHotkeyTaken ? "Another app already uses these keys. Pick others." : null;
+
+    private void ApplyMuteHotkey()
+    {
+        _muteHotkeyWindow?.Unregister();
+        _muteHotkeyTaken = _muteHotkeyWindow is not null && _settings.MuteHotkeyEnabled && !_recordingHotkey
+            && !_muteHotkeyWindow.Register(_settings.MuteHotkeyModifiers, _settings.MuteHotkeyKey);
+    }
+
+    private void OnMuteHotkey()
+    {
+        if (!HideForFullscreen)
+        {
+            ToggleAllMuted();
+        }
+    }
+
+    private void SetMuteHotkeyEnabled(bool on)
+    {
+        _settings.MuteHotkeyEnabled = on;
+        SaveSettings();
+        ApplyMuteHotkey();
+        if (_muteHotkeyTaken)
+        {
+            ShowNotice($"{MuteHotkeyText} is already used by another app.");
+        }
+    }
+
+    private void ResetMuteHotkey()
+    {
+        _settings.MuteHotkeyModifiers = AppSettings.DefaultMuteHotkeyModifiers;
+        _settings.MuteHotkeyKey = AppSettings.DefaultMuteHotkeyKey;
+        SaveSettings();
+        ApplyMuteHotkey();
+    }
 
     private static int IndexOf(IReadOnlyList<WidgetSize> sizes, WidgetSize size)
     {
@@ -1944,6 +2190,7 @@ internal sealed class NeonMonContext : ApplicationContext
         ApplyPeekHotkey();
         ApplyNotesHotkey();
         ApplyLauncherHotkey();
+        ApplyMuteHotkey();
         if (_settingsForm is not null)
         {
             _settingsForm.KeyCapture = CaptureHotkey;
@@ -1966,6 +2213,7 @@ internal sealed class NeonMonContext : ApplicationContext
         ApplyPeekHotkey();
         ApplyNotesHotkey();
         ApplyLauncherHotkey();
+        ApplyMuteHotkey();
         _settingsForm?.Invalidate();
     }
 
@@ -2007,6 +2255,10 @@ internal sealed class NeonMonContext : ApplicationContext
             case HotkeyTarget.Launcher:
                 _launcherSettings.HotkeyModifiers = modifiers;
                 _launcherSettings.HotkeyKey = key;
+                break;
+            case HotkeyTarget.Mute:
+                _settings.MuteHotkeyModifiers = modifiers;
+                _settings.MuteHotkeyKey = key;
                 break;
             default:
                 _settings.PeekHotkeyModifiers = modifiers;
@@ -3064,6 +3316,8 @@ internal sealed class NeonMonContext : ApplicationContext
             {
                 SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
                 SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+                SystemEvents.PowerModeChanged -= OnMuteClockChanged;
+                SystemEvents.TimeChanged -= OnMuteClockChanged;
             }
 
             _fullscreenWatcher?.Dispose();
@@ -3071,6 +3325,9 @@ internal sealed class NeonMonContext : ApplicationContext
             _hotkeyWindow?.Dispose();
             _notesHotkeyWindow?.Dispose();
             _launcherHotkeyWindow?.Dispose();
+            _muteHotkeyWindow?.Dispose();
+            _muteTimer.Dispose();
+            CloseTabNotices();
             _diagnosticsHotkeyWindow?.Dispose();
             _groupReveal.Dispose();
             _updates.Checked -= OnUpdateChecked;

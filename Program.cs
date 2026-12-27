@@ -199,6 +199,11 @@ internal static class Program
             previewTarget.Settings.DockEdge = previewDock;
         }
 
+        if (rendering && args.Contains("--muted", StringComparer.OrdinalIgnoreCase))
+        {
+            previewTarget.Settings.MutedUntil = StripSettings.MuteForever;
+        }
+
         if (Enum.TryParse<QuotaProvider>(ArgumentValue(args, "--provider"), true, out var onlyProvider) && settings.Quota is { } previewQuota)
         {
             foreach (var provider in QuotaProviders.All)
@@ -389,6 +394,11 @@ internal static class Program
                 if (!context.SelfTestSettingsPages())
                 {
                     return 27;
+                }
+
+                if (!SelfTestMute(context))
+                {
+                    return 28;
                 }
 
                 if (!(CliVersions.IsNewer("2.1.323", "2.1.310") && CliVersions.IsNewer("0.169.0", "0.130.0-alpha.5")
@@ -1731,6 +1741,57 @@ internal static class Program
             && X(250 / 900.0, Span(200, 300), Span(420, 520)) is >= 300 and <= 301
             && X(0.5, Span(0, 450), Span(450, 1000)) is null
             && SelfTestFreeEdges();
+    }
+
+    // Mutes end on time and survive a restart, a muted pulse is not watched for hovering, and labels stay on screen and apart.
+    private static bool SelfTestMute(NeonMonContext context)
+    {
+        var night = new DateTime(2026, 3, 14, 23, 40, 0, DateTimeKind.Local);
+        var hour = StripSettings.MuteEnd(MuteLength.Hour, night);
+        var tomorrow = StripSettings.MuteEnd(MuteLength.Tomorrow, night);
+        var forever = StripSettings.MuteEnd(MuteLength.UntilOff, night);
+        var lengths = hour.LocalDateTime == night.AddHours(1) && tomorrow.LocalDateTime == new DateTime(2026, 3, 15, 6, 0, 0)
+            && StripSettings.MuteEnd(MuteLength.Tomorrow, night.AddHours(1)).LocalDateTime == new DateTime(2026, 3, 16, 6, 0, 0)
+            && NeonMonContext.MuteEndText(null, night) == "" && NeonMonContext.MuteEndText(forever, night) == ""
+            && NeonMonContext.MuteEndText(hour, night) == "until 00:40"
+            && NeonMonContext.MuteEndText(tomorrow, night.AddHours(-20)) == "until tomorrow, 06:00";
+
+        DateTimeOffset now = new(night);
+        var waits = NeonMonContext.MuteWait([null, forever], now) is null && NeonMonContext.MuteWait([], now) is null
+            && NeonMonContext.MuteWait([null, tomorrow, hour, forever], now) == 3_600_001
+            && NeonMonContext.MuteWait([now.AddMinutes(-5)], now) == 1;
+
+        var saved = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(
+            new AppSettings { MutedUntil = forever, Notes = new NotesSettings { MutedUntil = hour } }));
+        var kept = saved?.MutedUntil == StripSettings.MuteForever && saved.Notes?.MutedUntil == hour
+            && new AppSettings() is { MutedUntil: null, MuteHotkeyEnabled: false };
+
+        var watched = WidgetForm.NeedsHoverCheck(true, RevealState.Hidden, muted: false, followsMouse: false)
+            && !WidgetForm.NeedsHoverCheck(true, RevealState.Hidden, muted: true, followsMouse: false)
+            && WidgetForm.NeedsHoverCheck(true, RevealState.Hidden, muted: true, followsMouse: true)
+            && !WidgetForm.NeedsHoverCheck(false, RevealState.Hidden, muted: false, followsMouse: true)
+            && !WidgetForm.NeedsHoverCheck(true, RevealState.Open, muted: false, followsMouse: true);
+
+        Rectangle area = new(-1920, 0, 1920, 1040);
+        Size label = new(240, 28);
+        var placed = Enum.GetValues<DockEdge>().All(edge => new[] { 0.0, 0.5, 1.0 }.All(at =>
+        {
+            var tab = edge is DockEdge.Top or DockEdge.Bottom
+                ? new Rectangle(area.Left + (int)((area.Width - 132) * at), edge == DockEdge.Top ? 1 : area.Bottom - 16, 132, 15)
+                : new Rectangle(edge == DockEdge.Left ? area.Left + 1 : area.Right - 16, (int)((area.Height - 132) * at), 15, 132);
+            var first = TabNotice.Place(label, tab, edge, area, [], 8);
+            var second = TabNotice.Place(label, tab, edge, area, [first], 8);
+            return area.Contains(first) && area.Contains(second) && !first.IntersectsWith(tab) && !first.IntersectsWith(second);
+        }));
+
+        var form = context.NotesForm;
+        var before = form.Settings.MutedUntil;
+        form.SetMuted(forever);
+        var muted = form.HoverMuted && form.State == RevealState.Hidden;
+        form.SetMuted(null);
+        var unmuted = !form.HoverMuted;
+        form.SetMuted(before);
+        return lengths && waits && kept && watched && placed && muted && unmuted;
     }
 
     // A portrait monitor left of a 4K primary, with monitors beside both: their touching edges are not free.

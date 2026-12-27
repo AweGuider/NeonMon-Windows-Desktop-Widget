@@ -532,7 +532,7 @@ internal sealed class LauncherPulseForm : WidgetForm
         {
             _switchPeeked = false;
             PeekHeld = false;
-            if (State == RevealState.Peek && !HoldsPointer(Cursor.Position))
+            if (State == RevealState.Peek && !KeptByPointer(Cursor.Position))
             {
                 SetRevealState(RevealState.Hidden);
             }

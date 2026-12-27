@@ -227,6 +227,11 @@ internal static class Program
             colorQuota.LowQuotaColors = previewColors;
         }
 
+        if (rendering && Enum.TryParse<NoteTextSize>(ArgumentValue(args, "--text"), true, out var previewText))
+        {
+            context.NotesForm.SetTextSize(previewText);
+        }
+
         var peekPreviewIndex = Array.FindIndex(args, argument => argument.Equals("--render-peek-preview", StringComparison.OrdinalIgnoreCase));
         if (peekPreviewIndex >= 0 && peekPreviewIndex + 1 < args.Length)
         {
@@ -364,6 +369,11 @@ internal static class Program
                 if (!SelfTestNotesAgentSkill())
                 {
                     return 23;
+                }
+
+                if (!SelfTestNotesTextSizes())
+                {
+                    return 29;
                 }
 
                 if (!SelfTestNotesTransfer())
@@ -960,6 +970,20 @@ internal static class Program
                 Directory.Delete(folder, true);
             }
         }
+    }
+
+    // Sample notes, plus long lines, long words and a tag at the length limit, wrap without losing a letter.
+    private static bool SelfTestNotesTextSizes()
+    {
+        var notes = NotesData.Sample(DateTime.UtcNow);
+        notes.Notes.AddRange(
+        [
+            new Note { Text = "Will William fill twelve little tin windows with milky willow filler until it is still, illicitly tilting it? " + string.Join(' ', Enumerable.Repeat("illumination WAVE Tomorrow", 30)) },
+            new Note { Text = string.Concat(Enumerable.Repeat("unbrokenword", 40)), Pinned = true },
+            new Note { Text = "Tags #" + new string('w', 32) + " #a #neonmon #quick-notes" }
+        ]);
+        using var form = new NotesPulseForm(new NotesSettings(), () => { }) { Data = notes };
+        return form.SelfTestTextSizes();
     }
 
     // Notes leave and come back through both formats in a temporary folder, merging only adds, and undo takes out only what was added.

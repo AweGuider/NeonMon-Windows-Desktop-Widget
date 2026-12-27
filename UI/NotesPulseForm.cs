@@ -20,14 +20,21 @@ internal sealed class NotesPulseForm : WidgetForm
     private const int ChipRowHeight = 18;
     private const int Dot = 10;
     private const int DotGap = 8;
-    private const int CardHeight = 30;
     private const int CardGap = 6;
 
+    // Each text size step makes note text an eighth larger and every line of it 2 px taller.
+    // Read from the base settings, since the base constructor creates the fonts before _notes is set.
+    private NoteTextSize TextSize => ((NotesSettings)Settings).TextSize;
+    private float TextScale => 1f + (int)TextSize / 8f;
+    private int TextGrowth => 2 * (int)TextSize;
+    private int CardHeight => 30 + TextGrowth;
+
     // A note with a second line shows it muted under the first, in a taller card.
-    private const int SecondLineHeight = 16;
+    private int SecondLineHeight => 16 + TextGrowth;
     // The row of tag chips under a list card's text.
-    private const int TagRowHeight = 21;
-    private const int TagChipHeight = 16;
+    private int TagRowHeight => 21 + TextGrowth;
+    private int TagChipHeight => 16 + TextGrowth;
+    private int NoteLineBox => 18 + TextGrowth;
     private const int FooterHeight = 40;
     private const int DetailRow = 42;
     private const int EditorMeta = 28;
@@ -35,7 +42,7 @@ internal sealed class NotesPulseForm : WidgetForm
     private const int Grip = 16;
     private const int PeekWidth = 230;
     private const int PeekHeader = 30;
-    private const int PeekRow = 22;
+    private int PeekRow => 22 + TextGrowth;
     private const int PeekRowGap = 4;
     private const int PeekRows = 3;
     private static readonly Size PeekLine = new(400, 32);
@@ -119,12 +126,14 @@ internal sealed class NotesPulseForm : WidgetForm
     private nint _previousForeground;
 
     private Font _cardFont = null!;
+    private Font _noteFont = null!;
     private Font _editorFont = null!;
     private Font _monoFont = null!;
     private Font _symbolFont = null!;
     private Font _actionFont = null!;
     private Font _hintFont = null!;
-    private Font _cardTitleFont = null!;
+    private Font _noteTitleFont = null!;
+    private Font _tagFont = null!;
     private readonly Font?[] _editorHeadingFonts = new Font?[3];
 
     public NotesPulseForm(NotesSettings settings, Action saveSettings) : base(settings, saveSettings)
@@ -249,6 +258,9 @@ internal sealed class NotesPulseForm : WidgetForm
         return Ascent(_cardFont) - Ascent(font);
     }
 
+    // How far to lower a pin or an age, which keep their size, so they stay on the baseline of larger note text.
+    private float TextDrop => (_noteFont.Size - _cardFont.Size) * _noteFont.FontFamily.GetCellAscent(_noteFont.Style) / _noteFont.FontFamily.GetEmHeight(_noteFont.Style);
+
     internal override IReadOnlyList<WidgetSize> SizeChoices { get; } = [WidgetSize.Small, WidgetSize.Large, WidgetSize.Custom];
 
     internal override string SizeLabel(WidgetSize size) => size switch
@@ -305,25 +317,43 @@ internal sealed class NotesPulseForm : WidgetForm
         // The text box draws with these fonts.
         CloseDetail();
         base.CreateFonts();
+        // Note text can change size without the panel changing width.
+        _wrapCache.Clear();
         _cardFont?.Dispose();
+        _noteFont?.Dispose();
         _editorFont?.Dispose();
         _monoFont?.Dispose();
         _symbolFont?.Dispose();
         _hintFont?.Dispose();
         _cardFont = CreateFont("Segoe UI", 9f, FontStyle.Regular);
-        _editorFont = CreateFont("Segoe UI", 9.375f, FontStyle.Regular);
+        _noteFont = CreateFont("Segoe UI", 9f * TextScale, FontStyle.Regular);
+        _editorFont = CreateFont("Segoe UI", 9.375f * TextScale, FontStyle.Regular);
         _monoFont = CreateFont("Consolas", 8f, FontStyle.Regular);
         _symbolFont = CreateFont("Segoe UI Symbol", 8.5f, FontStyle.Regular);
         _actionFont?.Dispose();
         _actionFont = CreateFont("Segoe UI Symbol", 11f, FontStyle.Regular);
         _hintFont = CreateFont("Segoe UI", 8f, FontStyle.Regular);
-        _cardTitleFont?.Dispose();
-        _cardTitleFont = CreateFont("Segoe UI Semibold", 9f, FontStyle.Regular);
+        _tagFont?.Dispose();
+        _tagFont = CreateFont("Segoe UI", 8f * TextScale, FontStyle.Regular);
+        _noteTitleFont?.Dispose();
+        _noteTitleFont = CreateFont("Segoe UI Semibold", 9f * TextScale, FontStyle.Regular);
         for (var level = 1; level <= _editorHeadingFonts.Length; level++)
         {
             _editorHeadingFonts[level - 1]?.Dispose();
-            _editorHeadingFonts[level - 1] = CreateFont("Segoe UI Semibold", 9.375f * NoteMarkdown.Scale(level), FontStyle.Regular);
+            _editorHeadingFonts[level - 1] = CreateFont("Segoe UI Semibold", 9.375f * TextScale * NoteMarkdown.Scale(level), FontStyle.Regular);
         }
+    }
+
+    internal void SetTextSize(NoteTextSize size)
+    {
+        _notes.TextSize = size;
+        CreateFonts();
+        if (State != RevealState.Hidden)
+        {
+            SetRevealState(State, true);
+        }
+
+        Invalidate();
     }
 
     // ---- sorting and filtering ----
@@ -634,7 +664,7 @@ internal sealed class NotesPulseForm : WidgetForm
         var inset = Px(10);
         var tab = new Rectangle(inset, (Height - Px(18)) / 2, TextRenderer.MeasureText("NOTES", HeaderFont).Width + Px(10), Px(18));
         DrawTab(graphics, "NOTES", tab, true);
-        var textTop = (Height - TextLineHeight(graphics, _cardFont, 0)) / 2f;
+        var textTop = (Height - TextLineHeight(graphics, _noteFont, 0)) / 2f;
         if (notes.Count == 0)
         {
             DrawText(graphics, "No notes yet. Click to add one.", _hintFont, Muted, new RectangleF(tab.Right + Px(10), textTop + Px(1), Width - tab.Right - 2 * inset, Px(18)));
@@ -650,7 +680,7 @@ internal sealed class NotesPulseForm : WidgetForm
             var remaining = notes.Count - shown - 1;
             var moreWidth = remaining > 0 ? TextRenderer.MeasureText($"+{remaining}", _monoFont).Width + gap : 0;
             var prefix = (note.Color != NoteColor.None ? Px(9) : 0) + (note.Pinned ? Px(13) : 0);
-            var titleFont = note.Title is null ? _cardFont : _cardTitleFont;
+            var titleFont = note.Title is null ? _noteFont : _noteTitleFont;
             var textWidth = TextRenderer.MeasureText(note.Headline, titleFont).Width;
             var available = right - moreWidth - x;
             if (available < prefix + Px(40))
@@ -660,7 +690,7 @@ internal sealed class NotesPulseForm : WidgetForm
 
             if (shown > 0)
             {
-                DrawText(graphics, "·", _cardFont, Color.FromArgb(60, 92, 100), new RectangleF(x - gap / 2f - Px(3), textTop, Px(8), Px(18)));
+                DrawText(graphics, "·", _noteFont, Color.FromArgb(60, 92, 100), new RectangleF(x - gap / 2f - Px(3), textTop, Px(8), Px(NoteLineBox)));
             }
 
             var itemX = x;
@@ -672,12 +702,12 @@ internal sealed class NotesPulseForm : WidgetForm
 
             if (note.Pinned)
             {
-                DrawText(graphics, "⚑", _symbolFont, Cyan, new RectangleF(itemX, textTop, Px(13), Px(18)));
+                DrawText(graphics, "⚑", _symbolFont, Cyan, new RectangleF(itemX, textTop + TextDrop, Px(13), Px(18)));
                 itemX += Px(13);
             }
 
             var width = Math.Min(textWidth + Px(2), right - moreWidth - itemX);
-            DrawText(graphics, note.Headline, titleFont, Foreground, new RectangleF(itemX, textTop, width, Px(18)));
+            DrawText(graphics, note.Headline, titleFont, Foreground, new RectangleF(itemX, textTop, width, Px(NoteLineBox)));
             x = itemX + width + gap;
             shown++;
             if (textWidth + Px(2) > width)
@@ -691,7 +721,7 @@ internal sealed class NotesPulseForm : WidgetForm
         {
             var label = $"+{more}";
             var width = TextRenderer.MeasureText(label, _monoFont).Width;
-            DrawText(graphics, label, _monoFont, Cyan, new RectangleF(right - width, textTop + Px(1), width + Px(2), Px(18)));
+            DrawText(graphics, label, _monoFont, Cyan, new RectangleF(right - width, textTop + TextDrop + Px(1), width + Px(2), Px(18)));
         }
     }
 
@@ -836,7 +866,7 @@ internal sealed class NotesPulseForm : WidgetForm
     {
         // Peek rows stay one line; a list card laid out taller shows its wrapped lines, from the scrolled-to one.
         var lines = card.Height >= Px(CardHeight + SecondLineHeight) ? WrappedLines(note) : null;
-        var lineHeight = TextLineHeight(graphics, _cardFont, 0);
+        var lineHeight = TextLineHeight(graphics, _noteFont, 0);
         var textTop = lines is null ? card.Top + (card.Height - lineHeight) / 2f : card.Top + (Px(CardHeight) - lineHeight) / 2f;
         var x = card.Left + Px(13);
         if (actions is { } grip && !_archiveView && grip.Grip != Rectangle.Empty)
@@ -855,7 +885,7 @@ internal sealed class NotesPulseForm : WidgetForm
 
         if (note.Pinned && !_archiveView)
         {
-            DrawText(graphics, "⚑", _symbolFont, Faded(Cyan, fade), new RectangleF(x, textTop, Px(13), Px(18)));
+            DrawText(graphics, "⚑", _symbolFont, Faded(Cyan, fade), new RectangleF(x, textTop + TextDrop, Px(13), Px(18)));
             x += Px(14);
         }
 
@@ -884,7 +914,7 @@ internal sealed class NotesPulseForm : WidgetForm
         {
             var age = Age(_archiveView ? note.ArchivedAt ?? note.Edited : note.Edited);
             var ageWidth = TextRenderer.MeasureText(age, _monoFont).Width;
-            DrawText(graphics, age, _monoFont, Faded(Muted, fade), new RectangleF(right - ageWidth, textTop + Px(1), ageWidth + Px(2), Px(18)));
+            DrawText(graphics, age, _monoFont, Faded(Muted, fade), new RectangleF(right - ageWidth, textTop + TextDrop + Px(1), ageWidth + Px(2), Px(18)));
             right -= ageWidth + Px(8);
         }
 
@@ -892,8 +922,8 @@ internal sealed class NotesPulseForm : WidgetForm
         {
             var headline = note.Headline;
             var text = headline.Length > 0 ? headline : "(empty)";
-            DrawText(graphics, text, note.Title is null ? _cardFont : _cardTitleFont, Faded(headline.Length > 0 ? Foreground : Muted, fade),
-                new RectangleF(x, textTop, Math.Max(0, right - x), Px(18)));
+            DrawText(graphics, text, note.Title is null ? _noteFont : _noteTitleFont, Faded(headline.Length > 0 ? Foreground : Muted, fade),
+                new RectangleF(x, textTop, Math.Max(0, right - x), Px(NoteLineBox)));
             return;
         }
 
@@ -906,8 +936,8 @@ internal sealed class NotesPulseForm : WidgetForm
             var line = i < sticky ? i : offset + i;
             var lineRight = i == 0 ? right : card.Right - Px(10);
             var bright = lines[line].Bold || (line == 0 && sticky == 0);
-            DrawText(graphics, lines[line].Text, lines[line].Bold ? _cardTitleFont : _cardFont, Faded(bright ? Foreground : Muted, fade),
-                new RectangleF(x, textTop + i * Px(SecondLineHeight), Math.Max(0, lineRight - x), Px(18)));
+            DrawText(graphics, lines[line].Text, lines[line].Bold ? _noteTitleFont : _noteFont, Faded(bright ? Foreground : Muted, fade),
+                new RectangleF(x, textTop + i * Px(SecondLineHeight), Math.Max(0, lineRight - x), Px(NoteLineBox)));
         }
 
         var chipRow = note.Tags.Count > 0 ? Px(TagRowHeight) : 0;
@@ -939,14 +969,14 @@ internal sealed class NotesPulseForm : WidgetForm
         var x = left;
         for (var i = 0; i < tags.Count; i++)
         {
-            var label = "#" + tags[i];
-            var width = TextRenderer.MeasureText(label, _hintFont, Size.Empty, TextFormatFlags.NoPadding).Width + Px(14);
+            var label = tags[i];
+            var width = (int)Math.Ceiling(DrawnWidth(graphics, label, _tagFont)) + Px(14);
             var rest = tags.Count - i - 1;
-            var moreWidth = rest > 0 ? TextRenderer.MeasureText($"+{rest}", _hintFont, Size.Empty, TextFormatFlags.NoPadding).Width + Px(6) : 0;
+            var moreWidth = rest > 0 ? (int)Math.Ceiling(DrawnWidth(graphics, $"+{rest}", _tagFont)) + Px(6) : 0;
             if (x + width + moreWidth > right && i > 0 || x + width > right)
             {
                 var more = $"+{tags.Count - i}";
-                DrawText(graphics, more, _hintFont, Faded(Muted, fade), new RectangleF(x, top, right - x + Px(2), height));
+                DrawText(graphics, more, _tagFont, Faded(Muted, fade), new RectangleF(x, top, right - x + Px(2), height));
                 return;
             }
 
@@ -959,7 +989,7 @@ internal sealed class NotesPulseForm : WidgetForm
             graphics.FillPath(fill, path);
             graphics.DrawLine(shine, chip.Left + height / 2f, chip.Top + 1, chip.Right - height / 2f, chip.Top + 1);
             graphics.DrawPath(border, path);
-            DrawCenteredText(graphics, label, _hintFont, Faded(Foreground, fade), Rectangle.Round(chip));
+            DrawCenteredText(graphics, label, _tagFont, Faded(Foreground, fade), Rectangle.Round(chip));
             x += width + Px(5);
         }
     }
@@ -993,6 +1023,9 @@ internal sealed class NotesPulseForm : WidgetForm
             _wrapCache.Clear();
         }
 
+        using var bitmap = new Bitmap(1, 1);
+        using var graphics = Graphics.FromImage(bitmap);
+        graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
         var lines = new List<PreviewLine>();
         var paragraphs = NoteMarkdown.Parse(text);
         var title = paragraphs.FindIndex(paragraph => paragraph.Level > 0 && paragraph.Text.Trim().Length > 0);
@@ -1014,11 +1047,11 @@ internal sealed class NotesPulseForm : WidgetForm
             }
 
             var bold = paragraphs[i].Level > 0;
-            var font = bold ? _cardTitleFont : _cardFont;
+            var font = bold ? _noteTitleFont : _noteFont;
             var rest = paragraphs[i].Text.Trim();
             while (rest.Length > 0 && lines.Count < 400)
             {
-                var fit = FitLength(rest, width, font);
+                var fit = FitLength(graphics, rest, width, font);
                 var cut = fit;
                 if (fit < rest.Length && rest.LastIndexOf(' ', fit) is var space and > 0)
                 {
@@ -1039,15 +1072,24 @@ internal sealed class NotesPulseForm : WidgetForm
         return lines;
     }
 
-    private int FitLength(string text, int width, Font font)
+    // Measured the way DrawText draws. TextRenderer measures some text narrower, and its last letters would be cut.
+    private static float DrawnWidth(Graphics graphics, string text, Font font)
     {
-        int Measure(int length) => TextRenderer.MeasureText(text[..length], font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
-        if (Measure(text.Length) <= width)
+        using var format = new StringFormat { FormatFlags = StringFormatFlags.NoWrap };
+        return graphics.MeasureString(text, font, PointF.Empty, format).Width - font.Size / 3f;
+    }
+
+    private static int FitLength(Graphics graphics, string text, int width, Font font)
+    {
+        // Letters average well over a fifth of the font size, so longer text never fits and is not measured.
+        var most = Math.Min(text.Length, (int)(width / (font.Size / 5f)) + 1);
+        float Measure(int length) => DrawnWidth(graphics, text[..length], font);
+        if (most == text.Length && Measure(text.Length) <= width)
         {
             return text.Length;
         }
 
-        int low = 1, high = text.Length - 1;
+        int low = 1, high = Math.Min(most, text.Length - 1);
         while (low < high)
         {
             var middle = (low + high + 1) / 2;
@@ -1062,6 +1104,59 @@ internal sealed class NotesPulseForm : WidgetForm
         }
 
         return Math.Max(1, low);
+    }
+
+    // Every wrapped line and chip label is drawn whole at each text size and scaling, and no word is lost.
+    internal bool SelfTestTextSizes()
+    {
+        using var bitmap = new Bitmap(1, 1);
+        using var graphics = Graphics.FromImage(bitmap);
+        graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+        bool Whole(string text, Font font, float width)
+        {
+            using var format = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+            graphics.MeasureString(text, font, new SizeF(width + font.Size / 3f, font.Size * 2), format, out var fitted, out _);
+            return fitted == text.Length;
+        }
+
+        static string Words(IEnumerable<string> lines) => string.Concat(lines.SelectMany(line => line.Where(letter => !char.IsWhiteSpace(letter))));
+        var scaling = RenderDpi;
+        try
+        {
+            foreach (var dpi in new[] { 96, 120, 144 })
+            {
+                RenderDpi = dpi;
+                foreach (var textSize in Enum.GetValues<NoteTextSize>())
+                {
+                    SetTextSize(textSize);
+                    foreach (var size in new[] { WidgetSize.Small, WidgetSize.Large })
+                    {
+                        Settings.Size = size;
+                        var logical = GetLogicalOpenSize(size);
+                        Size = new Size(Px(logical.Width), Px(logical.Height));
+                        LayoutBody();
+                        foreach (var note in VisibleNotes())
+                        {
+                            var width = Math.Max(Px(40), PreviewWidth(note));
+                            var lines = WrappedLines(note);
+                            var body = NoteMarkdown.Parse(note.Text.Trim('\r', '\n')).Where(line => !NoteMarkdown.IsTagLine(line.Text)).Select(line => line.Text);
+                            if (lines.Any(line => !line.Sticky && !Whole(line.Text, line.Bold ? _noteTitleFont : _noteFont, width))
+                                || (note.Title is null && Words(lines.Select(line => line.Text)) != Words(body))
+                                || note.Tags.Any(tag => !Whole(tag, _tagFont, (int)Math.Ceiling(DrawnWidth(graphics, tag, _tagFont)))))
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+
+            return true;
+        }
+        finally
+        {
+            RenderDpi = scaling;
+        }
     }
 
     private int PreviewOffset(Note note, int lineCount) =>
@@ -3070,12 +3165,14 @@ internal sealed class NotesPulseForm : WidgetForm
             _listScroll.Dispose();
             _menu?.Dispose();
             _cardFont?.Dispose();
+            _noteFont?.Dispose();
+            _tagFont?.Dispose();
             _editorFont?.Dispose();
             _monoFont?.Dispose();
             _symbolFont?.Dispose();
             _actionFont?.Dispose();
             _hintFont?.Dispose();
-            _cardTitleFont?.Dispose();
+            _noteTitleFont?.Dispose();
             foreach (var font in _editorHeadingFonts)
             {
                 font?.Dispose();

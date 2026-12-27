@@ -1,6 +1,6 @@
 # Gallery
 
-All screenshots are rendered by NeonMon itself (`NeonMon.exe --render-preview <file> <size> --strip <system|quota|launcher|notes|focus> --state <Hidden|Peek|Open> --sample --scale 125`, with `--setup <none|claude|statusline>` for the Quota pulse set-up states, and `--render-settings <file> <General|Hotkeys|Audio|System|Quota|Launcher|Notes|Focus|Support>[/<tab>] --sample --scale 125` for the Settings window, e.g. `Quota/Min-max`) at 125% scaling with fixed sample data, so they are reproducible and contain no live system data. `--rows <3|4>` adds the Antigravity limits. `--scale` renders at that scaling on any monitor.
+All screenshots are rendered by NeonMon itself (`NeonMon.exe --render-preview <file> <size> --strip <system|quota|launcher|notes|focus> --state <Hidden|Peek|Open> --sample --scale 125`, with `--setup <none|claude|statusline>` for the Quota pulse set-up states, and `--render-settings <file> <General|Hotkeys|Audio|System|Quota|Launcher|Notes|Focus|Support>[/<tab>] --sample --scale 125` for the Settings window, e.g. `Quota/Min-max`) at 125% scaling with fixed sample data, so they are reproducible and contain no live system data. `--rows <3|4>` adds the Antigravity limits. `--text <Small|Medium|Large>` sets the Notes text size. `--scale` renders at that scaling on any monitor.
 
 [Back to the README](../README.md)
 
@@ -72,7 +72,7 @@ Tiles for apps, shortcuts, files, folders, web links and app links. The **Always
 
 ## Notes pulse
 
-Quick notes on the screen edge. Click a note to read it, pin notes to the top, drag to reorder or pick a sort, mark with nine colors and filter by several at once, search, and archive with undo. A `#` and a word, such as `#work`, is a tag: the card shows it as a chip, and searching for `#work` finds every note with it. A line starting with `#`, `##` or `###` becomes a heading as you type, and the first heading is the note's title on its card. Space after a marker such as `-` or `1.` starts a list. Cards show up to three lines; **Ctrl+wheel** scrolls a longer one in place. **Ctrl+Alt+N** starts a new note from anywhere. Small and Large are fixed sizes; Custom is dragged from the grip and keeps the same share of each monitor.
+Quick notes on the screen edge. Click a note to read it, pin notes to the top, drag to reorder or pick a sort, mark with nine colors and filter by several at once, search, and archive with undo. A `#` and a word, such as `#work`, is a tag: the card shows it as a chip without the `#`, and searching for `#work` finds every note with it. A line starting with `#`, `##` or `###` becomes a heading as you type, and the first heading is the note's title on its card. Space after a marker such as `-` or `1.` starts a list. Cards show up to three lines; **Ctrl+wheel** scrolls a longer one in place. **Settings → Notes → Notes → Text size** makes note text Small, Medium (the default) or Large. **Ctrl+Alt+N** starts a new note from anywhere. Small and Large are fixed sizes; Custom is dragged from the grip and keeps the same share of each monitor.
 
 **Large**
 
@@ -190,7 +190,7 @@ The Launcher's Entries page shows one set at a time, picked by the Always and pr
 
 ![Settings window, Launcher pulse Entries page](images/settings-launcher.png)
 
-The Notes page lets Claude Code and Codex read your notes if you turn that on, and exports and imports notes.
+The Notes page sets the size of note text, lets Claude Code and Codex read your notes if you turn that on, and exports and imports notes.
 
 ![Settings window, Notes pulse page](images/settings-notes.png)
 

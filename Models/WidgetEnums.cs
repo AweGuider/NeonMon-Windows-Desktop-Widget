@@ -76,6 +76,13 @@ internal enum TooltipSize
     Large
 }
 
+internal enum NoteTextSize
+{
+    Small,
+    Medium,
+    Large
+}
+
 // Values match the RegisterHotKey MOD_ flags.
 [Flags]
 internal enum HotkeyModifiers

@@ -1542,6 +1542,8 @@ internal static class Program
             && QuotaService.EndpointMaxAge(false, DateTimeOffset.MinValue, now, active) == TimeSpan.FromMinutes(45)
             && settings.ActiveRefresh(QuotaProvider.Codex) == TimeSpan.FromMinutes(10)
             && settings.ActiveRefresh(QuotaProvider.Claude) == TimeSpan.FromMinutes(5)
+            && QuotaService.NextResetRead(Used(100, reset), now) == reset.AddSeconds(5)
+            && QuotaService.NextResetRead(Used(100, reset), reset) == DateTimeOffset.MaxValue
             && QuotaService.Consumed(Used(40, reset), Used(41, reset.AddSeconds(30)))
             && !QuotaService.Consumed(Used(41, reset), Used(41, reset))
             && !QuotaService.Consumed(Used(90, reset), Used(5, reset.AddHours(5)));
@@ -1607,9 +1609,133 @@ internal static class Program
             && history.Quest(Weekly(3, reset.AddDays(7), nextWeek), nextWeek, zone) is { Target: > 13.8 and < 13.9 }
             && new ProviderHistory { Weeks = [new(reset, 80), new(reset, 96), new(reset, 99)] }.Streak(95) == 2
             && SelfTestBackfill(reset)
+            && SelfTestQuestAfterReset()
+            && SelfTestHiddenRedraw()
             && Weekly(30, reset, morning).ProjectedWeeklyUsed(reset.AddDays(-3.5)) is > 59.9 and < 60.1
             && Weekly(40, reset, morning).WeeklyEndsSoon(reset.AddHours(-20))
             && !Weekly(80, reset, morning).WeeklyEndsSoon(reset.AddHours(-20));
+    }
+
+    // A limit reset before its time keeps today's quest; the usual weekly reset starts a new one.
+    private static bool SelfTestQuestAfterReset()
+    {
+        var zone = TimeZoneInfo.Utc;
+        var morning = new DateTimeOffset(2026, 10, 12, 9, 0, 0, TimeSpan.Zero);
+        var end = morning.AddDays(4).AddHours(20);
+        ProviderQuota Codex(double used, DateTimeOffset resetsAt, DateTimeOffset at) => new()
+        {
+            Provider = QuotaProvider.Codex, Weekly = new QuotaWindow(used, resetsAt, 10080), CapturedAt = at
+        };
+
+        DailyQuest? See(ProviderHistory history, double used, DateTimeOffset resetsAt, DateTimeOffset at)
+        {
+            history.Observe(Codex(used, resetsAt, at), at, zone, out _);
+            return history.Quest(Codex(used, resetsAt, at), at, zone);
+        }
+
+        // 80% left over five days makes a 16% quest.
+        ProviderHistory Used(double points)
+        {
+            var history = new ProviderHistory();
+            See(history, 20, end, morning);
+            See(history, 20 + points, end, morning.AddHours(1));
+            return history;
+        }
+
+        var resetAt = morning.AddHours(2);
+        var nextEnd = resetAt.AddDays(7);
+
+        var finished = Used(20);
+        var finishedKept = See(finished, 0, nextEnd, resetAt) is { Progress: 20, Target: 16, Done: true }
+            && See(finished, 5, nextEnd, resetAt.AddHours(1)) is { Progress: 25, Target: 16, Done: true }
+            && finished.Weeks is [{ Used: 40 }] && finished.WeekUsed == 5
+            && finished.WeekDays(resetAt, zone)[0] == QuestDayState.Done;
+
+        var half = Used(8);
+        var halfKept = See(half, 0, nextEnd, resetAt) is { Progress: 8, Target: 16, Done: false }
+            && See(half, 9, nextEnd, resetAt.AddHours(1)) is { Progress: 17, Done: true }
+            && See(half, 9, nextEnd, resetAt.AddDays(1)) is { Progress: 0, Done: false };
+
+        // The first reading after a reset can already hold new use, and a second reset the same day adds up.
+        var twice = Used(8);
+        var twiceKept = See(twice, 3, nextEnd, resetAt) is { Progress: 11 }
+            && See(twice, 0, nextEnd.AddHours(2), resetAt.AddHours(2)) is { Progress: 11 } && twice.Weeks.Count == 2;
+
+        // An old session log read after a restart must not count as use in the new week.
+        var restarted = Used(8);
+        See(restarted, 0, nextEnd, resetAt);
+        restarted.Observe(Codex(28, end, morning.AddHours(1)), resetAt.AddMinutes(30), zone, out _);
+        var restartIgnored = restarted.WeekUsed == 0 && See(restarted, 0, nextEnd, resetAt.AddMinutes(31)) is { Progress: 8 };
+
+        // Nor may an older reading from the same week look like a reset, also after a save and a reload.
+        var behind = JsonSerializer.Deserialize<ProviderHistory>(JsonSerializer.Serialize(Used(20)))!;
+        behind.Observe(Codex(3, end, morning.AddHours(-1)), resetAt, zone, out _);
+        var olderIgnored = See(behind, 40, end, resetAt.AddMinutes(1)) is { Progress: 20, Done: true } && behind.WeekUsed == 40;
+
+        // A capture time ahead of the clock, from before the clock was set back, must not block new readings.
+        var clockSetBack = Used(8);
+        clockSetBack.LastReadAt = resetAt.AddDays(30);
+        var clockIgnored = See(clockSetBack, 32, end, resetAt) is { Progress: 12 };
+
+        // An unused limit's reset time moves along with the clock.
+        var unused = Used(8);
+        See(unused, 0, nextEnd, resetAt);
+        var unusedKept = See(unused, 0, nextEnd.AddHours(3), resetAt.AddHours(3)) is { Progress: 8 } && unused.Weeks.Count == 1;
+
+        // Reset without a new reset time; two sources a few points apart are not one.
+        var sameWeek = Used(8);
+        var sameWeekKept = See(sameWeek, 25, end, resetAt) is { Progress: 8 } && See(sameWeek, 0, end, resetAt.AddMinutes(5)) is { Progress: 8 }
+            && See(sameWeek, 4, end, resetAt.AddHours(1)) is { Progress: 12, Done: false };
+
+        var usual = Used(20);
+        var lastDay = end.AddHours(-1);
+        See(usual, 60, end, lastDay);
+        var usualStartsOver = See(usual, 2, end.AddDays(7), end.AddHours(1)) is { Progress: 0, Done: false } && usual.Weeks is [{ Used: 60 }];
+
+        var reloaded = JsonSerializer.Deserialize<ProviderHistory>(JsonSerializer.Serialize(half))!;
+        var survivesRestart = reloaded.DayCarried == half.DayCarried && reloaded.DayLowest == half.DayLowest;
+
+        // Another Claude account keeps its own day, and coming back finds the carried progress.
+        QuotaSnapshot Claude(string account, double used, DateTimeOffset resetsAt, DateTimeOffset at) =>
+            new([Codex(used, resetsAt, at) with { Provider = QuotaProvider.Claude, Account = account }]);
+        var accounts = new QuotaHistory();
+        accounts.Observe(Claude("first", 20, end, morning), morning, zone);
+        accounts.Observe(Claude("first", 40, end, morning.AddHours(1)), morning.AddHours(1), zone);
+        accounts.Observe(Claude("first", 0, nextEnd, resetAt), resetAt, zone);
+        var later = resetAt.AddHours(1);
+        accounts.Observe(Claude("second", 50, end, later), later, zone);
+        var separate = accounts.Claude.Quest(Codex(50, end, later), later, zone) is { Progress: 0, Done: false };
+        accounts.Observe(Claude("first", 1, nextEnd, later), later, zone);
+        var returned = accounts.Claude.Quest(Codex(1, nextEnd, later), later, zone) is { Progress: 21, Done: true };
+
+        return finishedKept && halfKept && twiceKept && restartIgnored && olderIgnored && clockIgnored && unusedKept && sameWeekKept && usualStartsOver && survivesRestart
+            && separate && returned;
+    }
+
+    // The hidden tab redraws when a limit expires or its reading goes stale, and stays still when nothing it shows changed.
+    private static bool SelfTestHiddenRedraw()
+    {
+        var start = new DateTimeOffset(2026, 10, 12, 9, 0, 0, TimeSpan.Zero);
+        var clock = start;
+        using var form = new QuotaPulseForm(new QuotaSettings(), () => { }) { Clock = () => clock };
+        _ = form.Handle;
+        var redraws = 0;
+        form.Invalidated += (_, _) => redraws++;
+        var snapshot = new QuotaSnapshot([new ProviderQuota
+        {
+            Provider = QuotaProvider.Codex, FiveHour = new QuotaWindow(90, start.AddMinutes(10), 300),
+            Weekly = new QuotaWindow(40, start.AddDays(3), 10080), CapturedAt = start
+        }]);
+
+        bool Redraws(int minute)
+        {
+            clock = start.AddMinutes(minute);
+            redraws = 0;
+            form.SetSnapshot(snapshot);
+            return redraws > 0;
+        }
+
+        return Redraws(0) && !Redraws(1) && Redraws(11) && !Redraws(12) && Redraws(50) && !Redraws(51);
     }
 
     // Only full paths and links become targets; names come from the target.

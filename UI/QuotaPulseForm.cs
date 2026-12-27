@@ -38,6 +38,7 @@ internal sealed class QuotaPulseForm : WidgetForm
     private bool _showResults;
     private Rectangle _quotaTabArea;
     private Rectangle _resultsTabArea;
+    private string? _hiddenKey;
 
     public QuotaPulseForm(QuotaSettings settings, Action saveSettings)
         : base(settings, saveSettings)
@@ -126,19 +127,22 @@ internal sealed class QuotaPulseForm : WidgetForm
     {
         var now = Clock();
         var previousPeek = GetLogicalPeekSize(IsHorizontal);
-        var previousHidden = HiddenKey(now);
         _snapshot = snapshot;
         if (History.Observe(snapshot, now, TimeZone))
         {
             HistoryChanged?.Invoke();
         }
 
+        // Compared with the last key, not the old snapshot now: a limit can expire or go stale without new data.
+        var hiddenKey = HiddenKey(now);
+        var hiddenChanged = hiddenKey != _hiddenKey;
+        _hiddenKey = hiddenKey;
         UpdatePulseTimer();
         if (State == RevealState.Peek && GetLogicalPeekSize(IsHorizontal) != previousPeek)
         {
             ContentSizeChanged();
         }
-        else if (State != RevealState.Hidden || HiddenKey(now) != previousHidden)
+        else if (State != RevealState.Hidden || hiddenChanged)
         {
             Invalidate();
         }
@@ -496,7 +500,7 @@ internal sealed class QuotaPulseForm : WidgetForm
     // At 0% the reset time always shows; from 1% to 10% it follows the setting.
     private bool ShowsReset(QuotaWindow window, DateTimeOffset now) =>
         window.ResetsAt is not null && !window.HasReset(now)
-        && (IsExhausted(window, now) || (window.Remaining(now) <= 10 && _quotaSettings.PeekResetWhenLow));
+        && (IsExhausted(window, now) || (IsLow(window.Remaining(now)) && _quotaSettings.PeekResetWhenLow));
 
     private string WithReset(string text, QuotaWindow window, DateTimeOffset now) =>
         ShowsReset(window, now) ? $"{text} {PeekSpan(window.TimeLeft(now))}" : text;
@@ -515,10 +519,12 @@ internal sealed class QuotaPulseForm : WidgetForm
 
     private static bool IsExhausted(QuotaWindow window, DateTimeOffset now) => Math.Round(window.Remaining(now), MidpointRounding.AwayFromZero) <= 0;
 
+    private static bool IsLow(double remaining) => Math.Round(remaining, MidpointRounding.AwayFromZero) <= 10;
+
     private Color StatusColor(double remaining) =>
         remaining > 25 ? Cyan
         : MaxingOut && _quotaSettings.LowQuotaColors == LowQuotaColors.Reward ? Ice
-        : remaining < 10 ? Critical : Warning;
+        : IsLow(remaining) ? Critical : Warning;
 
     protected override void DrawHidden(Graphics graphics)
     {
@@ -669,9 +675,28 @@ internal sealed class QuotaPulseForm : WidgetForm
 
         var color = pulsing ? Ice : StatusColor(remaining);
         var alpha = quota.IsStale(now) ? 110 : pulsing && !_pulseOn ? 140 : 255;
-        var fraction = (float)Math.Clamp(DisplayValue(window, now) / 100d, 0, 1);
-        var thickness = IsHorizontal ? core.Height : core.Width;
-        FillAlong(graphics, core, Color.FromArgb(alpha, color), start, Math.Max(thickness, length * fraction), pulsing ? 1.4f : 1);
+        FillPart(graphics, core, Color.FromArgb(alpha, color), start, length, DisplayValue(window, now), 3.75f, pulsing ? 1.4f : 1);
+    }
+
+    // Fills the line up to a percent and cuts it flat there, so the length reads true. A cut on a whole pixel stays sharp.
+    private void FillPart(Graphics graphics, RectangleF core, Color color, float start, float length, double percent, float shortest, float widen = 1)
+    {
+        if (Math.Round(percent, MidpointRounding.AwayFromZero) <= 0)
+        {
+            return;
+        }
+
+        var line = AlongBounds(core, start, length, widen);
+        var filled = Math.Max(shortest * DeviceDpi / 96f, length * (float)Math.Clamp(percent / 100, 0, 1));
+        var end = MathF.Round((IsHorizontal ? line.Left : line.Top) + filled, MidpointRounding.AwayFromZero);
+        var state = graphics.Save();
+        if (percent < 100)
+        {
+            graphics.SetClip(IsHorizontal ? new RectangleF(0, 0, end, Height) : new RectangleF(0, 0, Width, end), CombineMode.Intersect);
+        }
+
+        FillPill(graphics, color, line);
+        graphics.Restore(state);
     }
 
     // Fills part of the hidden-strip bar; start and length run along the strip, widen scales it across.
@@ -796,7 +821,7 @@ internal sealed class QuotaPulseForm : WidgetForm
         }
     }
 
-    // The fill sits inside the outline, so its round ends stay visible. One shorter than it is wide keeps its true length.
+    // The fill sits inside the outline, so the round start stays visible.
     private void DrawBeadLine(Graphics graphics, RectangleF core, ProviderQuota quota, DateTimeOffset now, float start, float length)
     {
         FillAlong(graphics, core, StripTrack, start, length, 1);
@@ -817,23 +842,7 @@ internal sealed class QuotaPulseForm : WidgetForm
         }
 
         var color = Color.FromArgb(stale ? 110 : 255, TabWeeklyAlert(quota, now) ? Ice : StatusColor(window.Remaining(now)));
-        var thickness = IsHorizontal ? core.Height : core.Width;
-        var filled = Math.Max(1.5f * DeviceDpi / 96f, length * (float)Math.Clamp(DisplayValue(window, now) / 100d, 0, 1));
-        if (filled >= thickness)
-        {
-            FillAlong(graphics, core, color, start, filled, 1);
-            return;
-        }
-
-        var half = (float)(Math.Acos((thickness - filled) / thickness) * 180 / Math.PI);
-        var first = CircleAlong(core, start, thickness);
-        var second = CircleAlong(core, start + filled - thickness, thickness);
-        using var path = new GraphicsPath();
-        path.AddArc(first, (IsHorizontal ? 180 : -90) - half, 2 * half);
-        path.AddArc(second, (IsHorizontal ? 0 : 90) - half, 2 * half);
-        path.CloseFigure();
-        using var brush = new SolidBrush(color);
-        graphics.FillPath(brush, path);
+        FillPart(graphics, core, color, start, length, DisplayValue(window, now), 2.5f);
     }
 
     private RectangleF AlongBounds(RectangleF core, float start, float length, float widen)
@@ -1670,7 +1679,8 @@ internal sealed class QuotaPulseForm : WidgetForm
             fiveHour ? null : QuestSlice(quota, now));
     }
 
-    // Today's quest as a fixed span of the weekly bar: from where the bar stood at midnight to today's target.
+    // Today's quest as a fixed span of the weekly bar: from where the bar stood at midnight, or at a reset today, to today's
+    // target. Progress from before a reset shortens it, and a quest finished before one has nothing left to mark.
     private (float Start, float End)? QuestSlice(ProviderQuota quota, DateTimeOffset now)
     {
         if (Quest(quota, now) is null)
@@ -1679,8 +1689,14 @@ internal sealed class QuotaPulseForm : WidgetForm
         }
 
         var history = History[quota.Provider];
-        var start = ShowRemaining ? history.DayStartRemaining - history.DayTarget : 100 - history.DayStartRemaining;
-        return ((float)Math.Clamp(start / 100, 0, 1), (float)Math.Clamp((start + history.DayTarget) / 100, 0, 1));
+        var span = history.DayTarget - history.DayCarried;
+        if (history.DayCarried > 0 && span <= 0)
+        {
+            return null;
+        }
+
+        var start = ShowRemaining ? history.DayStartRemaining - span : 100 - history.DayStartRemaining;
+        return ((float)Math.Clamp(start / 100, 0, 1), (float)Math.Clamp((start + span) / 100, 0, 1));
     }
 
     private void DrawLargeCard(Graphics graphics, ProviderQuota quota, DateTimeOffset now, float top)

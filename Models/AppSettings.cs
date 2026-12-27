@@ -65,6 +65,7 @@ internal sealed class NotesSettings : StripSettings
     public double CustomWidth { get; set; } = 0.2;
     public double CustomHeight { get; set; } = 0.45;
     public NoteSort Sort { get; set; } = NoteSort.Manual;
+    public NoteTextSize TextSize { get; set; } = NoteTextSize.Medium;
     public bool HotkeyEnabled { get; set; } = true;
     public HotkeyModifiers HotkeyModifiers { get; set; } = DefaultHotkeyModifiers;
     public Keys HotkeyKey { get; set; } = DefaultHotkeyKey;

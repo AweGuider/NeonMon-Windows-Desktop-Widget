@@ -2120,6 +2120,12 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private List<SettingsRow> NotesRows() =>
     [
+        new SectionRow("Text", SettingsIcon.Values),
+        new ChoiceRow("Text size", ["Small", "Medium", "Large"], () => (int)_notesSettings.TextSize, index =>
+        {
+            NotesForm.SetTextSize((NoteTextSize)index);
+            SaveSettings();
+        }, "Your notes in the list, the peek, reading and editing."),
         new SectionRow("Claude Code and Codex", SettingsIcon.Terminal, "Say \"check my notes\" in any project. They only read, never change notes."),
         new ToggleRow("Let them read my notes", () => _notesSkillInstalled, SetNotesSkill,
             "Adds a neonmon-notes skill to .claude\\skills and .agents\\skills."),

@@ -209,6 +209,7 @@ internal static class DiagnosticReport
         Line("fullscreen", settings.Fullscreen, defaults.Fullscreen);
         Line("menu style", settings.MenuStyle, defaults.MenuStyle);
         Line("tooltip size", settings.TooltipSize, defaults.TooltipSize);
+        Line("notes text size", settings.Notes?.TextSize ?? NoteTextSize.Medium, NoteTextSize.Medium);
         Line("peek values", settings.Peek, defaults.Peek);
         Line("hidden metrics", string.Join("+", settings.HiddenMetrics), string.Join("+", defaults.HiddenMetrics));
         Line("hidden metric seconds", settings.HiddenMetricSeconds, defaults.HiddenMetricSeconds);

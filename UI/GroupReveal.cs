@@ -58,7 +58,7 @@ internal sealed class GroupReveal : IDisposable
         {
             pulse.PeekHeld = false;
             // A pulse the user opened meanwhile stays open; one under the pointer is left to its own hover logic.
-            if (previous == RevealState.Hidden && pulse.State == RevealState.Peek && !pulse.HoldsPointer(pointer))
+            if (previous == RevealState.Hidden && pulse.State == RevealState.Peek && !pulse.KeptByPointer(pointer))
             {
                 pulse.SetRevealState(RevealState.Hidden);
             }

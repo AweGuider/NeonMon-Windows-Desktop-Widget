@@ -20,7 +20,10 @@ internal abstract class WidgetForm : Form
     protected static readonly Color StripTrack = Color.FromArgb(70, 91, 117, 126);
     private static readonly Color HiddenRing = Color.FromArgb(205, 222, 226);
     private static readonly Color HiddenBody = Color.FromArgb(6, 15, 20);
+    private static readonly Color MutedTint = Color.FromArgb(176, 30, 62, 102);
+    private static readonly Color Moon = Color.FromArgb(240, 250, 255);
 
+    private const float MoonGap = 6.5f;
     private const int HiddenHoverInterval = 200;
     private const int RevealDwell = 180;
     private const int PeekRadius = 8;
@@ -132,7 +135,7 @@ internal abstract class WidgetForm : Form
         _dwellTimer.Tick += (_, _) =>
         {
             _dwellTimer.Stop();
-            if (_state == RevealState.Hidden && Visible && !_mouseDown && !_dragging
+            if (_state == RevealState.Hidden && !HoverMuted && Visible && !_mouseDown && !_dragging
                 && GetHoverBounds().Contains(Cursor.Position) && CanRevealNow())
             {
                 _collapseTimer.Stop();
@@ -143,7 +146,7 @@ internal abstract class WidgetForm : Form
         MouseEnter += (_, _) =>
         {
             _collapseTimer.Stop();
-            if (_state == RevealState.Hidden)
+            if (_state == RevealState.Hidden && !HoverMuted)
             {
                 _dwellTimer.Start();
             }
@@ -187,6 +190,23 @@ internal abstract class WidgetForm : Form
     // While a group reveal holds the pulse in Peek, leaving the hover zone does not hide it.
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool PeekHeld { get; set; }
+
+    // A muted pulse keeps its tab but ignores hovering; clicks, hotkeys, menus and hold-to-peek still reveal it.
+    internal bool HoverMuted => Settings.MutedUntil is not null;
+
+    internal void SetMuted(DateTimeOffset? until)
+    {
+        Settings.MutedUntil = until;
+        _dwellTimer.Stop();
+        if (HoverMuted && _state == RevealState.Peek && !PeekHeld)
+        {
+            HideTooltip();
+            SetRevealState(RevealState.Hidden);
+        }
+
+        UpdateHoverCheck();
+        Invalidate();
+    }
 
     protected override bool ShowWithoutActivation => true;
 
@@ -385,6 +405,7 @@ internal abstract class WidgetForm : Form
             StoreMonitor(_dockScreen, MonitorIdentity.IsRemoteSession);
         }
 
+        UpdateHoverCheck();
         SaveSettings();
     }
 
@@ -860,7 +881,7 @@ internal abstract class WidgetForm : Form
 
         _glimpsing = false;
         PeekHeld = false;
-        if (_state == RevealState.Peek && !GetHoverBounds().Contains(Cursor.Position) && !IsMenuVisible && !HoldsOpen)
+        if (_state == RevealState.Peek && !KeptByPointer(Cursor.Position) && !IsMenuVisible && !HoldsOpen)
         {
             SetRevealState(RevealState.Hidden);
         }
@@ -975,6 +996,9 @@ internal abstract class WidgetForm : Form
     // moment it appeared and reveal it again.
     internal bool HoldsPointer(Point point) => _state != RevealState.Hidden && GetHoverBounds().Contains(point);
 
+    // Once a held or timed peek ends, a pointer resting on the pulse keeps it up, unless the pulse ignores hovering.
+    internal bool KeptByPointer(Point point) => !HoverMuted && HoldsPointer(point);
+
     // Hidden reveals only from the tab itself (plus the 1 px gap to the screen edge), so a pointer aimed at browser or
     // terminal tabs beside it is not covered by a peek. Peek keeps the wider zone, which also stops it flickering.
     private Rectangle GetHoverBounds()
@@ -1011,12 +1035,16 @@ internal abstract class WidgetForm : Form
         return timer;
     }
 
-    // A turned-off or fullscreen-hidden pulse has nothing to hover, so it is not checked at all.
+    // A turned-off or fullscreen-hidden pulse has nothing to hover, so it is not checked at all. A muted one is checked
+    // only while it follows the mouse between monitors.
+    internal static bool NeedsHoverCheck(bool visible, RevealState state, bool muted, bool followsMouse) =>
+        visible && state == RevealState.Hidden && (!muted || followsMouse);
+
     private void UpdateHoverCheck()
     {
         _revealedHoverTimer.Enabled = Visible && _state != RevealState.Hidden;
         HiddenPulses.Remove(this);
-        if (Visible && _state == RevealState.Hidden)
+        if (NeedsHoverCheck(Visible, _state, HoverMuted, Settings.FollowMouse))
         {
             HiddenPulses.Add(this);
         }
@@ -1035,6 +1063,11 @@ internal abstract class WidgetForm : Form
         if (_state == RevealState.Hidden && Settings.FollowMouse && !_dockScreen.Bounds.Contains(cursor))
         {
             MoveToScreen(Screen.FromPoint(cursor));
+        }
+
+        if (_state == RevealState.Hidden && HoverMuted)
+        {
+            return;
         }
 
         var inside = GetHoverBounds().Contains(cursor);
@@ -1183,6 +1216,10 @@ internal abstract class WidgetForm : Form
         if (_state == RevealState.Hidden)
         {
             DrawHidden(graphics);
+            if (HoverMuted)
+            {
+                DrawMuted(graphics);
+            }
         }
         else if (backgroundOnly)
         {
@@ -1516,13 +1553,8 @@ internal abstract class WidgetForm : Form
             graphics.FillRectangle(ringBrush, ClientRectangle);
         }
 
-        var body = Settings.DockEdge switch
-        {
-            DockEdge.Top => new RectangleF(0, 0, Width, Height - ring),
-            DockEdge.Bottom => new RectangleF(0, ring, Width, Height - ring),
-            DockEdge.Left => new RectangleF(0, 0, Width - ring, Height),
-            _ => new RectangleF(ring, 0, Width - ring, Height)
-        };
+        var body = TabBody(ring);
+        var moon = HoverMuted ? MoonSize(body) + MoonGap * scale : 0;
         body.Inflate(IsHorizontal ? -ring : 0, IsHorizontal ? 0 : -ring);
         using (var bodyPath = TabPath(body, HiddenRadius() - ring))
         using (var bodyBrush = new SolidBrush(HiddenBody))
@@ -1533,8 +1565,56 @@ internal abstract class WidgetForm : Form
         var inset = 3 * scale;
         var thickness = barThickness * scale;
         return IsHorizontal
-            ? new RectangleF(body.Left + inset, body.Top + (body.Height - thickness) / 2f, body.Width - 2 * inset, thickness)
-            : new RectangleF(body.Left + (body.Width - thickness) / 2f, body.Top + inset, thickness, body.Height - 2 * inset);
+            ? new RectangleF(body.Left + inset, body.Top + (body.Height - thickness) / 2f, body.Width - 2 * inset - moon, thickness)
+            : new RectangleF(body.Left + (body.Width - thickness) / 2f, body.Top + inset, thickness, body.Height - 2 * inset - moon);
+    }
+
+    // The tab inside its ring, which is missing on the dock edge.
+    private RectangleF TabBody(float ring) => Settings.DockEdge switch
+    {
+        DockEdge.Top => new RectangleF(0, 0, Width, Height - ring),
+        DockEdge.Bottom => new RectangleF(0, ring, Width, Height - ring),
+        DockEdge.Left => new RectangleF(0, 0, Width - ring, Height),
+        _ => new RectangleF(ring, 0, Width - ring, Height)
+    };
+
+    private float MoonSize(RectangleF body) => MathF.Round((IsHorizontal ? body.Height : body.Width) * 0.54f);
+
+    // A muted tab fades under a cold tint, with a bright moon in the room DrawHiddenTab left at its end.
+    private void DrawMuted(Graphics graphics)
+    {
+        using (var tint = new SolidBrush(MutedTint))
+        {
+            graphics.FillRectangle(tint, ClientRectangle);
+        }
+
+        var scale = DeviceDpi / 96f;
+        var body = TabBody(Math.Max(1f, (float)Math.Round(scale)));
+        var size = MoonSize(body);
+        var end = MoonGap * scale + size;
+        DrawMoon(graphics, IsHorizontal
+            ? new RectangleF(Width - end, body.Top + (body.Height - size) / 2f, size, size)
+            : new RectangleF(body.Left + (body.Width - size) / 2f, Height - end, size, size));
+    }
+
+    // A crescent from two arcs: a circle and the smaller circle that bites into it from the upper right.
+    internal static void DrawMoon(Graphics graphics, RectangleF bounds)
+    {
+        var radius = bounds.Width / 2f;
+        var bite = bounds.Width * 0.41f;
+        var center = new PointF(bounds.X + radius, bounds.Y + radius);
+        var offset = new SizeF(bounds.Width * 0.27f, bounds.Width * -0.17f);
+        var distance = MathF.Sqrt(offset.Width * offset.Width + offset.Height * offset.Height);
+        var direction = MathF.Atan2(offset.Height, offset.Width) * 180 / MathF.PI;
+        var outer = MathF.Acos((distance * distance + radius * radius - bite * bite) / (2 * distance * radius)) * 180 / MathF.PI;
+        var inner = MathF.Acos((distance * distance + bite * bite - radius * radius) / (2 * distance * bite)) * 180 / MathF.PI;
+        var biteCenter = center + offset;
+        using var path = new GraphicsPath();
+        path.AddArc(center.X - radius, center.Y - radius, 2 * radius, 2 * radius, direction + outer, 360 - 2 * outer);
+        path.AddArc(biteCenter.X - bite, biteCenter.Y - bite, 2 * bite, 2 * bite, direction + 180 + inner, -2 * inner);
+        path.CloseFigure();
+        using var brush = new SolidBrush(Moon);
+        graphics.FillPath(brush, path);
     }
 
     // The two-line tab gave up one pixel on the screen-edge side, so its bars keep their distance from the exposed ring.

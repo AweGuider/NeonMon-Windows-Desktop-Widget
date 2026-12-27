@@ -18,6 +18,19 @@ internal class StripSettings
     public bool FollowMouse { get; set; } = true;
     public int HiddenOpacity { get; set; } = 90;
     public int BackgroundOpacity { get; set; } = 100;
+    // Set while the pulse ignores hovering; MuteForever until it is turned off by hand.
+    public DateTimeOffset? MutedUntil { get; set; }
+
+    public static readonly DateTimeOffset MuteForever = DateTimeOffset.MaxValue;
+
+    public static DateTimeOffset MuteEnd(MuteLength length, DateTime now) => length switch
+    {
+        MuteLength.Hour => new DateTimeOffset(now.AddHours(1)),
+        MuteLength.Tomorrow => new DateTimeOffset(now.Date.AddDays(1).AddHours(MuteMorningHour)),
+        _ => MuteForever
+    };
+
+    private const int MuteMorningHour = 6;
 
     // The lowest choice is also the floor applied to hand-edited settings.
     public static int[] HiddenOpacityChoices { get; } = [35, 50, 75, 90, 100];
@@ -44,6 +57,14 @@ internal sealed class AppSettings : StripSettings
     public HotkeyModifiers PeekHotkeyModifiers { get; set; } = DefaultPeekHotkeyModifiers;
     public Keys PeekHotkeyKey { get; set; } = DefaultPeekHotkeyKey;
 
+    // What the hotkey, the tray list and Settings use; a pulse's own menu picks a length each time.
+    public MuteLength MuteLength { get; set; } = MuteLength.Hour;
+    public bool MuteHotkeyEnabled { get; set; }
+    public HotkeyModifiers MuteHotkeyModifiers { get; set; } = DefaultMuteHotkeyModifiers;
+    public Keys MuteHotkeyKey { get; set; } = DefaultMuteHotkeyKey;
+
+    public const HotkeyModifiers DefaultMuteHotkeyModifiers = HotkeyModifiers.Control | HotkeyModifiers.Alt;
+    public const Keys DefaultMuteHotkeyKey = Keys.M;
     public const HotkeyModifiers DefaultPeekHotkeyModifiers = HotkeyModifiers.Control | HotkeyModifiers.Shift;
     public const Keys DefaultPeekHotkeyKey = Keys.Space;
     public QuotaSettings? Quota { get; set; }

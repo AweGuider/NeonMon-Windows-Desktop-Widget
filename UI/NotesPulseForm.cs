@@ -591,7 +591,7 @@ internal sealed class NotesPulseForm : WidgetForm
 
         var row = RowFor(shown) * DpiScale;
         var length = blocks.Take(shown).Sum(block => block.Rows) * row + (shown - 1) * gap * DpiScale;
-        var along = (IsHorizontal ? core.Left + core.Width / 2f : core.Top + core.Height / 2f) - length / 2f;
+        var along = CenterAlong(core, length);
         foreach (var (rows, color) in blocks.Take(shown))
         {
             var size = rows * row;

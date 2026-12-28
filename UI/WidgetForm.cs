@@ -24,6 +24,8 @@ internal abstract class WidgetForm : Form
     private static readonly Color Moon = Color.FromArgb(240, 250, 255);
 
     private const float MoonGap = 6.5f;
+    private const float MoonWeightX = 0.08f;
+    private const float MoonWeightY = 0.05f;
     private const int HiddenHoverInterval = 200;
     private const int RevealDwell = 180;
     private const int PeekRadius = 8;
@@ -1554,7 +1556,8 @@ internal abstract class WidgetForm : Form
         }
 
         var body = TabBody(ring);
-        var moon = HoverMuted ? MoonSize(body) + MoonGap * scale : 0;
+        _moonRoom = HoverMuted ? MoonSize(body) + MoonGap * scale : 0;
+        _contentShift = 0;
         body.Inflate(IsHorizontal ? -ring : 0, IsHorizontal ? 0 : -ring);
         using (var bodyPath = TabPath(body, HiddenRadius() - ring))
         using (var bodyBrush = new SolidBrush(HiddenBody))
@@ -1565,8 +1568,21 @@ internal abstract class WidgetForm : Form
         var inset = 3 * scale;
         var thickness = barThickness * scale;
         return IsHorizontal
-            ? new RectangleF(body.Left + inset, body.Top + (body.Height - thickness) / 2f, body.Width - 2 * inset - moon, thickness)
-            : new RectangleF(body.Left + (body.Width - thickness) / 2f, body.Top + inset, thickness, body.Height - 2 * inset - moon);
+            ? new RectangleF(body.Left + inset, body.Top + (body.Height - thickness) / 2f, body.Width - 2 * inset - _moonRoom, thickness)
+            : new RectangleF(body.Left + (body.Width - thickness) / 2f, body.Top + inset, thickness, body.Height - 2 * inset - _moonRoom);
+    }
+
+    // What the tab drawn last kept free for the moon, and how far its content moved off the middle toward the edge.
+    private float _moonRoom;
+    private float _contentShift;
+
+    // Where centred content of this length starts along the tab: in the middle of the whole tab, and only as far off it
+    // as the moon needs.
+    protected float CenterAlong(RectangleF core, float length)
+    {
+        var (start, room) = IsHorizontal ? (core.Left, core.Width) : (core.Top, core.Height);
+        var middle = start + (room + _moonRoom) / 2f - length / 2f;
+        return HoverMuted ? Math.Min(middle, start + room - length) : middle;
     }
 
     // The tab inside its ring, which is missing on the dock edge.
@@ -1592,13 +1608,16 @@ internal abstract class WidgetForm : Form
         var body = TabBody(Math.Max(1f, (float)Math.Round(scale)));
         var size = MoonSize(body);
         var end = MoonGap * scale + size;
-        DrawMoon(graphics, IsHorizontal
+        var moon = ShiftTowardEdge(IsHorizontal
             ? new RectangleF(Width - end, body.Top + (body.Height - size) / 2f, size, size)
-            : new RectangleF(body.Left + (body.Width - size) / 2f, Height - end, size, size));
+            : new RectangleF(body.Left + (body.Width - size) / 2f, Height - end, size, size), _contentShift);
+        // The bite leaves the crescent's weight at the lower left; half of that is given back, which lines it up with round marks by eye.
+        moon.Offset(IsHorizontal ? 0 : size * MoonWeightX, IsHorizontal ? -size * MoonWeightY : 0);
+        DrawMoon(graphics, moon);
     }
 
     // A crescent from two arcs: a circle and the smaller circle that bites into it from the upper right.
-    internal static void DrawMoon(Graphics graphics, RectangleF bounds)
+    internal static void DrawMoon(Graphics graphics, RectangleF bounds, float opacity = 1)
     {
         var radius = bounds.Width / 2f;
         var bite = bounds.Width * 0.41f;
@@ -1613,13 +1632,14 @@ internal abstract class WidgetForm : Form
         path.AddArc(center.X - radius, center.Y - radius, 2 * radius, 2 * radius, direction + outer, 360 - 2 * outer);
         path.AddArc(biteCenter.X - bite, biteCenter.Y - bite, 2 * bite, 2 * bite, direction + 180 + inner, -2 * inner);
         path.CloseFigure();
-        using var brush = new SolidBrush(Moon);
+        using var brush = new SolidBrush(Color.FromArgb((int)(255 * opacity), Moon));
         graphics.FillPath(brush, path);
     }
 
     // The two-line tab gave up one pixel on the screen-edge side, so its bars keep their distance from the exposed ring.
     protected RectangleF ShiftTowardEdge(RectangleF core, float amount)
     {
+        _contentShift = amount;
         core.Offset(Settings.DockEdge switch { DockEdge.Left => -amount, DockEdge.Right => amount, _ => 0 },
             Settings.DockEdge switch { DockEdge.Top => -amount, DockEdge.Bottom => amount, _ => 0 });
         return core;

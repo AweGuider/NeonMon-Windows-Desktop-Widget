@@ -23,14 +23,12 @@ internal class StripSettings
 
     public static readonly DateTimeOffset MuteForever = DateTimeOffset.MaxValue;
 
-    public static DateTimeOffset MuteEnd(MuteLength length, DateTime now) => length switch
+    public static DateTimeOffset MuteEnd(MuteLength length, DateTimeOffset now) => length switch
     {
-        MuteLength.Hour => new DateTimeOffset(now.AddHours(1)),
-        MuteLength.Tomorrow => new DateTimeOffset(now.Date.AddDays(1).AddHours(MuteMorningHour)),
+        MuteLength.Hour => now.AddHours(1),
+        MuteLength.Day => now.AddDays(1),
         _ => MuteForever
     };
-
-    private const int MuteMorningHour = 6;
 
     // The lowest choice is also the floor applied to hand-edited settings.
     public static int[] HiddenOpacityChoices { get; } = [35, 50, 75, 90, 100];
@@ -57,8 +55,6 @@ internal sealed class AppSettings : StripSettings
     public HotkeyModifiers PeekHotkeyModifiers { get; set; } = DefaultPeekHotkeyModifiers;
     public Keys PeekHotkeyKey { get; set; } = DefaultPeekHotkeyKey;
 
-    // What the hotkey, the tray list and Settings use; a pulse's own menu picks a length each time.
-    public MuteLength MuteLength { get; set; } = MuteLength.Hour;
     public bool MuteHotkeyEnabled { get; set; }
     public HotkeyModifiers MuteHotkeyModifiers { get; set; } = DefaultMuteHotkeyModifiers;
     public Keys MuteHotkeyKey { get; set; } = DefaultMuteHotkeyKey;

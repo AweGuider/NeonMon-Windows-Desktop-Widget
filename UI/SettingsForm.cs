@@ -33,6 +33,9 @@ internal sealed record ToggleRow(string Label, Func<bool> Get, Action<bool> Set,
 internal sealed record ChoiceRow(string Label, IReadOnlyList<string> Options, Func<int> Get, Action<int> Set, string? Hint = null)
     : SettingsRow(Label, Hint);
 
+// A pulse's mute button. Pressed, it grows into the lengths to pick from; End says when a running mute ends.
+internal sealed record MuteRow(string Label, string? End, IReadOnlyList<string> Lengths, Action<int> Mute, Action Unmute) : SettingsRow(Label);
+
 internal sealed record ActionRow(string Label, Func<string> Value, string Button, Action Click, string? Hint = null) : SettingsRow(Label, Hint)
 {
     // The button says Copied for a moment instead of its own text.
@@ -134,6 +137,8 @@ internal sealed class SettingsForm : Form
     private const int BarOutMs = 260;
     private const int SwitchMs = 240;
     private const int PushMs = 280;
+    private const int MuteMs = 340;
+    private const int HoverMs = 120;
     private const int PressMs = 60;
     private const int ReleaseMs = 180;
     private const int DragEdge = 48;
@@ -151,6 +156,8 @@ internal sealed class SettingsForm : Form
     private static readonly Color CardFill = Color.FromArgb(9, 75, 226, 246);
     private static readonly Color CardBorder = Color.FromArgb(51, 75, 226, 246);
     private static readonly Color ButtonBorder = Color.FromArgb(110, 75, 226, 246);
+    private static readonly Color MutedFill = Color.FromArgb(23, 48, 76);
+    private static readonly Color MutedBorder = Color.FromArgb(77, 114, 150);
 
     private readonly Func<IReadOnlyList<SettingsPage>> _pages;
     private readonly List<(Rectangle Area, Action Click)> _hitAreas = [];
@@ -275,13 +282,24 @@ internal sealed class SettingsForm : Form
     // Runs before Alt combinations reach the system menu, so they can be recorded too.
     protected override bool ProcessCmdKey(ref Message message, Keys keyData)
     {
-        if (KeyCapture?.Invoke(keyData) == true || HandleNavigationKey(keyData))
+        if (KeyCapture?.Invoke(keyData) == true || CloseMuteLengths(keyData) || HandleNavigationKey(keyData))
         {
             Invalidate();
             return true;
         }
 
         return base.ProcessCmdKey(ref message, keyData);
+    }
+
+    private bool CloseMuteLengths(Keys keyData)
+    {
+        if (keyData != Keys.Escape || _choosingMute is null)
+        {
+            return false;
+        }
+
+        _choosingMute = null;
+        return true;
     }
 
     private bool HandleNavigationKey(Keys keyData)
@@ -326,6 +344,7 @@ internal sealed class SettingsForm : Form
             }
 
             _controls.Clear();
+            _choosingMute = null;
         }
 
         DropStrip();
@@ -1224,6 +1243,9 @@ internal sealed class SettingsForm : Form
             case ActionRow action:
                 DrawAction(graphics, action, right, centerY);
                 break;
+            case MuteRow mute:
+                DrawMute(graphics, mute, right, centerY);
+                break;
             case MonitorMapRow map:
                 DrawMonitorMap(graphics, map, left, right, y, centerY);
                 break;
@@ -1817,6 +1839,120 @@ internal sealed class SettingsForm : Form
         graphics.DrawPath(border, path);
     }
 
+    // The one row that shows its lengths, and the last end each row showed, which fades out after an unmute.
+    private string? _choosingMute;
+    private readonly Dictionary<string, string> _muteEnds = [];
+
+    private void DrawMute(Graphics graphics, MuteRow row, float right, float centerY)
+    {
+        var muted = row.End is not null;
+        var choosing = !muted && _choosingMute == row.Label;
+        var lengths = ChoiceWidths(graphics, row.Lengths);
+        var idleWidth = ButtonWidth(graphics, "Mute");
+        var moonRoom = Px(18);
+        var unmuteWidth = ButtonWidth(graphics, "Unmute") + moonRoom;
+        var top = centerY - Px(ControlHeight) / 2f;
+        var area = new RectangleF(right - lengths.Sum() - Px(ValueWidth), top, lengths.Sum() + Px(ValueWidth), Px(ControlHeight));
+        float Glide(string part, float target) => _controls.Follow((_section, row.Label, part), target, MuteMs, area, settle: true);
+        var width = Glide("mute width", muted ? unmuteWidth : choosing ? lengths.Sum() : idleWidth);
+        var open = Glide("mute lengths", choosing ? 1 : 0);
+        var cold = Glide("mute on", muted ? 1 : 0);
+        var pill = new RectangleF(right - width, top, width, Px(ControlHeight));
+        using var path = RoundedRectangle(pill, Px(6));
+        using (var fill = new SolidBrush(Color.FromArgb((int)(255 * cold), MutedFill)))
+        {
+            graphics.FillPath(fill, path);
+        }
+
+        // Light always fills the button's own rounded shape, cut to one part of it, so no corner stays dark.
+        void Light(RectangleF part, RectangleF lit, string name, float amount)
+        {
+            var hover = _controls.Follow((_section, row.Label, name), IsHovered(part) ? 1 : 0, HoverMs, part);
+            var strength = (int)((30 * hover + 56 * Pressed(part)) * amount);
+            if (strength > 0)
+            {
+                var whole = graphics.Save();
+                graphics.SetClip(lit, CombineMode.Intersect);
+                using var light = new SolidBrush(Color.FromArgb(strength, Cyan));
+                graphics.FillPath(light, path);
+                graphics.Restore(whole);
+            }
+        }
+
+        var idle = new RectangleF(right - idleWidth, top, idleWidth, pill.Height);
+        var unmute = new RectangleF(right - unmuteWidth, top, unmuteWidth, pill.Height);
+        var button = muted ? unmute : idle;
+        if (!choosing)
+        {
+            Light(button, RectangleF.Inflate(pill, 1, 1), "light", 1);
+        }
+
+        var state = graphics.Save();
+        graphics.SetClip(RectangleF.Inflate(pill, 1, 1), CombineMode.Intersect);
+        // Text shows only in the second half of its own move, so the old text is gone before the new one arrives.
+        static float Late(float amount) => Math.Clamp((amount - 0.5f) * 2, 0, 1);
+        var rest = Late(1 - open - cold);
+        var on = Late(cold);
+        if (rest > 0)
+        {
+            DrawText(graphics, "Mute", _controlFont, Fade(Foreground, rest), idle, StringAlignment.Center, centered: true);
+        }
+
+        if (on > 0)
+        {
+            var moon = Px(11);
+            WidgetForm.DrawMoon(graphics, new RectangleF(unmute.X + Px(12), centerY - moon / 2f, moon, moon), on);
+            DrawText(graphics, "Unmute", _controlFont, Fade(Foreground, on), unmute with { X = unmute.X + moonRoom, Width = unmute.Width - moonRoom },
+                StringAlignment.Center, centered: true);
+        }
+
+        var x = right - lengths.Sum();
+        for (var i = 0; i < lengths.Length; i++)
+        {
+            var index = i;
+            var segment = new RectangleF(x, top, lengths[i], pill.Height);
+            x += lengths[i];
+            // The lengths arrive one after another, starting beside the button.
+            const float stagger = 0.35f;
+            var shown = Math.Clamp(Late(open) * (1 + stagger * (lengths.Length - 1)) - stagger * (lengths.Length - 1 - i), 0, 1);
+            if (shown > 0)
+            {
+                using var divider = new Pen(Fade(ControlBorder, i == 0 ? 0 : shown));
+                graphics.DrawLine(divider, segment.X, segment.Y, segment.X, segment.Bottom);
+                Light(segment, segment, row.Lengths[i], shown);
+                DrawText(graphics, row.Lengths[i], _hintFont, Fade(IsHovered(segment) ? Foreground : Soft, shown),
+                    segment with { X = segment.X + Px(18) * (1 - shown) }, StringAlignment.Center, centered: true);
+            }
+
+            if (choosing)
+            {
+                _hitAreas.Add((Rectangle.Round(segment), () => row.Mute(index)));
+            }
+        }
+
+        graphics.Restore(state);
+        using (var border = new Pen(Blend(!choosing && IsHovered(button) ? Ice : ButtonBorder, MutedBorder, cold)))
+        {
+            graphics.DrawPath(border, path);
+        }
+
+        if (!choosing)
+        {
+            _hitAreas.Add((Rectangle.Round(button), muted ? row.Unmute : () => _choosingMute = row.Label));
+        }
+
+        if (row.End is { } end)
+        {
+            _muteEnds[row.Label] = end;
+        }
+
+        if (on > 0 && _muteEnds.TryGetValue(row.Label, out var text))
+        {
+            DrawText(graphics, text, _valueFont, Fade(Soft, on),
+                new RectangleF(pill.X - Px(10 + ValueWidth), top, Px(ValueWidth), pill.Height), StringAlignment.Center, alignRight: true);
+        }
+    }
+
     private void DrawAction(Graphics graphics, ActionRow action, float right, float centerY)
     {
         var button = DrawButton(graphics, action.Button, action.Click, right, centerY, action.Copied);
@@ -2076,6 +2212,13 @@ internal sealed class SettingsForm : Form
         {
             _suppressClick = false;
             return;
+        }
+
+        // Any click ends the choice; a click on another row's Mute starts that one.
+        if (_choosingMute is not null)
+        {
+            _choosingMute = null;
+            Invalidate();
         }
 
         if (HitAt(args.Location).Click is { } click)

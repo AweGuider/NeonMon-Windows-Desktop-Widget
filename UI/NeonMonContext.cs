@@ -463,7 +463,8 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private ContextMenuStrip CreateMenu(WidgetForm target)
     {
-        var menu = new ContextMenuStrip { ShowImageMargin = false };
+        KeyMenu menu = null!;
+        menu = new KeyMenu(key => ToggleMuteFromKey(menu, target, key)) { ShowImageMargin = false };
         PopulateMenu(menu, target);
         menu.Opening += (_, _) =>
         {
@@ -948,7 +949,7 @@ internal sealed class NeonMonContext : ApplicationContext
         var keepOpen = new ToolStripMenuItem("Keep open") { Checked = target.Settings.KeepOpen };
         keepOpen.Click += (_, _) => target.SetKeepOpen(!target.Settings.KeepOpen);
         stripItems.Add(keepOpen);
-        stripItems.Add(MuteItem(target));
+        stripItems.Add(MuteItem(menu, target));
 
         if (ReferenceEquals(target, QuotaForm))
         {
@@ -1049,7 +1050,7 @@ internal sealed class NeonMonContext : ApplicationContext
     private static string MuteLengthName(MuteLength length) => length switch
     {
         MuteLength.Hour => "1 hour",
-        MuteLength.Tomorrow => $"Until tomorrow, {StripSettings.MuteEnd(length, DateTime.Now):HH:mm}",
+        MuteLength.Day => "1 day",
         _ => "Until turned off"
     };
 
@@ -1060,70 +1061,113 @@ internal sealed class NeonMonContext : ApplicationContext
         : end.LocalDateTime.Date == now.Date.AddDays(1) ? $"until tomorrow, {end.LocalDateTime:HH:mm}"
         : $"until {end.LocalDateTime:d MMM HH:mm}";
 
-    // One pulse's own menu: how long to mute it, or a way back.
-    private ToolStripMenuItem MuteItem(WidgetForm form)
+    private static string MuteStatus(WidgetForm form) =>
+        MuteEndText(form.Settings.MutedUntil, DateTime.Now) is { Length: > 0 } end ? end : "until turned off";
+
+    private ToolStripItem[] MuteLengthItems(Action<MuteLength> mute) =>
+        [.. MuteLengths.Select(length => new ToolStripMenuItem(MuteLengthName(length), null, (_, _) => mute(length)))];
+
+    // One pulse's own menu: how long to mute it, or a way back. M does either from the menu and from its list of lengths.
+    private ToolStripMenuItem MuteItem(ContextMenuStrip menu, WidgetForm form)
     {
         if (form.HoverMuted)
         {
             var end = MuteEndText(form.Settings.MutedUntil, DateTime.Now);
-            return new ToolStripMenuItem(end.Length == 0 ? "Unmute hover" : $"Unmute hover ({end})", null, (_, _) => SetMuted([form], null));
+            return new ToolStripMenuItem(end.Length == 0 ? "Unmute hover" : $"Unmute hover ({end})", null, (_, _) => SetMuted([form], null))
+            {
+                ShortcutKeyDisplayString = MuteKey.ToString()
+            };
         }
 
-        var item = new ToolStripMenuItem("Mute hover");
-        foreach (var length in MuteLengths)
-        {
-            item.DropDownItems.Add(new ToolStripMenuItem(MuteLengthName(length), null, (_, _) => SetMuted([form], length)));
-        }
-
+        var lengths = new KeyMenu(key => ToggleMuteFromKey(menu, form, key));
+        ApplyMenuStyle(lengths);
+        lengths.Items.AddRange(MuteLengthItems(length => SetMuted([form], length)));
+        ((ToolStripMenuItem)lengths.Items[^1]).ShortcutKeyDisplayString = MuteKey.ToString();
+        var item = new ToolStripMenuItem("Mute hover") { DropDown = lengths };
+        item.Disposed += (_, _) => lengths.Dispose();
         return item;
     }
 
-    // The tray's list mutes any number of pulses: it stays open while they and the length are ticked.
+    private const Keys MuteKey = Keys.M;
+
+    private bool ToggleMuteFromKey(ContextMenuStrip menu, WidgetForm form, Keys key)
+    {
+        if ((key & ~Keys.Shift) != MuteKey || !form.Settings.Enabled)
+        {
+            return false;
+        }
+
+        menu.Close(ToolStripDropDownCloseReason.Keyboard);
+        SetMuted([form], form.HoverMuted ? null : MuteLength.UntilOff);
+        return true;
+    }
+
+    // The tray's list stays open, so one pulse after another can get its own length. A ticked pulse is muted, and a click
+    // on it unmutes it.
     private ToolStripMenuItem MuteListItem()
     {
         var mute = new ToolStripMenuItem("Mute hover") { Enabled = EnabledPulses.Any() };
+        var list = mute.DropDown;
+        var unmuteAll = new ToolStripMenuItem("Unmute all", null, (_, _) => SetMuted([.. EnabledPulses], null));
         var all = new ToolStripMenuItem("All pulses");
-        all.Click += (_, _) => ToggleAllMuted();
-        mute.DropDownItems.Add(all);
-        mute.DropDownItems.Add(new ToolStripSeparator());
+        all.DropDownItems.AddRange(MuteLengthItems(length => SetMuted([.. EnabledPulses], length)));
+        all.DropDownItems.Add(new ToolStripSeparator());
+        all.DropDownItems.Add(unmuteAll);
+        list.Items.Add(all);
+        list.Items.Add(new ToolStripSeparator());
         var pulses = new List<(WidgetForm Form, ToolStripMenuItem Item)>();
         foreach (var (form, name) in Pulses.Where(pulse => pulse.Form.Settings.Enabled))
         {
             var item = new ToolStripMenuItem(name);
-            item.Click += (_, _) => SetMuted([form], form.HoverMuted ? null : _settings.MuteLength);
+            item.Click += (_, _) =>
+            {
+                if (form.HoverMuted)
+                {
+                    SetMuted([form], null);
+                    list.BeginInvoke(Refresh);
+                }
+            };
+            KeepListOpen(item);
             pulses.Add((form, item));
-            mute.DropDownItems.Add(item);
-        }
-
-        mute.DropDownItems.Add(new ToolStripSeparator());
-        mute.DropDownItems.Add(new ToolStripMenuItem("FOR") { Enabled = false });
-        var lengths = new List<(MuteLength Length, ToolStripMenuItem Item)>();
-        foreach (var length in MuteLengths)
-        {
-            var item = new ToolStripMenuItem(MuteLengthName(length));
-            item.Click += (_, _) => SetMuteLength(length);
-            lengths.Add((length, item));
-            mute.DropDownItems.Add(item);
+            list.Items.Add(item);
         }
 
         void Refresh()
         {
+            if (list.IsDisposed)
+            {
+                return;
+            }
+
+            all.HideDropDown();
             all.Checked = AllMuted;
+            unmuteAll.Enabled = EnabledPulses.Any(form => form.HoverMuted);
             foreach (var (form, item) in pulses)
             {
                 item.Checked = form.HoverMuted;
-                item.ShortcutKeyDisplayString = form.HoverMuted ? MuteEndText(form.Settings.MutedUntil, DateTime.Now) : "";
-            }
-
-            foreach (var (length, item) in lengths)
-            {
-                item.Checked = _settings.MuteLength == length;
+                item.ShortcutKeyDisplayString = form.HoverMuted ? MuteStatus(form) : "";
+                item.HideDropDown();
+                if (form.HoverMuted)
+                {
+                    item.DropDownItems.Clear();
+                }
+                else if (item.DropDownItems.Count == 0)
+                {
+                    item.DropDownItems.AddRange(MuteLengthItems(length => SetMuted([form], length)));
+                }
             }
         }
 
+        // A click closes every open menu unless the one it lands in refuses; Refresh then closes just the lengths.
+        void KeepListOpen(ToolStripMenuItem item)
+        {
+            item.DropDown.Closing += (_, args) => args.Cancel = args.CloseReason == ToolStripDropDownCloseReason.ItemClicked;
+            item.DropDownItemClicked += (_, _) => list.BeginInvoke(Refresh);
+        }
+
+        KeepListOpen(all);
+        list.Closing += (_, args) => args.Cancel = args.CloseReason == ToolStripDropDownCloseReason.ItemClicked;
         Refresh();
-        mute.DropDown.ItemClicked += (_, _) => mute.DropDown.BeginInvoke(Refresh);
-        mute.DropDown.Closing += (_, args) => args.Cancel = args.CloseReason == ToolStripDropDownCloseReason.ItemClicked;
         return mute;
     }
 
@@ -1131,11 +1175,22 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private bool AllMuted => EnabledPulses.Any() && EnabledPulses.All(form => form.HoverMuted);
 
-    private void ToggleAllMuted() => SetMuted([.. EnabledPulses], AllMuted ? null : _settings.MuteLength);
+    // Mutes only what is not muted yet, so a pulse muted for an hour keeps its own end.
+    private void ToggleAllMuted()
+    {
+        if (AllMuted)
+        {
+            SetMuted([.. EnabledPulses], null);
+        }
+        else
+        {
+            SetMuted([.. EnabledPulses.Where(form => !form.HoverMuted)], MuteLength.UntilOff);
+        }
+    }
 
     private void SetMuted(IReadOnlyList<WidgetForm> forms, MuteLength? length)
     {
-        DateTimeOffset? until = length is { } chosen ? StripSettings.MuteEnd(chosen, DateTime.Now) : null;
+        DateTimeOffset? until = length is { } chosen ? StripSettings.MuteEnd(chosen, DateTimeOffset.Now) : null;
         foreach (var form in forms)
         {
             form.SetMuted(until);
@@ -1145,13 +1200,6 @@ internal sealed class NeonMonContext : ApplicationContext
         RefreshMutes();
         ShowTabNotices(forms);
         _settingsForm?.Invalidate();
-    }
-
-    // Also moves the end of every mute that is running, so the list and Settings never show a length that is not in use.
-    private void SetMuteLength(MuteLength length)
-    {
-        _settings.MuteLength = length;
-        SetMuted([.. EnabledPulses.Where(form => form.HoverMuted)], length);
     }
 
     // Ends the mutes that ran out and waits for the next one; nothing runs while no mute has an end.
@@ -1213,12 +1261,9 @@ internal sealed class NeonMonContext : ApplicationContext
     private List<SettingsRow> MuteRows() =>
     [
         new SectionRow("Mute hover", SettingsIcon.Mute, "Pointing at a muted tab does nothing. Clicks, hotkeys and hold to peek still work."),
-        new ChoiceRow("Mute for", ["1 hour", "Until tomorrow", "Until turned off"], () => (int)_settings.MuteLength, index => SetMuteLength((MuteLength)index)),
         .. Pulses.Where(pulse => pulse.Form.Settings.Enabled).Select(pulse =>
-            new ToggleRow(pulse.Name, () => pulse.Form.HoverMuted, on => SetMuted([pulse.Form], on ? _settings.MuteLength : null))
-            {
-                Value = MuteEndText(pulse.Form.Settings.MutedUntil, DateTime.Now)
-            })
+            new MuteRow(pulse.Name, pulse.Form.HoverMuted ? MuteStatus(pulse.Form) : null, [.. MuteLengths.Select(MuteLengthName)],
+                index => SetMuted([pulse.Form], MuteLengths[index]), () => SetMuted([pulse.Form], null)))
     ];
 
     // The order is also placement priority: a later pulse moves aside for an earlier one.
@@ -2048,7 +2093,7 @@ internal sealed class NeonMonContext : ApplicationContext
             ? Array.Empty<SettingsRow>()
             : [new ActionRow("Default", () => HotkeyWindow.Describe(LauncherSettings.DefaultHotkeyModifiers, LauncherSettings.DefaultHotkeyKey),
                 "Reset", ResetLauncherHotkey)],
-        new SectionRow("Mute hover", SettingsIcon.Mute, "Mutes every pulse, or unmutes them when all are muted."),
+        new SectionRow("Mute hover", SettingsIcon.Mute, "Mutes every pulse until turned off, or unmutes them when all are muted."),
         new ToggleRow("Use the hotkey", () => _settings.MuteHotkeyEnabled, SetMuteHotkeyEnabled),
         new ActionRow("Hotkey", () => RecordingMuteHotkey ? "Press the keys…" : MuteHotkeyText, RecordingMuteHotkey ? "Cancel" : "Change",
             () => ToggleHotkeyRecording(HotkeyTarget.Mute), MuteHotkeyHint()),

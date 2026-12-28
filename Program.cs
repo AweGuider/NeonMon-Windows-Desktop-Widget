@@ -1896,20 +1896,24 @@ internal static class Program
     // Mutes end on time and survive a restart, a muted pulse is not watched for hovering, and labels stay on screen and apart.
     private static bool SelfTestMute(NeonMonContext context)
     {
-        var night = new DateTime(2026, 3, 14, 23, 40, 0, DateTimeKind.Local);
-        var hour = StripSettings.MuteEnd(MuteLength.Hour, night);
-        var tomorrow = StripSettings.MuteEnd(MuteLength.Tomorrow, night);
-        var forever = StripSettings.MuteEnd(MuteLength.UntilOff, night);
-        var lengths = hour.LocalDateTime == night.AddHours(1) && tomorrow.LocalDateTime == new DateTime(2026, 3, 15, 6, 0, 0)
-            && StripSettings.MuteEnd(MuteLength.Tomorrow, night.AddHours(1)).LocalDateTime == new DateTime(2026, 3, 16, 6, 0, 0)
+        DateTimeOffset now = new(new DateTime(2026, 3, 14, 23, 40, 0, DateTimeKind.Local));
+        var night = now.LocalDateTime;
+        var hour = StripSettings.MuteEnd(MuteLength.Hour, now);
+        var day = StripSettings.MuteEnd(MuteLength.Day, now);
+        var forever = StripSettings.MuteEnd(MuteLength.UntilOff, now);
+        var lengths = hour - now == TimeSpan.FromHours(1) && day - now == TimeSpan.FromHours(24) && forever == StripSettings.MuteForever
             && NeonMonContext.MuteEndText(null, night) == "" && NeonMonContext.MuteEndText(forever, night) == ""
             && NeonMonContext.MuteEndText(hour, night) == "until 00:40"
-            && NeonMonContext.MuteEndText(tomorrow, night.AddHours(-20)) == "until tomorrow, 06:00";
+            && NeonMonContext.MuteEndText(day, night) == "until tomorrow, 23:40";
 
-        DateTimeOffset now = new(night);
         var waits = NeonMonContext.MuteWait([null, forever], now) is null && NeonMonContext.MuteWait([], now) is null
-            && NeonMonContext.MuteWait([null, tomorrow, hour, forever], now) == 3_600_001
+            && NeonMonContext.MuteWait([null, day, hour, forever], now) == 3_600_001
             && NeonMonContext.MuteWait([now.AddMinutes(-5)], now) == 1;
+
+        // The first test build saved one shared length; that value, known or not, must not cost anyone their settings.
+        var older = new[] { "UntilOff", "Tomorrow", "Hour", "Nonsense" }.All(length =>
+            SettingsStore.Read($$"""{ "MuteLength": "{{length}}", "MuteHotkeyEnabled": true, "DockEdge": "Left", "MutedUntil": "9999-12-31T23:59:59.9999999+00:00", "Notes": { "DockOffset": 0.25 } }""")
+                is { MuteHotkeyEnabled: true, DockEdge: DockEdge.Left, Notes.DockOffset: 0.25 } read && read.MutedUntil == forever);
 
         var saved = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(
             new AppSettings { MutedUntil = forever, Notes = new NotesSettings { MutedUntil = hour } }));
@@ -1941,7 +1945,7 @@ internal static class Program
         form.SetMuted(null);
         var unmuted = !form.HoverMuted;
         form.SetMuted(before);
-        return lengths && waits && kept && watched && placed && muted && unmuted;
+        return lengths && waits && older && kept && watched && placed && muted && unmuted;
     }
 
     // A portrait monitor left of a 4K primary, with monitors beside both: their touching edges are not free.

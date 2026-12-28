@@ -531,7 +531,7 @@ internal sealed class FocusPulseForm : WidgetForm
         if (_board is null)
         {
             var length = 39 * scale;
-            DrawDashed(graphics, Span((start + end - length) / 2f, length), EmptyDash, scale);
+            DrawDashed(graphics, Span(CenterAlong(core, length), length), EmptyDash, scale);
             return;
         }
 

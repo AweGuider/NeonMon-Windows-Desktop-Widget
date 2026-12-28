@@ -618,7 +618,7 @@ internal sealed class LauncherPulseForm : WidgetForm
         var tick = split ? 9 * DpiScale : 0;
         var length = count * square + (count - 1) * gap + (overflow ? plus - square : 0) + tick;
         using var profileBrush = new SolidBrush(ProfileColor(Profile));
-        var along = (IsHorizontal ? core.Left + core.Width / 2f : core.Top + core.Height / 2f) - length / 2f;
+        var along = CenterAlong(core, length);
         var across = IsHorizontal ? core.Top + core.Height / 2f : core.Left + core.Width / 2f;
         using var brush = new SolidBrush(empty ? Color.FromArgb(70, Cyan) : Cyan);
         for (var i = 0; i < count; i++)

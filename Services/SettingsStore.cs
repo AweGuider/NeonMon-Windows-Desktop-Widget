@@ -26,7 +26,7 @@ internal sealed class SettingsStore : IDisposable
                 return new AppSettings();
             }
 
-            var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsPath), JsonOptions) ?? new AppSettings();
+            var settings = Read(File.ReadAllText(SettingsPath));
             if (settings.Launcher?.Normalize() == true && settings.Launcher.Entries.Count > 0)
             {
                 BackUp(".pre-profiles");
@@ -39,6 +39,8 @@ internal sealed class SettingsStore : IDisposable
             return new AppSettings();
         }
     }
+
+    internal static AppSettings Read(string json) => JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
 
     // Keeps the first copy only, so a later start never replaces the settings from before the change.
     private void BackUp(string suffix)

@@ -47,7 +47,7 @@ internal enum HiddenTabStyle
 internal enum MuteLength
 {
     Hour,
-    Tomorrow,
+    Day,
     UntilOff
 }
 

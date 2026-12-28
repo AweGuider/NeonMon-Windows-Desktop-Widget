@@ -228,11 +228,16 @@ internal sealed class ReportLink(string text) : ReportControl(text)
 
 internal sealed class ReportChip : ReportControl
 {
+    private const int IconSize = 15;
+    private const int IconGap = 4;
+
+    private readonly SettingsIcon _icon;
     private bool _checked;
 
-    public ReportChip(string text, bool selected)
+    public ReportChip(string text, bool selected, SettingsIcon icon = SettingsIcon.None)
         : base(text)
     {
+        _icon = icon;
         _checked = selected;
         AccessibleRole = AccessibleRole.RadioButton;
     }
@@ -272,7 +277,18 @@ internal sealed class ReportChip : ReportControl
 
         using var pen = new Pen(_checked ? NeonInput.Cyan : Color.FromArgb(128, NeonInput.Muted), Math.Max(1, Scaling));
         graphics.DrawPath(pen, path);
-        TextRenderer.DrawText(graphics, Text, Font, ClientRectangle, NeonInput.Foreground,
+        var text = ClientRectangle;
+        if (_icon != SettingsIcon.None)
+        {
+            var size = IconSize * Scaling;
+            var room = size + IconGap * Scaling;
+            var width = TextRenderer.MeasureText(graphics, Text, Font, Size.Empty, TextFormatFlags.NoPadding).Width;
+            SettingsIcons.Draw(graphics, _icon, new RectangleF((Width - width - room) / 2f, (Height - size) / 2f, size, size),
+                _checked ? NeonInput.Cyan : NeonInput.Ice);
+            text.X += (int)Math.Round(room / 2);
+        }
+
+        TextRenderer.DrawText(graphics, Text, Font, text, NeonInput.Foreground,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
         DrawFocus(graphics);
     }

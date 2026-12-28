@@ -86,47 +86,19 @@ internal static class BugIcon
     }
 }
 
-// The report item in the tray and pulse menus: the bug, the label and its shortcut. Spaces make room for the bug, so
-// the Windows and NeonMon menu styles both place the label the same way.
+// The report item in the tray and pulse menus: the bug in the icon column, the label and its shortcut.
 internal sealed class BugMenuItem : ToolStripMenuItem
 {
-    private const string Label = "Report a problem…";
-    private const int IconSize = 20;
-    private const int IconGap = 4;
-
     public BugMenuItem(string shortcut, EventHandler click)
-        : base(Label, null, click)
+        : base("Report a problem…", null, click)
     {
         ShortcutKeyDisplayString = shortcut;
-        AccessibleName = Label;
-    }
-
-    private float Scale => (Owner?.DeviceDpi ?? 96) / 96f;
-
-    protected override void OnOwnerChanged(EventArgs args)
-    {
-        base.OnOwnerChanged(args);
-        if (Owner is null)
-        {
-            return;
-        }
-
-        var space = TextRenderer.MeasureText("x x", Font).Width - TextRenderer.MeasureText("xx", Font).Width;
-        Text = new string(' ', (int)Math.Round((IconSize + IconGap) * Scale / Math.Max(1, space))) + Label;
     }
 
     protected override void OnPaint(PaintEventArgs args)
     {
         base.OnPaint(args);
-        var size = IconSize * Scale;
-        var color = NeonInput.Ice;
-        if (Owner?.Renderer is not DarkMenuRenderer)
-        {
-            color = Color.FromArgb(0, 120, 140);
-        }
-
-        BugIcon.Draw(args.Graphics, new RectangleF(TextLeft * Scale, (Height - size) / 2f + 0.5f * Scale, size, size), color, Scale);
+        var color = Owner?.Renderer is DarkMenuRenderer ? NeonInput.Ice : Color.FromArgb(0, 120, 140);
+        BugIcon.Draw(args.Graphics, MenuLayout.IconBox(this), color, (Owner?.DeviceDpi ?? 96) / 96f);
     }
-
-    private const float TextLeft = 9;
 }

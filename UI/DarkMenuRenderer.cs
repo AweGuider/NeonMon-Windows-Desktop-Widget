@@ -1,10 +1,11 @@
 namespace NeonMon.UI;
 
-internal sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
+internal sealed class DarkMenuRenderer : MenuRenderer
 {
     private static readonly Color Background = Color.FromArgb(7, 16, 21);
     private static readonly Color Foreground = Color.FromArgb(224, 246, 249);
     private static readonly Color Muted = Color.FromArgb(104, 147, 157);
+    private static readonly Color IconRest = Color.FromArgb(143, 179, 187);
     private static readonly Color Cyan = Color.FromArgb(49, 247, 210);
     private static readonly Color Critical = Color.FromArgb(255, 92, 122);
     private static readonly Color Hover = Color.FromArgb(22, 52, 56);
@@ -20,10 +21,15 @@ internal sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
         RoundedEdges = false;
     }
 
+    protected override Color Disabled => Muted;
+
+    protected override Color IconColor(ToolStripItem item) =>
+        MenuLayout.TitleTag.Equals(item.Tag) ? NeonInput.Ice : item.Selected ? Foreground : IconRest;
+
     protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs args)
     {
         var shortcut = args.Item is ToolStripMenuItem { ShortcutKeyDisplayString: { } keys } && args.Text == keys;
-        args.TextColor = !args.Item.Enabled || shortcut ? Muted
+        args.TextColor = shortcut ? Muted
             : DangerTag.Equals(args.Item.Tag) ? Critical
             : args.Item.Tag is Color color ? color
             : Foreground;
@@ -77,15 +83,19 @@ internal sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
 
     protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs args)
     {
-        using var pen = new Pen(Cyan, Math.Max(1.5f, args.ImageRectangle.Height / 9f));
-        var box = args.ImageRectangle;
+        var size = args.ImageRectangle.Width;
+        var box = new RectangleF(MenuLayout.TickMiddle(args.Item) - size / 2f, (args.Item.Height - size) / 2f, size, size);
+        using var pen = new Pen(Cyan, Math.Max(1.5f, box.Height / 9f));
+        var state = args.Graphics.Save();
         args.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        args.Graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
         args.Graphics.DrawLines(pen, new[]
         {
             new PointF(box.Left + box.Width * 0.22f, box.Top + box.Height * 0.52f),
             new PointF(box.Left + box.Width * 0.42f, box.Top + box.Height * 0.72f),
             new PointF(box.Left + box.Width * 0.78f, box.Top + box.Height * 0.3f)
         });
+        args.Graphics.Restore(state);
     }
 
     private sealed class DarkColors : ProfessionalColorTable

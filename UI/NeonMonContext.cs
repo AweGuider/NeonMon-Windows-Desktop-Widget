@@ -34,6 +34,8 @@ internal sealed class NeonMonContext : ApplicationContext
     private readonly ContextMenuStrip _focusMenu;
     private readonly ContextMenuStrip _trayMenu;
     private readonly DarkMenuRenderer _darkMenuRenderer = new();
+    private readonly MenuRenderer _windowsMenuRenderer = new();
+    private readonly MenuLayout _menuLayout = new();
     private readonly GroupReveal _groupReveal;
     private HotkeyWindow? _hotkeyWindow;
     private HotkeyWindow? _notesHotkeyWindow;
@@ -464,7 +466,7 @@ internal sealed class NeonMonContext : ApplicationContext
     private ContextMenuStrip CreateMenu(WidgetForm target)
     {
         KeyMenu menu = null!;
-        menu = new KeyMenu(key => ToggleMuteFromKey(menu, target, key)) { ShowImageMargin = false };
+        menu = new KeyMenu(key => ToggleMuteFromKey(menu, target, key));
         PopulateMenu(menu, target);
         menu.Opening += (_, _) =>
         {
@@ -511,7 +513,7 @@ internal sealed class NeonMonContext : ApplicationContext
 
             foreach (var (name, color, profile, shown) in launcher.MenuTileSets)
             {
-                showIn.DropDownItems.Add(new ToolStripMenuItem(name, ColorDot(color), (_, _) => launcher.ShowMenuTileIn(profile, !shown)) { Checked = shown });
+                showIn.DropDownItems.Add(MenuLayout.WithDot(new ToolStripMenuItem(name, null, (_, _) => launcher.ShowMenuTileIn(profile, !shown)) { Checked = shown }, color));
                 if (profile is null)
                 {
                     showIn.DropDownItems.Add(new ToolStripSeparator());
@@ -562,7 +564,7 @@ internal sealed class NeonMonContext : ApplicationContext
         {
             ClearMenu(menu);
             ApplyMenuStyle(menu);
-            menu.Items.Add(new ToolStripMenuItem(launcher.MenuPillName.ToUpperInvariant()) { Enabled = false });
+            menu.Items.Add(_menuLayout.Title(menu, launcher.MenuPillName));
             menu.Items.Add(new ToolStripMenuItem("&Rename", null, (_, _) => launcher.BeginInvoke(launcher.RenameMenuPill)) { ShortcutKeys = Keys.F2, ShortcutKeyDisplayString = "F2" });
             var colour = new ToolStripMenuItem("C&olour");
             if (colour.DropDown is ToolStripDropDownMenu colours)
@@ -574,8 +576,8 @@ internal sealed class NeonMonContext : ApplicationContext
             foreach (var (color, shade, current, usedBy) in launcher.MenuPillColors)
             {
                 var picked = color;
-                colour.DropDownItems.Add(new ToolStripMenuItem(usedBy is null ? color.ToString() : $"{color} · {usedBy}", ColorDot(shade),
-                    (_, _) => launcher.SetMenuPillColor(picked)) { Checked = current, Enabled = current || usedBy is null });
+                colour.DropDownItems.Add(MenuLayout.WithDot(new ToolStripMenuItem(usedBy is null ? color.ToString() : $"{color} · {usedBy}", null,
+                    (_, _) => launcher.SetMenuPillColor(picked)) { Checked = current, Enabled = current || usedBy is null }, shade));
             }
 
             menu.Items.Add(colour);
@@ -665,36 +667,17 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private const string MoveTag = "move";
 
-    private static readonly Dictionary<Color, Bitmap> ColorDots = [];
-
-    private static Bitmap ColorDot(Color color)
-    {
-        if (ColorDots.TryGetValue(color, out var dot))
-        {
-            return dot;
-        }
-
-        dot = new Bitmap(16, 16);
-        using (var graphics = Graphics.FromImage(dot))
-        using (var brush = new SolidBrush(color))
-        {
-            graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            graphics.FillEllipse(brush, 4, 4, 8, 8);
-        }
-
-        ColorDots[color] = dot;
-        return dot;
-    }
-
     // Windows 11 rounds a popup when asked; Windows 10 ignores the request and keeps square corners.
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ToolStripDropDown, object> RoundedMenus = [];
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ToolStripDropDown, object> StyledMenus = [];
 
-    private static void RoundCorners(ToolStripDropDown dropDown)
+    private void StyleDropDown(ToolStripDropDown dropDown)
     {
-        if (!RoundedMenus.TryAdd(dropDown, true))
+        if (!StyledMenus.TryAdd(dropDown, true))
         {
             return;
         }
+
+        _menuLayout.Attach(dropDown);
 
         static void Apply(ToolStripDropDown target)
         {
@@ -715,13 +698,21 @@ internal sealed class NeonMonContext : ApplicationContext
             dropDown.HandleCreated += (_, _) => Apply(dropDown);
         }
 
-        dropDown.ItemAdded += (_, args) =>
+        void StyleSubmenu(ToolStripItem? item)
         {
-            if (args.Item is ToolStripDropDownItem { DropDown: { } child })
+            if (item is ToolStripDropDownItem { DropDown: { } child })
             {
-                RoundCorners(child);
+                StyleDropDown(child);
+                MenuLayout.MatchDpi(child, dropDown.DeviceDpi);
             }
-        };
+        }
+
+        foreach (ToolStripItem item in dropDown.Items)
+        {
+            StyleSubmenu(item);
+        }
+
+        dropDown.ItemAdded += (_, args) => StyleSubmenu(args.Item);
     }
 
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
@@ -729,7 +720,7 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private ContextMenuStrip CreateTrayMenu()
     {
-        var menu = new ContextMenuStrip { ShowImageMargin = false };
+        var menu = new ContextMenuStrip();
         PopulateTrayMenu(menu);
         menu.Opening += (_, _) =>
         {
@@ -884,7 +875,7 @@ internal sealed class NeonMonContext : ApplicationContext
     {
         ClearMenu(menu);
         ApplyMenuStyle(menu);
-        menu.Items.Add(new ToolStripMenuItem(Pulses.First(pulse => ReferenceEquals(pulse.Form, target)).Name.ToUpperInvariant()) { Enabled = false });
+        menu.Items.Add(MenuLayout.WithIcon(_menuLayout.Title(menu, Pulses.First(pulse => ReferenceEquals(pulse.Form, target)).Name), PulseIcon(target)));
 
         var stripItems = new List<ToolStripItem>();
         if (ReferenceEquals(target, LauncherForm) && LauncherForm.MenuPlaces.Count > 0)
@@ -923,7 +914,7 @@ internal sealed class NeonMonContext : ApplicationContext
         }
         stripItems.Add(dockMenu);
 
-        var monitorMenu = new ToolStripMenuItem("Monitor");
+        var monitorMenu = MenuLayout.WithIcon(new ToolStripMenuItem("Monitor"), SettingsIcon.Monitor);
         var screens = MonitorIdentity.Ordered();
         var remote = MonitorIdentity.IsRemoteSession;
         for (var i = 0; i < screens.Length; i++)
@@ -949,7 +940,7 @@ internal sealed class NeonMonContext : ApplicationContext
         var keepOpen = new ToolStripMenuItem("Keep open") { Checked = target.Settings.KeepOpen };
         keepOpen.Click += (_, _) => target.SetKeepOpen(!target.Settings.KeepOpen);
         stripItems.Add(keepOpen);
-        stripItems.Add(MuteItem(menu, target));
+        stripItems.Add(MenuLayout.WithIcon(MuteItem(menu, target), SettingsIcon.Mute));
 
         if (ReferenceEquals(target, QuotaForm))
         {
@@ -969,7 +960,7 @@ internal sealed class NeonMonContext : ApplicationContext
                 stripItems.Add(CliItem(QuotaProvider.Gemini, "Open Antigravity CLI"));
             }
 
-            var displayMenu = new ToolStripMenuItem("Show quota as");
+            var displayMenu = MenuLayout.WithIcon(new ToolStripMenuItem("Show quota as"), SettingsIcon.Values);
             foreach (var display in Enum.GetValues<QuotaDisplay>())
             {
                 var label = display == QuotaDisplay.Remaining ? "Remaining (100 → 0)" : "Used (0 → 100)";
@@ -979,7 +970,7 @@ internal sealed class NeonMonContext : ApplicationContext
             }
             stripItems.Add(displayMenu);
 
-            var hiddenTabMenu = new ToolStripMenuItem("Hidden tab");
+            var hiddenTabMenu = MenuLayout.WithIcon(new ToolStripMenuItem("Hidden tab"), SettingsIcon.HiddenTab);
             foreach (var style in Enum.GetValues<HiddenTabStyle>())
             {
                 var label = style switch
@@ -1016,14 +1007,14 @@ internal sealed class NeonMonContext : ApplicationContext
 
         foreach (var (form, name) in Pulses)
         {
-            menu.Items.Add(new ToolStripMenuItem($"Open {name}", null, (_, _) => form.SetRevealState(RevealState.Open))
+            menu.Items.Add(MenuLayout.WithIcon(new ToolStripMenuItem($"Open {name}", null, (_, _) => form.SetRevealState(RevealState.Open))
             {
                 Enabled = form.Settings.Enabled
-            });
+            }, PulseIcon(form)));
         }
 
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(MuteListItem());
+        menu.Items.Add(MenuLayout.WithIcon(MuteListItem(), SettingsIcon.Mute));
         AddCommonItems(menu, null);
     }
 
@@ -1031,18 +1022,19 @@ internal sealed class NeonMonContext : ApplicationContext
     {
         menu.Items.Add(new ToolStripSeparator());
         var pulses = new ToolStripMenuItem("Pulses");
+        ((ToolStripDropDownMenu)pulses.DropDown).ShowCheckMargin = true;
         foreach (var (form, name) in Pulses)
         {
-            var item = new ToolStripMenuItem(name) { Checked = form.Settings.Enabled };
+            var item = MenuLayout.WithIcon(new ToolStripMenuItem(name) { Checked = form.Settings.Enabled }, PulseIcon(form));
             item.Click += (_, _) => SetPulseEnabled(form, !form.Settings.Enabled);
             pulses.DropDownItems.Add(item);
         }
         menu.Items.Add(pulses);
-        menu.Items.Add("Settings…", null, (_, _) => ShowSettings());
+        menu.Items.Add(MenuLayout.WithIcon(new ToolStripMenuItem("Settings…", null, (_, _) => ShowSettings()), SettingsIcon.General));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new BugMenuItem(ReportHotkeyText, (_, _) => OpenReportFromMenu()));
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Exit", null, (_, _) => Exit());
+        menu.Items.Add(MenuLayout.WithIcon(new ToolStripMenuItem("Exit", null, (_, _) => Exit()), SettingsIcon.Power));
     }
 
     private static readonly MuteLength[] MuteLengths = Enum.GetValues<MuteLength>();
@@ -1108,6 +1100,7 @@ internal sealed class NeonMonContext : ApplicationContext
     {
         var mute = new ToolStripMenuItem("Mute hover") { Enabled = EnabledPulses.Any() };
         var list = mute.DropDown;
+        ((ToolStripDropDownMenu)list).ShowCheckMargin = true;
         var unmuteAll = new ToolStripMenuItem("Unmute all", null, (_, _) => SetMuted([.. EnabledPulses], null));
         var all = new ToolStripMenuItem("All pulses");
         all.DropDownItems.AddRange(MuteLengthItems(length => SetMuted([.. EnabledPulses], length)));
@@ -1118,7 +1111,7 @@ internal sealed class NeonMonContext : ApplicationContext
         var pulses = new List<(WidgetForm Form, ToolStripMenuItem Item)>();
         foreach (var (form, name) in Pulses.Where(pulse => pulse.Form.Settings.Enabled))
         {
-            var item = new ToolStripMenuItem(name);
+            var item = MenuLayout.WithIcon(new ToolStripMenuItem(name), PulseIcon(form));
             item.Click += (_, _) =>
             {
                 if (form.HoverMuted)
@@ -1271,10 +1264,11 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private void ApplyMenuStyle(ContextMenuStrip menu)
     {
-        RoundCorners(menu);
-        // Null means the Windows style. Setting RenderMode instead keeps the old renderer stored, and WinForms then
-        // ignores setting that same renderer again.
-        menu.Renderer = _settings.MenuStyle == MenuStyle.Dark ? _darkMenuRenderer : null;
+        StyleDropDown(menu);
+        MenuLayout.MatchMonitor(menu, Cursor.Position);
+        // Setting RenderMode instead keeps the old renderer stored, and WinForms then ignores setting that same renderer
+        // again.
+        menu.Renderer = _settings.MenuStyle == MenuStyle.Dark ? _darkMenuRenderer : _windowsMenuRenderer;
     }
 
     private void ShowSettings()
@@ -1373,16 +1367,16 @@ internal sealed class NeonMonContext : ApplicationContext
             new SettingsPage("General", general) { Icon = SettingsIcon.General },
             new SettingsPage("Hotkeys", HotkeyRows()) { Icon = SettingsIcon.Hotkeys },
             new SettingsPage("Audio", AudioRows()) { Icon = SettingsIcon.Audio },
-            .. PulsePages(SystemForm, SettingsIcon.System,
+            .. PulsePages(SystemForm,
                 new SettingsPage("Display", SystemDisplayRows())),
-            .. PulsePages(QuotaForm, SettingsIcon.Quota,
+            .. PulsePages(QuotaForm,
                 new SettingsPage("Providers", ProviderRows()),
                 new SettingsPage("Display", QuotaDisplayRows()),
                 new SettingsPage("Min-max", MinMaxRows()),
                 new SettingsPage("Setup", SetupRows()) { Intro = "NeonMon opens a terminal you can watch. Nothing installs in the background." }),
-            .. PulsePages(LauncherForm, SettingsIcon.Launcher, new SettingsPage("Entries", LauncherRows())),
-            .. PulsePages(NotesForm, SettingsIcon.Notes, new SettingsPage("Notes", NotesRows())),
-            .. PulsePages(FocusForm, SettingsIcon.Focus, new SettingsPage("Board", FocusRows())),
+            .. PulsePages(LauncherForm, new SettingsPage("Entries", LauncherRows())),
+            .. PulsePages(NotesForm, new SettingsPage("Notes", NotesRows())),
+            .. PulsePages(FocusForm, new SettingsPage("Board", FocusRows())),
             new SettingsPage(SettingsForm.SupportTitle, SupportRows()) { Icon = SettingsIcon.Support }
         ];
     }
@@ -1629,7 +1623,7 @@ internal sealed class NeonMonContext : ApplicationContext
         sets.AddRange(_launcherSettings.Profiles.Select(profile => (profile.Name, LauncherProfileColor(profile), (string?)profile.Id, profile.Entries.Contains(entry.Id))));
         foreach (var (name, color, profile, shown) in sets)
         {
-            menu.Items.Add(new ToolStripMenuItem(name, ColorDot(color), (_, _) => SetLauncherEntryShownIn(entry, profile, !shown)) { Checked = shown });
+            menu.Items.Add(MenuLayout.WithDot(new ToolStripMenuItem(name, null, (_, _) => SetLauncherEntryShownIn(entry, profile, !shown)) { Checked = shown }, color));
             if (profile is null)
             {
                 menu.Items.Add(new ToolStripSeparator());
@@ -1732,8 +1726,16 @@ internal sealed class NeonMonContext : ApplicationContext
         new(label, () => form.Settings.Enabled, on => SetPulseEnabled(form, on)) { Beta = ReferenceEquals(form, FocusForm) };
 
     // Every pulse starts with Layout; a turned-off pulse keeps only its switch.
-    private IEnumerable<SettingsPage> PulsePages(WidgetForm form, SettingsIcon icon, params SettingsPage[] pages)
+    private SettingsIcon PulseIcon(WidgetForm form) =>
+        ReferenceEquals(form, SystemForm) ? SettingsIcon.System
+        : ReferenceEquals(form, QuotaForm) ? SettingsIcon.Quota
+        : ReferenceEquals(form, LauncherForm) ? SettingsIcon.Launcher
+        : ReferenceEquals(form, NotesForm) ? SettingsIcon.Notes
+        : SettingsIcon.Focus;
+
+    private IEnumerable<SettingsPage> PulsePages(WidgetForm form, params SettingsPage[] pages)
     {
+        var icon = PulseIcon(form);
         var name = Pulses.First(pulse => pulse.Form == form).Name;
         var on = form.Settings.Enabled;
         var toggle = PulseSwitch(form, "Show this pulse");
@@ -2454,7 +2456,7 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private ToolStripMenuItem NotesTransferItem(string text, Action<bool> run)
     {
-        var item = new ToolStripMenuItem(text);
+        var item = MenuLayout.WithIcon(new ToolStripMenuItem(text), SettingsIcon.Transfer);
         if (item.DropDown is ToolStripDropDownMenu formats)
         {
             formats.ShowImageMargin = false;
@@ -2893,7 +2895,13 @@ internal sealed class NeonMonContext : ApplicationContext
     private ToolStripMenuItem CliItem(QuotaProvider provider, string text)
     {
         var installed = CliCommand(provider) is not null;
-        return new ToolStripMenuItem(installed ? text : $"{text} (not installed)", null, (_, _) => OpenCli(provider)) { Enabled = installed };
+        var item = new ToolStripMenuItem(installed ? text : $"{text} (not installed)", null, (_, _) => OpenCli(provider)) { Enabled = installed };
+        return MenuLayout.WithIcon(item, provider switch
+        {
+            QuotaProvider.Claude => SettingsIcon.Claude,
+            QuotaProvider.Codex => SettingsIcon.Codex,
+            _ => SettingsIcon.Antigravity
+        });
     }
 
     private static string? CliCommand(QuotaProvider provider) => provider switch
@@ -3399,6 +3407,7 @@ internal sealed class NeonMonContext : ApplicationContext
             _notesMenu.Dispose();
             _focusMenu.Dispose();
             _trayMenu.Dispose();
+            _menuLayout.Dispose();
             _sounds.Dispose();
             _versions.Changed -= OnVersionsChanged;
             _versions.Dispose();

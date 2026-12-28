@@ -420,7 +420,8 @@ internal sealed class ReportForm : Form
         {
             NewGroup();
             Label("Where");
-            Chips("area", ["Whole app", "System", "Quota", "Launcher", "Notes", "Focus"], _report.Area, true, value => _report.Area = value);
+            Chips("area", ["Whole app", "System", "Quota", "Launcher", "Notes", "Focus"], _report.Area, true, value => _report.Area = value,
+                [SettingsIcon.None, SettingsIcon.System, SettingsIcon.Quota, SettingsIcon.Launcher, SettingsIcon.Notes, SettingsIcon.Focus]);
             NewGroup();
             Label("How often");
             Chips("often", ProblemReport.Frequencies, _report.Frequency, true, value => _report.Frequency = value);
@@ -681,16 +682,17 @@ internal sealed class ReportForm : Form
 
     private TextBox? FindField(string tag) => _canvas.Controls.OfType<NeonField>().FirstOrDefault(field => field.Tag as string == tag)?.Box;
 
-    private void Chips(string tag, string[] names, int selected, bool canClear, Action<int> choose)
+    private void Chips(string tag, string[] names, int selected, bool canClear, Action<int> choose, SettingsIcon[]? icons = null)
     {
         var chips = new List<ReportChip>();
         var x = Px(Edge);
         for (var index = 0; index < names.Length; index++)
         {
             var value = index;
-            var chip = new ReportChip(names[index], index == selected) { Font = _body, Tag = $"{tag}{index}" };
-            Place(chip, x, Wide(chip), ControlHeight);
-            x = chip.Right + Px(Gap);
+            var chip = new ReportChip(names[index], index == selected, icons?[index] ?? SettingsIcon.None) { Font = _body, Tag = $"{tag}{index}" };
+            // Chips with icons sit closer, so the row of pulses still fits the window.
+            Place(chip, x, Wide(chip) + (icons?[index] > SettingsIcon.None ? Px(9) : 0), ControlHeight);
+            x = chip.Right + Px(icons is null ? Gap : 6);
             chips.Add(chip);
             chip.Click += (_, _) =>
             {

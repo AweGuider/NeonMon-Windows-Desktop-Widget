@@ -2,7 +2,7 @@ namespace NeonMon.UI;
 
 internal sealed class DarkMenuRenderer : MenuRenderer
 {
-    private static readonly Color Background = Color.FromArgb(7, 16, 21);
+    public static readonly Color Background = Color.FromArgb(7, 16, 21);
     private static readonly Color Foreground = Color.FromArgb(224, 246, 249);
     private static readonly Color Muted = Color.FromArgb(104, 147, 157);
     private static readonly Color IconRest = Color.FromArgb(143, 179, 187);
@@ -73,6 +73,20 @@ internal sealed class DarkMenuRenderer : MenuRenderer
         path.AddArc(rectangle.X, rectangle.Bottom - diameter, diameter, diameter, 90, 90);
         path.CloseFigure();
         return path;
+    }
+
+    public static Bitmap ScrollArrow(bool up, Size size)
+    {
+        var bitmap = new Bitmap(size.Width, size.Height);
+        using var graphics = Graphics.FromImage(bitmap);
+        graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using var pen = new Pen(Foreground, size.Height / 10f);
+        var (tip, tail) = up ? (0.38f, 0.62f) : (0.62f, 0.38f);
+        graphics.DrawLines(pen, new PointF[]
+        {
+            new(size.Width * 0.26f, size.Height * tail), new(size.Width * 0.5f, size.Height * tip), new(size.Width * 0.74f, size.Height * tail)
+        });
+        return bitmap;
     }
 
     protected override void OnRenderArrow(ToolStripArrowRenderEventArgs args)

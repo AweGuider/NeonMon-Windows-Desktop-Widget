@@ -81,7 +81,7 @@ internal static class SettingsIcons
         [SettingsIcon.Transfer] = "p 7 16 7 4;p 4 7 7 4 10 7;p 13 4 13 16;p 10 13 13 16 16 13",
         [SettingsIcon.SetUp] = "p 4 16 12 8;p 14 3 14 7;p 12 5 16 5;p 16 10 16 13;p 14.5 11.5 17.5 11.5",
         [SettingsIcon.File] = "z 5 3 11.5 3 15 6.5 15 17 5 17;p 11.5 3 11.5 6.5 15 6.5",
-        [SettingsIcon.Refresh] = "a 10 10 6.2 -30 290;p 15.8 3.8 15.4 7 12.2 6.6",
+        [SettingsIcon.Refresh] = "a 8.8 10 5.8 52 308;p 14.6 10 14.6 11.6;p 11.6 8.9 14.6 11.9 17.6 8.9",
         [SettingsIcon.Terminal] = "r 2.5 4 15 12 2;p 6 8 8 10 6 12;p 10 12 13.5 12",
         [SettingsIcon.Help] = "c 10 10 7;a 10 8.3 2.2 190 200;p 10 10.6 10 11.4;d 10 13.8",
         [SettingsIcon.Project] = "z 3.5 3.5 10 3.5 16.5 10 10 16.5 3.5 10;d 7 7"

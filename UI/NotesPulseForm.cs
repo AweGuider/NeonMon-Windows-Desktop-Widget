@@ -3056,7 +3056,7 @@ internal sealed class NotesPulseForm : WidgetForm
     private void ShowSortMenu()
     {
         var menu = NewMenu();
-        menu.ShowCheckMargin = true;
+        menu.ShowImageMargin = true;
         foreach (var sort in Enum.GetValues<NoteSort>())
         {
             var item = new ToolStripMenuItem(sort == NoteSort.Manual ? "Manual (drag)" : SortName(sort)) { Checked = _notes.Sort == sort };

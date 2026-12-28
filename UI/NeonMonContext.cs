@@ -482,10 +482,11 @@ internal sealed class NeonMonContext : ApplicationContext
     private ContextMenuStrip CreateTileMenu(LauncherPulseForm launcher)
     {
         var menu = new ContextMenuStrip { ShowImageMargin = false };
-        menu.Opening += (_, _) =>
+        menu.Opening += (_, args) =>
         {
-            ClearMenu(menu);
-            ApplyMenuStyle(menu);
+            // Windows Forms cancels a menu that was empty before this filled it, so the first right-click did nothing.
+            args.Cancel = false;
+            BeginMenu(menu);
             var link = launcher.MenuTileIsLink;
             // Rename runs once the menu has closed, so closing it cannot take the focus from the text box it opens.
             menu.Items.Add(new ToolStripMenuItem("&Rename", null, (_, _) => launcher.BeginInvoke(launcher.RenameMenuTile)) { ShortcutKeys = Keys.F2, ShortcutKeyDisplayString = "F2" });
@@ -546,6 +547,7 @@ internal sealed class NeonMonContext : ApplicationContext
                 Tag = DarkMenuRenderer.DangerTag,
                 ForeColor = Color.FromArgb(255, 92, 122)
             });
+            EndMenu(menu);
         };
         menu.Opened += (_, _) => launcher.MenuOpened(menu);
         menu.Closed += (_, args) =>
@@ -560,10 +562,11 @@ internal sealed class NeonMonContext : ApplicationContext
     private ContextMenuStrip CreatePillMenu(LauncherPulseForm launcher)
     {
         var menu = new ContextMenuStrip { ShowImageMargin = false };
-        menu.Opening += (_, _) =>
+        menu.Opening += (_, args) =>
         {
-            ClearMenu(menu);
-            ApplyMenuStyle(menu);
+            // Windows Forms cancels a menu that was empty before this filled it, so the first right-click did nothing.
+            args.Cancel = false;
+            BeginMenu(menu);
             menu.Items.Add(_menuLayout.Title(menu, launcher.MenuPillName));
             menu.Items.Add(new ToolStripMenuItem("&Rename", null, (_, _) => launcher.BeginInvoke(launcher.RenameMenuPill)) { ShortcutKeys = Keys.F2, ShortcutKeyDisplayString = "F2" });
             var colour = new ToolStripMenuItem("C&olour");
@@ -614,6 +617,7 @@ internal sealed class NeonMonContext : ApplicationContext
                 Tag = DarkMenuRenderer.DangerTag,
                 ForeColor = Color.FromArgb(255, 92, 122)
             });
+            EndMenu(menu);
         };
 
         // Moving keeps the menu open, so Ctrl+Left or Ctrl+Right can be pressed again for the same profile.
@@ -700,10 +704,24 @@ internal sealed class NeonMonContext : ApplicationContext
 
         void StyleSubmenu(ToolStripItem? item)
         {
-            if (item is ToolStripDropDownItem { DropDown: { } child })
+            // Only when it opens: most submenus never do, and styling one creates a window for it.
+            if (item is ToolStripDropDownItem parent)
             {
-                StyleDropDown(child);
-                MenuLayout.MatchDpi(child, dropDown.DeviceDpi);
+                parent.DropDownOpening += (_, _) =>
+                {
+                    if (parent.HasDropDownItems)
+                    {
+                        StyleDropDown(parent.DropDown);
+                        if (parent.DropDown is ContextMenuStrip)
+                        {
+                            // The others take the style of the menu they belong to.
+                            parent.DropDown.Renderer = dropDown.Renderer;
+                        }
+
+                        MenuLayout.MatchDpi(parent.DropDown, dropDown.DeviceDpi);
+                        _menuLayout.Settle(parent.DropDown);
+                    }
+                };
             }
         }
 
@@ -861,6 +879,20 @@ internal sealed class NeonMonContext : ApplicationContext
         form.SavePreview(path, state);
     }
 
+    // Fill a menu between these two. Without them it is laid out again for every item added.
+    private void BeginMenu(ContextMenuStrip menu)
+    {
+        menu.SuspendLayout();
+        ClearMenu(menu);
+        ApplyMenuStyle(menu);
+    }
+
+    private void EndMenu(ContextMenuStrip menu)
+    {
+        menu.ResumeLayout(false);
+        _menuLayout.Settle(menu);
+    }
+
     private static void ClearMenu(ContextMenuStrip menu)
     {
         var previous = menu.Items.Cast<ToolStripItem>().ToList();
@@ -873,8 +905,7 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private void PopulateMenu(ContextMenuStrip menu, WidgetForm target)
     {
-        ClearMenu(menu);
-        ApplyMenuStyle(menu);
+        BeginMenu(menu);
         menu.Items.Add(MenuLayout.WithIcon(_menuLayout.Title(menu, Pulses.First(pulse => ReferenceEquals(pulse.Form, target)).Name), PulseIcon(target)));
 
         var stripItems = new List<ToolStripItem>();
@@ -993,12 +1024,96 @@ internal sealed class NeonMonContext : ApplicationContext
         }
 
         AddCommonItems(menu, target);
+        EndMenu(menu);
+    }
+
+    // Opens every pulse's menu and the tray menu for real, but transparent, with each submenu at each scaling. Drawing a
+    // menu without opening it missed menus that were too short and submenus with their own row height.
+    internal bool SelfTestOpenedMenus()
+    {
+        var corner = Screen.PrimaryScreen!.WorkingArea;
+        bool Fits(ToolStripDropDown menu)
+        {
+            int Px(int logical) => (int)Math.Round(logical * menu.DeviceDpi / 96f);
+            var last = menu.Items[^1];
+            var content = last.Bounds.Bottom + last.Margin.Bottom;
+            return menu.Visible && menu.DeviceDpi == (MenuLayout.TestDpi ?? menu.DeviceDpi)
+                && (menu.PreferredSize.Height > corner.Height || menu.Items[0].Bounds.Top <= Px(5) + 4 && content <= menu.Height && menu.Height - content <= 4)
+                && menu.Items.OfType<ToolStripMenuItem>().All(item => item.Height == Px(28)
+                    && (!item.Checked || item.Image is null || menu is ToolStripDropDownMenu { ShowCheckMargin: true }));
+        }
+
+        bool OpensSubmenus(ToolStripDropDown menu)
+        {
+            foreach (var item in menu.Items.OfType<ToolStripMenuItem>().Where(item => item.HasDropDownItems && item.Enabled))
+            {
+                item.DropDown.AllowTransparency = true;
+                item.DropDown.Opacity = 0;
+                item.ShowDropDown();
+                if (item.DropDown.Renderer != menu.Renderer || !Fits(item.DropDown) || !OpensSubmenus(item.DropDown))
+                {
+                    return false;
+                }
+
+                item.HideDropDown();
+            }
+
+            return true;
+        }
+
+        try
+        {
+            // First at the monitor's own scaling.
+            foreach (var dpi in new int?[] { null, 96, 120, 144 })
+            {
+                MenuLayout.TestDpi = dpi;
+                foreach (var form in Forms.Append(null))
+                {
+                    using var menu = new ContextMenuStrip { AllowTransparency = true, Opacity = 0 };
+                    void Fill()
+                    {
+                        if (form is null)
+                        {
+                            PopulateTrayMenu(menu);
+                        }
+                        else
+                        {
+                            PopulateMenu(menu, form);
+                        }
+                    }
+
+                    Fill();
+                    menu.Opening += (_, _) => Fill();
+                    var layouts = 0;
+                    menu.Layout += (_, _) => layouts++;
+                    for (var opened = 0; opened < 2; opened++)
+                    {
+                        // Slow menus came from a layout for every row and a window for every submenu, so count those
+                        // instead of time, which a busy PC would fail.
+                        layouts = 0;
+                        menu.Show(new Point(corner.Right - 4, corner.Bottom - 160));
+                        var quick = dpi is not null || layouts <= 6 && !menu.Items.OfType<ToolStripMenuItem>().Any(item => item.HasDropDownItems && item.DropDown.IsHandleCreated);
+                        if (!quick || !Fits(menu) || !OpensSubmenus(menu))
+                        {
+                            return false;
+                        }
+
+                        menu.Close();
+                    }
+                }
+            }
+
+            return true;
+        }
+        finally
+        {
+            MenuLayout.TestDpi = null;
+        }
     }
 
     private void PopulateTrayMenu(ContextMenuStrip menu)
     {
-        ClearMenu(menu);
-        ApplyMenuStyle(menu);
+        BeginMenu(menu);
         if (_updates.Available is { } update)
         {
             menu.Items.Add(new ToolStripMenuItem($"Update available: {update.Version}", null, (_, _) => OpenUrl(update.PageUrl)));
@@ -1016,6 +1131,7 @@ internal sealed class NeonMonContext : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(MenuLayout.WithIcon(MuteListItem(), SettingsIcon.Mute));
         AddCommonItems(menu, null);
+        EndMenu(menu);
     }
 
     private void AddCommonItems(ContextMenuStrip menu, WidgetForm? pulse)
@@ -1056,6 +1172,15 @@ internal sealed class NeonMonContext : ApplicationContext
     private static string MuteStatus(WidgetForm form) =>
         MuteEndText(form.Settings.MutedUntil, DateTime.Now) is { Length: > 0 } end ? end : "until turned off";
 
+    // One by one: ToolStripItemCollection.AddRange lays the menu out in full, which took longer than the rest of it.
+    private static void AddItems(ToolStrip menu, IEnumerable<ToolStripItem> items)
+    {
+        foreach (var item in items)
+        {
+            menu.Items.Add(item);
+        }
+    }
+
     private ToolStripItem[] MuteLengthItems(Action<MuteLength> mute) =>
         [.. MuteLengths.Select(length => new ToolStripMenuItem(MuteLengthName(length), null, (_, _) => mute(length)))];
 
@@ -1072,8 +1197,7 @@ internal sealed class NeonMonContext : ApplicationContext
         }
 
         var lengths = new KeyMenu(key => ToggleMuteFromKey(menu, form, key));
-        ApplyMenuStyle(lengths);
-        lengths.Items.AddRange(MuteLengthItems(length => SetMuted([form], length)));
+        AddItems(lengths, MuteLengthItems(length => SetMuted([form], length)));
         ((ToolStripMenuItem)lengths.Items[^1]).ShortcutKeyDisplayString = MuteKey.ToString();
         var item = new ToolStripMenuItem("Mute hover") { DropDown = lengths };
         item.Disposed += (_, _) => lengths.Dispose();
@@ -1103,7 +1227,7 @@ internal sealed class NeonMonContext : ApplicationContext
         ((ToolStripDropDownMenu)list).ShowCheckMargin = true;
         var unmuteAll = new ToolStripMenuItem("Unmute all", null, (_, _) => SetMuted([.. EnabledPulses], null));
         var all = new ToolStripMenuItem("All pulses");
-        all.DropDownItems.AddRange(MuteLengthItems(length => SetMuted([.. EnabledPulses], length)));
+        AddItems(all.DropDown, MuteLengthItems(length => SetMuted([.. EnabledPulses], length)));
         all.DropDownItems.Add(new ToolStripSeparator());
         all.DropDownItems.Add(unmuteAll);
         list.Items.Add(all);
@@ -1146,9 +1270,11 @@ internal sealed class NeonMonContext : ApplicationContext
                 }
                 else if (item.DropDownItems.Count == 0)
                 {
-                    item.DropDownItems.AddRange(MuteLengthItems(length => SetMuted([form], length)));
+                    AddItems(item.DropDown, MuteLengthItems(length => SetMuted([form], length)));
                 }
             }
+
+            _menuLayout.Settle(list);
         }
 
         // A click closes every open menu unless the one it lands in refuses; Refresh then closes just the lengths.
@@ -2894,14 +3020,56 @@ internal sealed class NeonMonContext : ApplicationContext
 
     private ToolStripMenuItem CliItem(QuotaProvider provider, string text)
     {
-        var installed = CliCommand(provider) is not null;
-        var item = new ToolStripMenuItem(installed ? text : $"{text} (not installed)", null, (_, _) => OpenCli(provider)) { Enabled = installed };
+        var item = new ToolStripMenuItem(text, null, (_, _) => OpenCli(provider));
+        void Show(bool installed)
+        {
+            item.Text = installed ? text : $"{text} (not installed)";
+            item.Enabled = installed && QuotaForm.Settings.Enabled;
+        }
+
+        if (_cliInstalled.TryGetValue(provider, out var known))
+        {
+            Show(known);
+            RecheckCli(provider, item, Show);
+        }
+        else
+        {
+            Show(_cliInstalled[provider] = CliCommand(provider) is not null);
+        }
+
         return MenuLayout.WithIcon(item, provider switch
         {
             QuotaProvider.Claude => SettingsIcon.Claude,
             QuotaProvider.Codex => SettingsIcon.Codex,
             _ => SettingsIcon.Antigravity
         });
+    }
+
+    private readonly Dictionary<QuotaProvider, bool> _cliInstalled = [];
+
+    // Searching PATH on disk is slow, so the menu opens with the last answer and corrects its row if that has changed.
+    private async void RecheckCli(QuotaProvider provider, ToolStripMenuItem item, Action<bool> show)
+    {
+        bool installed;
+        try
+        {
+            installed = await Task.Run(() => CliCommand(provider) is not null);
+        }
+        catch
+        {
+            return;
+        }
+
+        if (_exiting || _cliInstalled[provider] == installed)
+        {
+            return;
+        }
+
+        _cliInstalled[provider] = installed;
+        if (!item.IsDisposed)
+        {
+            show(installed);
+        }
     }
 
     private static string? CliCommand(QuotaProvider provider) => provider switch

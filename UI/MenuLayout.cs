@@ -21,6 +21,8 @@ internal sealed class MenuLayout : IDisposable
 
     private readonly Dictionary<(bool Title, int Dpi), Font> _fonts = [];
     private readonly Dictionary<int, Bitmap> _spacers = [];
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ToolStripDropDown, object> _settledDpi = [];
+    private readonly Dictionary<(bool Up, Size Size), Bitmap> _arrows = [];
 
     public void Attach(ToolStripDropDown dropDown)
     {
@@ -32,10 +34,94 @@ internal sealed class MenuLayout : IDisposable
         }
 
         SetFonts(dropDown);
-        dropDown.HandleCreated += (_, _) => SetFonts(dropDown);
-        dropDown.DpiChangedBeforeParent += (_, _) => SetFonts(dropDown);
-        dropDown.Layout += (_, _) => Arrange(dropDown);
-        dropDown.ItemAdded += (_, _) => WidenColumn(dropDown);
+        // A menu can get a new window while it opens, and with it the scaling of the monitor it is on.
+        dropDown.HandleCreated += (_, _) =>
+        {
+            Cloak(dropDown, true);
+            MatchDpi(dropDown, TestDpi ?? dropDown.DeviceDpi);
+            SettleIfChanged(dropDown);
+        };
+        dropDown.DpiChangedBeforeParent += (_, _) =>
+        {
+            _settledDpi.Remove(dropDown);
+            SetFonts(dropDown);
+        };
+        dropDown.ItemAdded += (_, _) => _settledDpi.Remove(dropDown);
+        dropDown.Opening += (_, _) =>
+        {
+            SettleIfChanged(dropDown);
+            if (dropDown.IsHandleCreated)
+            {
+                Cloak(dropDown, true);
+            }
+        };
+        dropDown.Opened += (_, _) =>
+        {
+            dropDown.Update();
+            Cloak(dropDown, false);
+        };
+    }
+
+    // Windows shows a new window's frame before its content is painted. A cloaked window is open but not on screen, so the
+    // menu appears once, complete.
+    private static void Cloak(ToolStripDropDown dropDown, bool on)
+    {
+        const int cloak = 13;
+        var value = on ? 1 : 0;
+        _ = DwmSetWindowAttribute(dropDown.Handle, cloak, ref value, sizeof(int));
+    }
+
+    private void SettleIfChanged(ToolStripDropDown dropDown)
+    {
+        if (dropDown.Items.Count > 0 && !(_settledDpi.TryGetValue(dropDown, out var dpi) && (int)dpi == dropDown.DeviceDpi))
+        {
+            Settle(dropDown);
+        }
+    }
+
+    // Gives a filled menu its final rows and size. It runs before the menu shows, because Windows Forms drops size changes
+    // made while it lays a menu out, which left menus too short for their rows.
+    public void Settle(ToolStripDropDown dropDown)
+    {
+        dropDown.SuspendLayout();
+        SetFonts(dropDown);
+        WidenColumn(dropDown);
+        dropDown.ResumeLayout(false);
+        dropDown.PerformLayout();
+        dropDown.SuspendLayout();
+        var changed = Arrange(dropDown);
+        dropDown.ResumeLayout(false);
+        if (changed)
+        {
+            dropDown.PerformLayout();
+        }
+
+        var size = dropDown.GetPreferredSize(Size.Empty);
+        if (dropDown.Size != size)
+        {
+            dropDown.Size = size;
+            dropDown.PerformLayout();
+        }
+
+        ColorScrollStrips(dropDown);
+        _settledDpi.AddOrUpdate(dropDown, dropDown.DeviceDpi);
+    }
+
+    // A menu taller than the screen scrolls with two strips that Windows Forms makes light grey in any style.
+    private void ColorScrollStrips(ToolStripDropDown dropDown)
+    {
+        var dark = dropDown.Renderer is DarkMenuRenderer;
+        dropDown.BackColor = dark ? DarkMenuRenderer.Background : Color.Empty;
+        foreach (var strip in dropDown.Controls.OfType<Label>().Where(strip => dark && strip.Image is not null))
+        {
+            var key = (strip.Top < dropDown.Height / 2, strip.Image!.Size);
+            if (!_arrows.TryGetValue(key, out var arrow))
+            {
+                _arrows[key] = arrow = DarkMenuRenderer.ScrollArrow(key.Item1, key.Size);
+            }
+
+            strip.Image = arrow;
+        }
     }
 
     public ToolStripMenuItem Title(ToolStrip menu, string text) =>
@@ -73,9 +159,16 @@ internal sealed class MenuLayout : IDisposable
         return icon.X + icon.Width / 2 - (ownColumn ? TickToIcon * item.Owner!.DeviceDpi / 96f : 0);
     }
 
+    // Tests open menus at another scaling than the monitor's.
+    internal static int? TestDpi { get; set; }
+
     public static void MatchMonitor(ToolStripDropDown menu, Point pointer)
     {
-        if (GetDpiForMonitor(MonitorFromPoint(pointer, 2), 0, out var dpi, out _) == 0)
+        if (TestDpi is { } test)
+        {
+            MatchDpi(menu, test);
+        }
+        else if (GetDpiForMonitor(MonitorFromPoint(pointer, 2), 0, out var dpi, out _) == 0)
         {
             MatchDpi(menu, dpi);
         }
@@ -100,20 +193,29 @@ internal sealed class MenuLayout : IDisposable
         }
 
         _fonts.Clear();
-        foreach (var spacer in _spacers.Values)
+        foreach (var image in _spacers.Values.Concat(_arrows.Values))
         {
-            spacer.Dispose();
+            image.Dispose();
         }
 
         _spacers.Clear();
+        _arrows.Clear();
     }
 
     // Windows Forms fixes the width of the icon column and widens it only for a wide image, so one item carries an empty
-    // one. It adds the space left of the icons and ticks.
+    // one. It adds the space left of the icons and ticks. Where ticks share the column, the item must not be ticked, or its
+    // empty image takes the tick's place.
     private void WidenColumn(ToolStripDropDown dropDown)
     {
         var items = dropDown.Items.OfType<ToolStripMenuItem>().ToList();
-        if ((items.Find(item => item.Image is { } image && _spacers.ContainsValue((Bitmap)image)) ?? items.Find(item => item.Image is null)) is not { } holder)
+        var ownTicks = dropDown is ToolStripDropDownMenu { ShowCheckMargin: true };
+        var holder = items.Find(item => ownTicks || !item.Checked);
+        foreach (var item in items.Where(item => item != holder && item.Image is not null))
+        {
+            item.Image = null;
+        }
+
+        if (holder is null)
         {
             return;
         }
@@ -133,14 +235,19 @@ internal sealed class MenuLayout : IDisposable
 
     private void SetFonts(ToolStripDropDown dropDown)
     {
-        WidenColumn(dropDown);
-        dropDown.Font = MenuFont(false, dropDown.DeviceDpi);
+        var font = MenuFont(false, dropDown.DeviceDpi);
+        if (dropDown.Font != font)
+        {
+            dropDown.Font = font;
+        }
+
         foreach (ToolStripItem item in dropDown.Items)
         {
-            item.Font = TitleTag.Equals(item.Tag) ? MenuFont(true, dropDown.DeviceDpi) : null;
-            if (item is ToolStripDropDownItem { HasDropDownItems: true } parent)
+            // A change of scaling leaves scaled copies of the font on the items.
+            var own = TitleTag.Equals(item.Tag) ? MenuFont(true, dropDown.DeviceDpi) : font;
+            if (!ReferenceEquals(item.Font, own))
             {
-                SetFonts(parent.DropDown);
+                item.Font = own;
             }
         }
     }
@@ -156,10 +263,11 @@ internal sealed class MenuLayout : IDisposable
         return font;
     }
 
-    // Runs on every layout, since rows come and go and a tick makes Windows Forms' own rows taller. Windows Forms resets
-    // a menu's own padding, so the space at both ends is the margin of the first and last item.
-    private static void Arrange(ToolStripDropDown dropDown)
+    // Windows Forms resets a menu's own padding, so the space at both ends is the margin of the first and last item.
+    // Returns whether anything changed.
+    private static bool Arrange(ToolStripDropDown dropDown)
     {
+        var changed = false;
         int Px(int logical) => (int)Math.Round(logical * dropDown.DeviceDpi / 96f);
         for (var index = 0; index < dropDown.Items.Count; index++)
         {
@@ -169,6 +277,7 @@ internal sealed class MenuLayout : IDisposable
             if (item.Margin != margin)
             {
                 item.Margin = margin;
+                changed = true;
             }
 
             if (item is not ToolStripMenuItem)
@@ -181,9 +290,15 @@ internal sealed class MenuLayout : IDisposable
             if (item.Padding != padding)
             {
                 item.Padding = padding;
+                changed = true;
             }
         }
+
+        return changed;
     }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
 
     [DllImport("user32.dll")]
     private static extern nint SendMessage(nint window, int message, nint wParam, nint lParam);
@@ -236,6 +351,11 @@ internal class MenuRenderer : ToolStripProfessionalRenderer
 
     protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs args) =>
         base.OnRenderItemCheck(new ToolStripItemImageRenderEventArgs(args.Graphics, args.Item, args.Image!, TickBox(args, args.Image?.Width ?? args.ImageRectangle.Width)));
+
+    // The only image a menu holds is the empty one that widens its icon column.
+    protected override void OnRenderItemImage(ToolStripItemImageRenderEventArgs args)
+    {
+    }
 
     private void DrawMark(Graphics graphics, ToolStripItem item, object mark)
     {
